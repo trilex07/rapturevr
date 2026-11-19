@@ -59,3 +59,35 @@ E006 — live toggle with the scene visible (proxy 0.0.4, F6), 2026-11-19 20:48�
 Method change: judge the image from inside the process. Proxy 0.0.5 adds `GfxProbe` — a Present counter and an F9 capture of the real back buffer to `%LOCALAPPDATA%\RaptureVR\captures` — and `tools/stereo_compare.py`, which reports per-band horizontal shift between the two halves and refuses to judge a flat frame. Both are checked offline (`gfx_probe` test; synthetic and flat frames). Not yet run in the game.
 
 Side effect found and reverted: Alt+Enter left `r_fullscreen = 0` in the user's `game.cfg`; set back to 1. Avoid Alt+Enter in future runs — the in-process capture does not need a window.
+
+E007 — in-process evidence (proxy 0.0.5, Present counter + F9 back-buffer capture), 2026-11-19 21:20–21:27. Two runs, fullscreen, no Alt+Enter. Back buffer 1920x1080, `DXGI_FORMAT_R8G8B8A8_UNORM`, 3 buffers, swap effect DISCARD, not windowed.
+
+Run A — game started mono, stereo switched on in the level with F6:
+| Capture | State | Back buffer |
+|---|---|---|
+| 1 | menu, mono | menu, full width |
+| 2 | scene, mono | scene, full width |
+| 3, 4 | scene, mode=1 output=4 for 6 s and 11 s | scene, full width, unchanged layout — `stereo_compare`: halves match at no shift, ordinary mono frame |
+| 5 | scene, stereo off again | scene, full width |
+Presents stayed at about 32 per second throughout (78 in 2.4 s, 206 in 6.5 s, 142 in 4.5 s). **Writing the variables while a level is running does not change what is presented.**
+
+Run B — mode=1 output=4 written at input initialization:
+| Capture | State | Back buffer |
+|---|---|---|
+| 1 | menu | side by side, halves identical at zero shift in every band |
+| 2 | 40 s after START | loading card, side by side, halves identical |
+| 3 | 100 s after START | entirely black (mean 0, spread 0) |
+| 4 | 105 s | byte-identical to capture 2 |
+| 5 | 6 s after F6 off | byte-identical to capture 2 |
+Presents continued at about 32 per second (175 in 5.5 s). **With stereo active from startup the level presents stale buffer contents: the three swap-chain buffers hold the old loading card or black, and nothing new is drawn into them.** Switching stereo off did not bring the scene back within 6 s.
+
+What this establishes:
+- Engine stereo composes flat front-end content (menu, loading card) side by side when the variables are set before the front end starts. Both halves are identical, as expected for 2D UI.
+- In a level, this build's stereo path delivers no scene image to the back buffer. The "stuck loading card" of E005 was real after all; the screenshots were merely an unreliable way to see it.
+- The variables are not live switches: a change during a level is ignored, so the renderer latches stereo state somewhere earlier (which event is unknown).
+
+What it does not establish: whether the engine renders the two eye views into its own targets and only the final copy to the back buffer is missing, or whether no scene is rendered at all. The probe sees only the back buffer. `Game.log` has no shader or stereo error lines in either run.
+
+Open explanations, none tested: stereo shader permutations absent from the shipped cache (`r_ShadersAllowCompilation=0`); the frame-compatible output needing a device the auto value 100 does not select; a post-stereo-only build (`r_StereoMode=2` untested); other `r_StereoOutput` values untested.
+
+Tool note: `tools/stereo_compare.py` first called mono frames "stereo" because it ranked shifts without checking the residual. It now requires the halves to actually match (residual ≤ 12) before judging; the mono verdicts above are from the corrected tool.

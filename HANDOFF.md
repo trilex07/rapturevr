@@ -53,3 +53,9 @@ E006 ran in a coordinated slot. Result is inconclusive because desktop screensho
 Next in-game run, about 6 minutes, no Alt+Enter: deploy with the stereo-keys profile, START, wait ~100 s, hold F9 (mono reference), hold F6, wait 5 s, hold F9, hold F6, hold F9, close with a window close request, restore. Synthetic key taps shorter than ~30 ms are missed by the key thread: hold keys for 0.4 s. Then read the `keys:` and `gfx:` lines and run the compare tool on the captures.
 
 Shared machine protocol agreed with the Pre-Sequel session: `lab-lock.py status` → `acquire --owner rapturevr-...` → run → `release --owner ... --token ...`; never take over a lease; slots up to ~15 min. Its `live_games()` does not know Rapture or Pre-Sequel, so also check the process list.
+
+## Update — 2026-11-19 21:30, E007
+
+In-process captures ran in two coordinated slots. Outcome in `docs/ENGINE_NOTES.md` E007: side-by-side works for menu/loading card only; in a level the back buffer gets no scene image with stereo on; runtime toggles during a level are ignored. Phase 1 gate open. Captures and logs are in ignored `test-output/stage1/`.
+
+Working recipe for an in-game run (about 4 minutes): `lab-lock.py acquire`, `deploy.ps1 deploy -Proxy -Ini <profile>`, open `steam://open/main` then `steam://rungameid/417880` (launch hangs on an interstitial when Steam's main window is hidden), focus the game through desktop control, hold keys 0.4 s, close with a window close request, `deploy.ps1 restore`, `lab-lock.py release`.

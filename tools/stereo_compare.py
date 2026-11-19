@@ -4,6 +4,7 @@ Reads a 32-bit BMP written by the proxy's F9 capture, splits it into left and
 right halves and reports, for several horizontal bands, the shift that best
 aligns the halves. Identical halves (duplicated mono) give zero difference at
 zero shift everywhere. Real stereo gives a shift that changes with depth.
+Halves that match at no shift are an ordinary mono frame.
 A black or flat frame is reported as such rather than as "identical".
 
 Usage: python tools/stereo_compare.py <capture.bmp> [more.bmp ...]
@@ -60,6 +61,7 @@ def analyse(path):
     step = 4   # horizontal subsample
     bands = 6
     shifts = []
+    errors = []
     for band in range(bands):
         y0 = height * band // bands
         y1 = height * (band + 1) // bands
@@ -68,9 +70,15 @@ def analyse(path):
         zero = band_shift(left, right, 0)[1]
         shift, error = band_shift(left, right, 12)
         shifts.append(shift * step)
+        errors.append(error)
         print(f'  band {band}: error at zero shift {zero:.2f}, best shift {shift * step:+d}px error {error:.2f}')
     zero_everywhere = all(s == 0 for s in shifts)
-    if zero_everywhere:
+    # Two views of one scene must line up closely at some shift. If they never do,
+    # the halves are unrelated picture content: an ordinary full-width mono frame.
+    if max(errors) > 12:
+        print(f'  halves do not match at any shift (worst residual {max(errors):.1f}): '
+              'NOT a side-by-side pair, ordinary mono frame')
+    elif zero_everywhere:
         print('  halves align at zero shift in every band: duplicated image or no side-by-side layout')
     elif len(set(shifts)) > 1:
         print('  shift varies between bands: consistent with two eye views with depth-dependent parallax')

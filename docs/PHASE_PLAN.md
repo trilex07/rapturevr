@@ -15,9 +15,9 @@ Mode: agentic | Gate: hard for camera/stereo acceptance | Stage 0 passed for key
 - Excluded by game scope: firearms, reloads and combat holsters. Physics grabbing/body IK remain feasibility questions, not promised native features.
 - Need from user: confirm PSVR2 + SteamVR as the target (a PSVR2 audio device was seen at launch); controllers and seated/standing preference.
 - Open bugs: no runtime bug census yet; absence of reports does not mean playable.
-- Live stereo hotkeys ran in game (E006): variables flip on demand, but desktop screenshots proved unreliable, so the scene result is still unknown and the "stuck loading card" from E005 is withdrawn.
-- Built and tested offline only: in-process Present counter and F9 back-buffer capture (proxy 0.0.5), `tools/stereo_compare.py`.
-- Next: one in-game slot with 0.0.5 — capture mono scene, F6, capture again, compare halves; then outputs/modes; then an entry earlier than renderer start.
+- Stage 1 result so far (E007, in-process captures): engine stereo composes menu and loading card side by side when set at startup, but in a level the back buffer receives no scene image (stale loading card or black). Changing the variables during a level has no effect. **Native dual rendering of the scene is not demonstrated; gate stays open.**
+- Evidence tooling in place: Present counter, F9 back-buffer capture, `tools/stereo_compare.py`. Desktop screenshots are not accepted as evidence for this game.
+- Next (one variable each): `r_StereoMode=2` and other `r_StereoOutput` values set at startup; look inside the engine's own `$StereoL`/`$StereoR` targets to see whether the eyes are rendered at all; find an entry earlier than renderer start for `r_StereoDevice`. If the scene never renders in engine stereo, write the alternate strategy into DECISIONS before building on it.
 - Shared machine: take `C:/Users/Trilex/vr-test-coordination/20261110/lab-lock.py` before any game launch or desktop control, release right after.
 
 Full conversion requires repeated engine and headset validation; this is a multi-session project, potentially weeks or months, not a completed VR mod after the bootstrap.
