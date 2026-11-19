@@ -1,8 +1,11 @@
 // Diagnostic entry. No render hooks, camera writes, or XR initialization.
-// One opt-in experiment (SafeMode=0 + StereoWrite*): sets the engine's own stereo variables.
+// Opt-in experiments (SafeMode=0): StereoWrite* sets the engine's own stereo variables at
+// input init; StereoEarlyWrite does it during CVar registration, before renderer start.
 #include <Windows.h>
 #include <dinput.h>
+#include "early_write.h"
 #include "gfx_probe.h"
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -14,6 +17,8 @@ namespace {
 HMODULE selfModule{};
 std::once_flag realOnce, diagnosticOnce;
 HMODULE realModule{};
+DWORD mainThreadId{};   // thread that ran DLL_PROCESS_ATTACH: the process's initial thread
+DWORD attachTick{};
 
 FARPROC Resolve(const char* name)
 {
@@ -89,6 +94,134 @@ std::int32_t* FindRegisteredInt(const Image& image, const char* name)
         ++sites;
     }
     return sites == 1 ? found : nullptr;
+}
+
+// Single pass over .text for several names at once (the early watcher polls this).
+// True only if every name has exactly one registration site.
+bool FindRegisteredInts(const Image& image, const char* const* names, int count, std::int32_t** out)
+{
+    const std::uint8_t* strings[early::maxWatches]{};
+    int sites[early::maxWatches]{};
+    for (int n = 0; n < count; ++n) {
+        strings[n] = FindString(image, names[n]);
+        out[n] = nullptr;
+        if (!strings[n]) return false;
+    }
+    for (std::size_t i = 7; i + 7 <= image.text.size; ++i) {
+        const std::uint8_t* p = image.text.begin + i;
+        if (p[1] != 0x8D || !IsRipLea(p)) continue;
+        const std::uint8_t* target = RipTarget(p);
+        for (int n = 0; n < count; ++n) {
+            if (target != strings[n] || !IsRipLea(p - 7)) continue;
+            const std::uint8_t* variable = RipTarget(p - 7);
+            if (variable < image.data.begin || variable + 4 > image.data.begin + image.data.size) continue;
+            out[n] = reinterpret_cast<std::int32_t*>(const_cast<std::uint8_t*>(variable));
+            ++sites[n];
+        }
+    }
+    for (int n = 0; n < count; ++n) if (sites[n] != 1) return false;
+    return true;
+}
+
+// The code section is being decrypted in place by the store wrapper while this runs.
+bool FindRegisteredIntsGuarded(const Image& image, const char* const* names, int count, std::int32_t** out)
+{
+    __try {
+        return FindRegisteredInts(image, names, count, out);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// EXPERIMENT (Phase 1, E009): put the stereo values in place BEFORE renderer start.
+// Started from DllMain, which runs while the game's code is still encrypted. The thread
+// polls until the three registration sites exist (code decrypted), then arms one-shot
+// write watchpoints on the variables for the initial thread. The replacement itself
+// happens synchronously inside CVar registration, so the only race is "arm before the
+// engine registers"; a lost race is detected (variable no longer zero) and logged.
+const char* const stereoNames[3] = {"r_StereoDevice", "r_StereoMode", "r_StereoOutput"};
+
+void AppendLog(const std::filesystem::path& path, const char* format, ...)
+{
+    FILE* file{};
+    if (_wfopen_s(&file, path.c_str(), L"a") || !file) return;
+    va_list arguments;
+    va_start(arguments, format);
+    vfprintf(file, format, arguments);
+    va_end(arguments);
+    fclose(file);
+}
+
+DWORD WINAPI EarlyStereoThread(LPVOID)
+{
+    try {
+        wchar_t path[32768]{};
+        const DWORD length = GetModuleFileNameW(selfModule, path, 32768);
+        if (!length || length >= 32768) return 0;
+        const auto folder = std::filesystem::path(path).parent_path();
+        const auto ini = folder / L"RaptureVR.ini";
+        if (GetPrivateProfileIntW(L"RaptureVR", L"SafeMode", 1, ini.c_str())) return 0;
+        if (!GetPrivateProfileIntW(L"RaptureVR", L"StereoEarlyWrite", 0, ini.c_str())) return 0;
+        const auto log = folder / L"RaptureVR.log";
+        const int values[3] = {
+            static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteDevice", 1, ini.c_str())),
+            static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteMode", 0, ini.c_str())),
+            static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteOutput", 0, ini.c_str()))};
+        Image image;
+        if (!LoadImage(image)) { AppendLog(log, "early: refused, sections not found\n"); return 0; }
+
+        std::int32_t* variables[3]{};
+        unsigned scans = 0;
+        bool found = false;
+        while (GetTickCount() - attachTick < 30000) {
+            ++scans;
+            if (FindRegisteredIntsGuarded(image, stereoNames, 3, variables)) { found = true; break; }
+            Sleep(1);
+        }
+        const DWORD foundTick = GetTickCount();
+        if (!found) {
+            AppendLog(log, "early: refused, registration sites not unambiguous after %u scans in %lu ms\n",
+                      scans, foundTick - attachTick);
+            return 0;
+        }
+        // The variables live in zero-initialised .data; the device default is 100. A non-zero
+        // value here means registration already ran: the race is lost and nothing is armed.
+        const int before[3] = {*variables[0], *variables[1], *variables[2]};
+        if (before[0] || before[1] || before[2]) {
+            AppendLog(log, "early: RACE LOST, variables already written (device=%d mode=%d output=%d) "
+                           "%lu ms after load, %u scans; nothing armed\n",
+                      before[0], before[1], before[2], foundTick - attachTick, scans);
+            return 0;
+        }
+        const early::Watch watches[3] = {
+            {variables[0], 100, values[0]}, {variables[1], 0, values[1]}, {variables[2], 0, values[2]}};
+        const HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, mainThreadId);
+        const char* refusal = thread ? early::Arm(thread, watches, 3) : "cannot open initial thread";
+        if (thread) CloseHandle(thread);
+        const DWORD armedTick = GetTickCount();
+        AppendLog(log, "early: code readable %lu ms after load (%u scans), device rva=0x%llx; watchpoints %s%s "
+                       "at +%lu ms on thread %lu, target device=%d mode=%d output=%d\n",
+                  foundTick - attachTick, scans, static_cast<unsigned long long>(reinterpret_cast<const std::uint8_t*>(variables[0]) - image.base),
+                  refusal ? "REFUSED: " : "armed", refusal ? refusal : "", armedTick - attachTick, mainThreadId,
+                  values[0], values[1], values[2]);
+        if (refusal) return 0;
+
+        bool all = false;
+        while (!all && GetTickCount() - armedTick < 60000) {
+            Sleep(5);
+            all = early::Result(0).fired && early::Result(1).fired && early::Result(2).fired;
+        }
+        for (int i = 0; i < 3; ++i) {
+            const early::Hit hit = early::Result(i);
+            if (!hit.fired) { AppendLog(log, "early: %s watchpoint NEVER FIRED (60 s)\n", stereoNames[i]); continue; }
+            AppendLog(log, "early: %s first write stored %d at +%lu ms, thread %lu, after rva=0x%llx -> %s; now %d\n",
+                      stereoNames[i], hit.stored, hit.tick - attachTick, hit.threadId,
+                      static_cast<unsigned long long>(static_cast<const std::uint8_t*>(hit.instruction) - image.base),
+                      hit.replaced ? "replaced" : "NOT the engine default, left alone", *variables[i]);
+        }
+    } catch (...) {
+    }
+    return 0;
 }
 
 // EXPERIMENT (Phase 1): set the engine's own stereo mode/output variables in the
@@ -288,7 +421,7 @@ void Diagnose()
             if (_wfopen_s(&file, (folder / L"RaptureVR.log").c_str(), L"a") || !file) return;
             SYSTEMTIME now{};
             GetSystemTime(&now);
-            fprintf(file, "%04u-%02u-%02uT%02u:%02u:%02uZ RaptureVR 0.0.6 diagnostic entry pid=%lu SafeMode=%d\n",
+            fprintf(file, "%04u-%02u-%02uT%02u:%02u:%02uZ RaptureVR 0.0.7 diagnostic entry pid=%lu SafeMode=%d\n",
                     now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
                     GetCurrentProcessId(), safeMode);
             fprintf(file, "Native input forwarded; stereo/tracking NOT implemented. Experiments need SafeMode=0.\n");
@@ -306,6 +439,14 @@ void Diagnose()
             const auto logPath = folder / L"RaptureVR.log";
             const bool stereo = !safeMode && stereoMode > 0 && stereoOutput > 0;
             const int stereoDevice = GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteDevice", -1, ini.c_str());
+            if (!safeMode && GetPrivateProfileIntW(L"RaptureVR", L"StereoEarlyWrite", 0, ini.c_str())) {
+                Image image;
+                std::int32_t* variables[3]{};
+                if (LoadImage(image) && FindRegisteredInts(image, stereoNames, 3, variables))
+                    fprintf(file, "early: at input init device=%d mode=%d output=%d\n", *variables[0], *variables[1], *variables[2]);
+                else
+                    fprintf(file, "early: at input init variables not unambiguous\n");
+            }
             if (stereo && atStart) StereoWriteProbe(file, stereoMode, stereoOutput, stereoDevice);
             stereoKeys.captureEveryMs = 1000u * GetPrivateProfileIntW(L"RaptureVR", L"CaptureEverySeconds", 0, ini.c_str());
             const bool probe = !safeMode && gfxProbe && gfx::InstallPresentProbe(file, logPath);
@@ -352,6 +493,14 @@ extern "C" HRESULT WINAPI DllUnregisterServer()
 }
 BOOL WINAPI DllMain(HMODULE module, DWORD reason, LPVOID)
 {
-    if (reason == DLL_PROCESS_ATTACH) selfModule = module;
+    if (reason == DLL_PROCESS_ATTACH) {
+        selfModule = module;
+        mainThreadId = GetCurrentThreadId();
+        attachTick = GetTickCount();
+        // Only creates the thread; it starts after the loader lock is released and
+        // exits at once unless SafeMode=0 and StereoEarlyWrite=1.
+        const HANDLE thread = CreateThread(nullptr, 0, EarlyStereoThread, nullptr, 0, nullptr);
+        if (thread) CloseHandle(thread);
+    }
     return TRUE;
 }

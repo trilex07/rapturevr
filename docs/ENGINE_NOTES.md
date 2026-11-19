@@ -108,3 +108,35 @@ Conclusions:
 Next: get control between code decryption and renderer start — e.g. from the proxy's `DllMain`, start a thread or arm a one-shot trigger that waits until the registration site bytes are readable and the CVar has been registered, then writes device/mode/output before `Renderer initialization`. Evidence of success: census shows device=1 at input init, and a level capture shows two different halves.
 
 Reference check done late: KCD1VR's stereo recipe (device=1 at startup, per-eye `r_Width`, backbuffer doubled, windowed) should have been read before E003–E007.
+
+E009 — stereo values in place from CVar registration onward (proxy 0.0.7), 2026-11-19 22:04–22:10. **The "set the device before renderer start" hypothesis is refuted as a sufficient fix: same failure as E007/E008.**
+
+Method (`StereoEarlyWrite=1`, profile `config/RaptureVR.stereo-early.ini`): `DllMain` only records the initial thread id and creates a thread. That thread polls the still-encrypted `.text` until the three registration sites are found unambiguously, then arms one-shot hardware write watchpoints (debug registers, 4-byte, write) on the three variables for the initial thread. When the engine's registration stores the default, the trap fires on the engine's own thread right after that store and the handler replaces the value — only if the stored value is the expected default (100 / 0 / 0). No code bytes are modified, nothing is written to disk. The only race is "arm before registration"; it is detectable because the variables sit in zero-initialised `.data` (file has no bytes for RVA `0x1f19e58`), so a non-zero device at arm time means the race was lost and nothing is armed.
+
+Timing measured in the run (ms after the proxy's `DLL_PROCESS_ATTACH`):
+| Event | Time |
+|---|---|
+| registration sites readable (code decrypted), 27 scans | +469 |
+| watchpoints armed on initial thread | +469 |
+| first write to device / mode / output (stored 100 / 0 / 0, all replaced) | +1391 |
+All three traps report the same instruction, return RVA `0xf871b8` — a shared store inside the console's register routine, not the renderer; the writes happen on the initial thread. Margin about 0.9 s in this run; one run, so the margin is an observation, not a guarantee.
+
+Values: census at input initialisation read **device=1, mode=1, output=4** (first half of the success criterion met). Because the replacement happens inside registration, no engine code can have read the registered default before it.
+
+Image (automatic capture every 20 s, 16 captures, back buffer 1920x1080 format 28, 3 buffers):
+| Captures | Game state (`Game.log`) | Back buffer |
+|---|---|---|
+| 1–4 | menu | side by side, byte-identical frames, halves identical at zero shift |
+| 5 | level loading (`Loading level` 22:05:46) | loading card, side by side, halves identical |
+| 6–9, 11–13 | loading, then level running (`e_Render = 1` from 22:06:58 to 22:08:47) | **byte-identical stale loading card** |
+| 10 | level running | entirely black (mean 0, spread 0) |
+| 14–16 | paused after a focus change (`e_Render = 0` 22:08:47), resumed 22:09:27 | stale card, then black |
+Presents in the level: 641–643 per 20 s (about 32/s), the same rate as a mono level (E007 run A). `stereo_compare.py`: every non-black capture "halves align at zero shift in every band". **No capture holds two different eye views.** The back buffer stayed 1920x1080; this build did not double it for output 4 as KCD1VR describes for its engine.
+
+Run notes: START was accepted at about 22:05:40, before the planned synthetic Enter (most likely the Enter that confirmed the desktop-control approval dialog reached the game); the later Enter landed while the game was paused by a focus change and resumed it. The level window 22:06:58–22:08:47 is covered by captures 8–13 regardless. Install restored and verified (3 hashes), `game.cfg` still `r_fullscreen = 1`, lab lock released.
+
+What this establishes:
+- A sound in-process trigger exists for "after decryption, during CVar registration, before the renderer": it is deterministic once armed and measured its own margin.
+- With device=1, mode=1, output=4 present from registration, the level still presents stale buffers. Timing of the device write is **not** what keeps the scene out of the back buffer.
+
+Not tested (deliberately, one change per build): windowed mode and per-eye `r_Width`/`r_Height` (KCD1VR sets them alongside); `r_StereoMode=2`; whether the two eye views are rendered into the engine's own `$StereoL`/`$StereoR` targets and only the final copy is missing. The probe still sees only the back buffer. Options and the recommended order are in `docs/DECISIONS.md` D008.

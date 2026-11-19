@@ -18,7 +18,8 @@ Mode: agentic | Gate: hard for camera/stereo acceptance | Stage 0 passed for key
 - Stage 1 result so far (E007, in-process captures): engine stereo composes menu and loading card side by side when set at startup, but in a level the back buffer receives no scene image (stale loading card or black). Changing the variables during a level has no effect. **Native dual rendering of the scene is not demonstrated; gate stays open.**
 - Evidence tooling in place: Present counter, F9 back-buffer capture, `tools/stereo_compare.py`. Desktop screenshots are not accepted as evidence for this game.
 - E008: anaglyph output and a late device write fail the same way; `user.cfg` is ignored like `system.cfg`. Leading hypothesis (from KCD1VR): the stereo device must be set before renderer start.
-- Next: an in-process write of device/mode/output between code decryption and renderer initialisation; then repeat the level capture. If the scene never renders in engine stereo, write the alternate strategy into DECISIONS before building on it.
+- E009 (proxy 0.0.7, L3): device=1/mode=1/output=4 placed during CVar registration (before any renderer read) — verified by census — and the level still presents a stale loading card or black. **Early-device hypothesis refuted; no two-eye scene shown; gate stays open.**
+- Next: read-only per-frame draw/render-target census in a stereo level to learn whether the eyes are rendered but not copied (DECISIONS D008, option 1); nothing is built on an alternate strategy before that evidence.
 - Shared machine: take `C:/Users/Trilex/vr-test-coordination/20261110/lab-lock.py` before any game launch or desktop control, release right after.
 
 Full conversion requires repeated engine and headset validation; this is a multi-session project, potentially weeks or months, not a completed VR mod after the bootstrap.

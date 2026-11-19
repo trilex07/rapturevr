@@ -63,3 +63,11 @@ Working recipe for an in-game run (about 4 minutes): `lab-lock.py acquire`, `dep
 ## Update — 2026-11-19 21:55, E008
 
 Proxy 0.0.6 (timed captures, optional device write). `tools/deploy.ps1` can place a `user.cfg` (`-UserCfg`). Matrix and `user.cfg` results in ENGINE_NOTES E008: no config file reaches the stereo CVars in this build, and late writes never give a scene. Next step is an early in-process write before renderer start. Run helpers used for the matrix live in ignored `test-output/matrix/` (start.ps1 / finish.ps1); wait ~9 s after focusing the game before sending Enter.
+
+## Update — 2026-11-19 22:20, E009
+
+Proxy 0.0.7: `StereoEarlyWrite=1` (profile `config/RaptureVR.stereo-early.ini`) puts device/mode/output in place during CVar registration via one-shot hardware write watchpoints armed from a thread created in `DllMain` (`src/early_write.*`, offline test `early_write`, 3/3 tests pass). In game (L3) it worked as designed: armed +469 ms, registration at +1391 ms, census at input init device=1 mode=1 output=4.
+
+Result: **hypothesis refuted.** The level still presents a byte-identical stale loading card or black at about 32 presents/s; no capture has two different eye views. Details in `docs/ENGINE_NOTES.md` E009; options and recommended next step (read-only per-frame draw/render-target census in a stereo level) in `docs/DECISIONS.md` D008. Phase 1 gate stays open. Captures and logs in ignored `test-output/matrix/early/`.
+
+Run notes: the desktop-control approval dialog's Enter can reach the game and trigger START — request access before launching next time. Install restored and verified, lock released.
