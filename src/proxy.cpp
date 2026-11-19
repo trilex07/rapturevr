@@ -94,7 +94,7 @@ std::int32_t* FindRegisteredInt(const Image& image, const char* name)
 // EXPERIMENT (Phase 1): set the engine's own stereo mode/output variables in the
 // running process. Process memory only; nothing on disk changes. Refuses unless
 // each variable is found unambiguously and still holds the engine default.
-void StereoWriteProbe(FILE* file, int mode, int output)
+void StereoWriteProbe(FILE* file, int mode, int output, int deviceValue)
 {
     Image image;
     if (!LoadImage(image)) { fprintf(file, "stereo-write: sections not found, refused\n"); return; }
@@ -111,9 +111,10 @@ void StereoWriteProbe(FILE* file, int mode, int output)
         fprintf(file, "stereo-write: refused, mode/output are not at default 0\n");
         return;
     }
+    if (deviceValue >= 0) *device = deviceValue;   // startup-only in the engine; written late here on purpose
     *modeVar = mode;
     *outputVar = output;
-    fprintf(file, "stereo-write: wrote mode=%d output=%d (device left at %d). "
+    fprintf(file, "stereo-write: wrote mode=%d output=%d (device now %d). "
                   "A stored value is not proof the renderer honours it.\n", mode, output, *device);
 }
 
@@ -124,6 +125,7 @@ struct StereoKeys {
     std::int32_t* mode{};
     std::int32_t* output{};
     int onMode{}, onOutput{};
+    DWORD captureEveryMs{};
     std::filesystem::path log;
 };
 StereoKeys stereoKeys;
@@ -146,8 +148,15 @@ DWORD WINAPI StereoKeyThread(LPVOID)
         lastTick = tick;
         fclose(file);
     };
+    DWORD lastAuto = GetTickCount();
     for (;;) {
         Sleep(30);
+        if (stereoKeys.captureEveryMs && GetTickCount() - lastAuto >= stereoKeys.captureEveryMs) {
+            lastAuto = GetTickCount();
+            const int m = stereoKeys.mode ? *stereoKeys.mode : -1, o = stereoKeys.output ? *stereoKeys.output : -1;
+            gfx::RequestCapture();
+            log("auto capture", m, m, o, o);
+        }
         DWORD owner{};
         GetWindowThreadProcessId(GetForegroundWindow(), &owner);
         if (owner != GetCurrentProcessId()) continue;
@@ -279,7 +288,7 @@ void Diagnose()
             if (_wfopen_s(&file, (folder / L"RaptureVR.log").c_str(), L"a") || !file) return;
             SYSTEMTIME now{};
             GetSystemTime(&now);
-            fprintf(file, "%04u-%02u-%02uT%02u:%02u:%02uZ RaptureVR 0.0.5 diagnostic entry pid=%lu SafeMode=%d\n",
+            fprintf(file, "%04u-%02u-%02uT%02u:%02u:%02uZ RaptureVR 0.0.6 diagnostic entry pid=%lu SafeMode=%d\n",
                     now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
                     GetCurrentProcessId(), safeMode);
             fprintf(file, "Native input forwarded; stereo/tracking NOT implemented. Experiments need SafeMode=0.\n");
@@ -296,7 +305,9 @@ void Diagnose()
             const int gfxProbe = GetPrivateProfileIntW(L"RaptureVR", L"GfxProbe", 0, ini.c_str());
             const auto logPath = folder / L"RaptureVR.log";
             const bool stereo = !safeMode && stereoMode > 0 && stereoOutput > 0;
-            if (stereo && atStart) StereoWriteProbe(file, stereoMode, stereoOutput);
+            const int stereoDevice = GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteDevice", -1, ini.c_str());
+            if (stereo && atStart) StereoWriteProbe(file, stereoMode, stereoOutput, stereoDevice);
+            stereoKeys.captureEveryMs = 1000u * GetPrivateProfileIntW(L"RaptureVR", L"CaptureEverySeconds", 0, ini.c_str());
             const bool probe = !safeMode && gfxProbe && gfx::InstallPresentProbe(file, logPath);
             if ((stereo && hotkeys) || probe) StartKeys(file, logPath, stereo && hotkeys, stereoMode, stereoOutput);
             fclose(file);

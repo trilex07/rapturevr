@@ -1,7 +1,7 @@
 <#
 Guarded, reversible deployment into the Rapture install.
 
-  deploy.ps1 deploy  [-Proxy [-Ini <file>]] [-SystemCfgAppend <file>]
+  deploy.ps1 deploy  [-Proxy [-Ini <file>]] [-SystemCfgAppend <file>] [-UserCfg <file>]
   deploy.ps1 restore
   deploy.ps1 status
 
@@ -15,6 +15,7 @@ param(
     [switch]$Proxy,
     [string]$SystemCfgAppend,
     [string]$Ini,
+    [string]$UserCfg,
     [string]$GameRoot = 'D:\SteamLibrary\steamapps\common\Rapture',
     [string]$Config = 'Release'
 )
@@ -41,7 +42,7 @@ Assert-Stopped
 
 if ($Action -eq 'deploy') {
     if (Test-Path $receiptPath) { throw "A deployment is already open ($receiptPath). Run restore first." }
-    if (-not $Proxy -and -not $SystemCfgAppend) { throw 'Nothing to deploy: pass -Proxy and/or -SystemCfgAppend.' }
+    if (-not $Proxy -and -not $SystemCfgAppend -and -not $UserCfg) { throw 'Nothing to deploy: pass -Proxy, -SystemCfgAppend and/or -UserCfg.' }
     if ((Get-Sha $exe) -ne $knownExe) { throw 'Executable fingerprint is not the profiled build; refusing.' }
     New-Item -ItemType Directory -Force $state | Out-Null
 
@@ -63,6 +64,8 @@ if ($Action -eq 'deploy') {
         if (Test-Path $log) { throw "Refusing to overwrite existing $log" }
         $receipt.added += $log   # written by the proxy at runtime; removed on restore
     }
+    # user.cfg in the game root is read by the engine before the renderer starts.
+    if ($UserCfg) { $plan += , @((Resolve-Path $UserCfg).Path, (Join-Path $GameRoot 'user.cfg')) }
     foreach ($pair in $plan) { if (Test-Path $pair[1]) { throw "Refusing to overwrite existing $($pair[1])" } }
 
     $cfg = Join-Path $GameRoot 'system.cfg'

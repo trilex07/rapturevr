@@ -91,3 +91,20 @@ What it does not establish: whether the engine renders the two eye views into it
 Open explanations, none tested: stereo shader permutations absent from the shipped cache (`r_ShadersAllowCompilation=0`); the frame-compatible output needing a device the auto value 100 does not select; a post-stereo-only build (`r_StereoMode=2` untested); other `r_StereoOutput` values untested.
 
 Tool note: `tools/stereo_compare.py` first called mono frames "stereo" because it ranked shifts without checking the residual. It now requires the halves to actually match (residual ≤ 12) before judging; the mono verdicts above are from the corrected tool.
+
+E008 — output/mode/device matrix and `user.cfg`, 2026-11-19 21:28–21:50 (proxy 0.0.6, automatic capture every 20 s):
+
+| Run | Setting | Result |
+|---|---|---|
+| m1o6 | late write mode=1 output=6 (anaglyph) | Level loaded, about 32 presents/s, back buffer byte-identical stale loading card in 5 consecutive captures. Same failure as output 4. |
+| m1o4d1 | late write mode=1 output=4 **and device=1** | Level loaded, about 32 presents/s, 4 consecutive byte-identical captures. Writing the device after renderer start changes nothing. |
+| m2o4 | late write mode=2 output=4 | Menu side by side. **Invalid for the scene**: Enter was sent before the menu accepted input, the level never loaded. Not repeated. |
+| usercfg | `user.cfg` in the game root with device=1, mode=1, output=4 (KCD1VR's method) | Census still read device=100, mode=0, output=0. **This build ignores `user.cfg` for these variables**, as it ignored `system.cfg` (E003). |
+
+Conclusions:
+- The scene failure does not depend on the output layout and is not fixed by a late device write. Everything so far is consistent with the stereo renderer needing its device chosen **before** renderer initialisation — which is exactly what the KCD1VR reference states for CryEngine ("r_StereoDevice ... read before the renderer starts", `references/KCD1VR/install.ps1`). That is the leading hypothesis, not a demonstrated cause.
+- No config file route works in this build. The value must be put in place in-process before the renderer starts. `DirectInput8Create` is too late (it runs after "Renderer initialization"), and at DLL load time the game's code is still encrypted.
+
+Next: get control between code decryption and renderer start — e.g. from the proxy's `DllMain`, start a thread or arm a one-shot trigger that waits until the registration site bytes are readable and the CVar has been registered, then writes device/mode/output before `Renderer initialization`. Evidence of success: census shows device=1 at input init, and a level capture shows two different halves.
+
+Reference check done late: KCD1VR's stereo recipe (device=1 at startup, per-eye `r_Width`, backbuffer doubled, windowed) should have been read before E003–E007.

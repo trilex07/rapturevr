@@ -59,3 +59,7 @@ Shared machine protocol agreed with the Pre-Sequel session: `lab-lock.py status`
 In-process captures ran in two coordinated slots. Outcome in `docs/ENGINE_NOTES.md` E007: side-by-side works for menu/loading card only; in a level the back buffer gets no scene image with stereo on; runtime toggles during a level are ignored. Phase 1 gate open. Captures and logs are in ignored `test-output/stage1/`.
 
 Working recipe for an in-game run (about 4 minutes): `lab-lock.py acquire`, `deploy.ps1 deploy -Proxy -Ini <profile>`, open `steam://open/main` then `steam://rungameid/417880` (launch hangs on an interstitial when Steam's main window is hidden), focus the game through desktop control, hold keys 0.4 s, close with a window close request, `deploy.ps1 restore`, `lab-lock.py release`.
+
+## Update — 2026-11-19 21:55, E008
+
+Proxy 0.0.6 (timed captures, optional device write). `tools/deploy.ps1` can place a `user.cfg` (`-UserCfg`). Matrix and `user.cfg` results in ENGINE_NOTES E008: no config file reaches the stereo CVars in this build, and late writes never give a scene. Next step is an early in-process write before renderer start. Run helpers used for the matrix live in ignored `test-output/matrix/` (start.ps1 / finish.ps1); wait ~9 s after focusing the game before sending Enter.
