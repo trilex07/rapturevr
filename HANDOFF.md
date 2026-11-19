@@ -37,3 +37,11 @@ Proxy is 0.0.3: read-only CVar census plus one opt-in experiment (`SafeMode=0`, 
 Result: engine stereo exists and switches on (side-by-side menu), but after a level load the image stays on the loading card. Details, RVAs and next tests in `docs/ENGINE_NOTES.md`. Game code on disk is encrypted — analyse only in the live process.
 
 In a stereo run the pause menu cannot be seen, so the game was closed with a window close request rather than through the menu. Install restored and verified after every run; no save was created.
+
+## Update — 2026-11-19 20:45, hotkey build blocked by a parallel Steam launch
+
+Proxy 0.0.4 adds `StereoHotkeys` (F6 toggle, F7 cycle output, F8 cycle mode; profile `config/RaptureVR.stereo-keys.ini`) so stereo can be switched on while a scene is visible. Built and smoke-tested offline only; **never loaded in the game**.
+
+Two launch attempts did not start the game at all: Steam stayed on its "Uruchamianie" dialog with `LaunchApp waiting for user response to ShowInterstitials`, `Game.log` was not rewritten and no `RaptureVR.log` appeared, so the proxy was never reached. At the same time another process was launching Steam app 261640 with VR arguments (20:42 and 20:45). Treat this as Steam/SteamVR being shared with another test session, not as a proxy fault — but that is an inference; a clean relaunch is the check. Install was restored and verified.
+
+Do not run in-game tests while another VR mod session is using Steam.

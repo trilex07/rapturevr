@@ -116,6 +116,70 @@ void StereoWriteProbe(FILE* file, int mode, int output)
                   "A stored value is not proof the renderer honours it.\n", mode, output, *device);
 }
 
+// EXPERIMENT (Phase 1): live A/B of the engine stereo variables from the keyboard,
+// so stereo can be switched on while a scene is already visible.
+// F6 toggles configured mode/output <-> off, F7 cycles output 0..7, F8 cycles mode 0..2.
+struct StereoKeys {
+    std::int32_t* mode{};
+    std::int32_t* output{};
+    int onMode{}, onOutput{};
+    std::filesystem::path log;
+};
+StereoKeys stereoKeys;
+
+DWORD WINAPI StereoKeyThread(LPVOID)
+{
+    bool down[3]{};
+    const int keys[3] = {VK_F6, VK_F7, VK_F8};
+    for (;;) {
+        Sleep(30);
+        DWORD owner{};
+        GetWindowThreadProcessId(GetForegroundWindow(), &owner);
+        if (owner != GetCurrentProcessId()) continue;
+        for (int k = 0; k < 3; ++k) {
+            const bool now = (GetAsyncKeyState(keys[k]) & 0x8000) != 0;
+            const bool pressed = now && !down[k];
+            down[k] = now;
+            if (!pressed) continue;
+            const int oldMode = *stereoKeys.mode, oldOutput = *stereoKeys.output;
+            if (k == 0) {
+                const bool on = oldMode != 0;
+                *stereoKeys.output = on ? 0 : stereoKeys.onOutput;
+                *stereoKeys.mode = on ? 0 : stereoKeys.onMode;
+            } else if (k == 1) {
+                *stereoKeys.output = (oldOutput + 1) % 8;
+            } else {
+                *stereoKeys.mode = (oldMode + 1) % 3;
+            }
+            FILE* file{};
+            if (!_wfopen_s(&file, stereoKeys.log.c_str(), L"a") && file) {
+                fprintf(file, "stereo-keys: tick=%lu F%d mode %d->%d output %d->%d\n", GetTickCount(), 6 + k,
+                        oldMode, *stereoKeys.mode, oldOutput, *stereoKeys.output);
+                fclose(file);
+            }
+        }
+    }
+}
+
+void StartStereoKeys(FILE* file, const std::filesystem::path& log, int mode, int output)
+{
+    Image image;
+    if (!LoadImage(image)) { fprintf(file, "stereo-keys: sections not found, refused\n"); return; }
+    stereoKeys.mode = FindRegisteredInt(image, "r_StereoMode");
+    stereoKeys.output = FindRegisteredInt(image, "r_StereoOutput");
+    if (!stereoKeys.mode || !stereoKeys.output) {
+        fprintf(file, "stereo-keys: refused, variables not unambiguous\n");
+        return;
+    }
+    stereoKeys.onMode = mode;
+    stereoKeys.onOutput = output;
+    stereoKeys.log = log;
+    const HANDLE thread = CreateThread(nullptr, 0, StereoKeyThread, nullptr, 0, nullptr);
+    if (thread) CloseHandle(thread);
+    fprintf(file, "stereo-keys: %s; F6 toggles mode=%d output=%d, F7 cycles output, F8 cycles mode\n",
+            thread ? "armed" : "thread creation FAILED", mode, output);
+}
+
 void CvarCensus(FILE* file)
 {
     Image image;
@@ -193,7 +257,7 @@ void Diagnose()
             if (_wfopen_s(&file, (folder / L"RaptureVR.log").c_str(), L"a") || !file) return;
             SYSTEMTIME now{};
             GetSystemTime(&now);
-            fprintf(file, "%04u-%02u-%02uT%02u:%02u:%02uZ RaptureVR 0.0.3 diagnostic entry pid=%lu SafeMode=%d\n",
+            fprintf(file, "%04u-%02u-%02uT%02u:%02u:%02uZ RaptureVR 0.0.4 diagnostic entry pid=%lu SafeMode=%d\n",
                     now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
                     GetCurrentProcessId(), safeMode);
             fprintf(file, "No hooks enabled; native input forwarded; stereo/tracking NOT implemented.\n");
@@ -206,7 +270,12 @@ void Diagnose()
             if (GetPrivateProfileIntW(L"RaptureVR", L"CvarCensus", 0, ini.c_str())) CvarCensus(file);
             const int stereoMode = GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteMode", 0, ini.c_str());
             const int stereoOutput = GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteOutput", 0, ini.c_str());
-            if (!safeMode && stereoMode > 0 && stereoOutput > 0) StereoWriteProbe(file, stereoMode, stereoOutput);
+            const int atStart = GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteAtStart", 0, ini.c_str());
+            const int hotkeys = GetPrivateProfileIntW(L"RaptureVR", L"StereoHotkeys", 0, ini.c_str());
+            if (!safeMode && stereoMode > 0 && stereoOutput > 0) {
+                if (atStart) StereoWriteProbe(file, stereoMode, stereoOutput);
+                if (hotkeys) StartStereoKeys(file, folder / L"RaptureVR.log", stereoMode, stereoOutput);
+            }
             fclose(file);
         } catch (...) {
             // Logging failure is non-fatal for the game.

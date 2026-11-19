@@ -15,7 +15,8 @@ Mode: agentic | Gate: hard for camera/stereo acceptance | Stage 0 passed for key
 - Excluded by game scope: firearms, reloads and combat holsters. Physics grabbing/body IK remain feasibility questions, not promised native features.
 - Need from user: confirm PSVR2 + SteamVR as the target (a PSVR2 audio device was seen at launch); controllers and seated/standing preference.
 - Open bugs: no runtime bug census yet; absence of reports does not mean playable.
-- Next: enable stereo after the scene is visible; compare outputs/modes; find an entry earlier than renderer start.
+- Built, not yet loaded in game: live stereo hotkeys (proxy 0.0.4, F6/F7/F8).
+- Next: run the hotkey build once Steam is free; enable stereo with the scene visible; compare outputs/modes; find an entry earlier than renderer start.
 
 Full conversion requires repeated engine and headset validation; this is a multi-session project, potentially weeks or months, not a completed VR mod after the bootstrap.
 

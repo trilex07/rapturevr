@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RaptureVR VERSION 0.0.3 LANGUAGES CXX)
+project(RaptureVR VERSION 0.0.4 LANGUAGES CXX)
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "RaptureVR requires Windows x64")
 endif()
