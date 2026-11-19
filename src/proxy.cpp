@@ -1,7 +1,10 @@
-// Diagnostic entry only. No render hooks, camera writes, or XR initialization.
+// Diagnostic entry. No render hooks, camera writes, or XR initialization.
+// One opt-in experiment (SafeMode=0 + StereoWrite*): sets the engine's own stereo variables.
 #include <Windows.h>
 #include <dinput.h>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -24,6 +27,156 @@ FARPROC Resolve(const char* name)
     return realModule ? GetProcAddress(realModule, name) : nullptr;
 }
 
+// Read-only census of console-variable references in the running executable.
+// The on-disk .text is encrypted by the store wrapper, so this can only be done
+// in the live process. Logs RVAs and current values; writes nothing to the game.
+struct Span { const std::uint8_t* begin{}; std::size_t size{}; };
+
+bool IsRipLea(const std::uint8_t* p)
+{
+    return (p[0] == 0x48 || p[0] == 0x4C) && p[1] == 0x8D && (p[2] & 0xC7) == 0x05;
+}
+
+const std::uint8_t* RipTarget(const std::uint8_t* p)
+{
+    std::int32_t displacement{};
+    std::memcpy(&displacement, p + 3, sizeof displacement);
+    return p + 7 + displacement;
+}
+
+struct Image { const std::uint8_t* base{}; Span text, rdata, data; };
+
+bool LoadImage(Image& image)
+{
+    image.base = reinterpret_cast<const std::uint8_t*>(GetModuleHandleW(nullptr));
+    const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image.base);
+    const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image.base + dos->e_lfanew);
+    const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
+        const Span span{image.base + section->VirtualAddress, section->Misc.VirtualSize};
+        if (!std::memcmp(section->Name, ".text\0\0\0", 8)) image.text = span;
+        else if (!std::memcmp(section->Name, ".rdata\0\0", 8)) image.rdata = span;
+        else if (!std::memcmp(section->Name, ".data\0\0\0", 8)) image.data = span;
+    }
+    return image.text.size && image.rdata.size && image.data.size;
+}
+
+const std::uint8_t* FindString(const Image& image, const char* name)
+{
+    const std::size_t length = std::strlen(name) + 1;
+    for (std::size_t i = 1; i + length <= image.rdata.size; ++i) {
+        if (image.rdata.begin[i - 1] == 0 && !std::memcmp(image.rdata.begin + i, name, length))
+            return image.rdata.begin + i;
+    }
+    return nullptr;
+}
+
+// A registration site loads the backing variable's address immediately before the
+// name string. Returns the variable only if exactly one such site exists.
+std::int32_t* FindRegisteredInt(const Image& image, const char* name)
+{
+    const std::uint8_t* string = FindString(image, name);
+    if (!string) return nullptr;
+    std::int32_t* found{};
+    int sites = 0;
+    for (std::size_t i = 7; i + 7 <= image.text.size; ++i) {
+        const std::uint8_t* p = image.text.begin + i;
+        if (!IsRipLea(p) || RipTarget(p) != string || !IsRipLea(p - 7)) continue;
+        const std::uint8_t* variable = RipTarget(p - 7);
+        if (variable < image.data.begin || variable + 4 > image.data.begin + image.data.size) continue;
+        found = reinterpret_cast<std::int32_t*>(const_cast<std::uint8_t*>(variable));
+        ++sites;
+    }
+    return sites == 1 ? found : nullptr;
+}
+
+// EXPERIMENT (Phase 1): set the engine's own stereo mode/output variables in the
+// running process. Process memory only; nothing on disk changes. Refuses unless
+// each variable is found unambiguously and still holds the engine default.
+void StereoWriteProbe(FILE* file, int mode, int output)
+{
+    Image image;
+    if (!LoadImage(image)) { fprintf(file, "stereo-write: sections not found, refused\n"); return; }
+    std::int32_t* device = FindRegisteredInt(image, "r_StereoDevice");
+    std::int32_t* modeVar = FindRegisteredInt(image, "r_StereoMode");
+    std::int32_t* outputVar = FindRegisteredInt(image, "r_StereoOutput");
+    if (!device || !modeVar || !outputVar) {
+        fprintf(file, "stereo-write: refused, variables not unambiguous (device=%d mode=%d output=%d)\n",
+                device != nullptr, modeVar != nullptr, outputVar != nullptr);
+        return;
+    }
+    fprintf(file, "stereo-write: before device=%d mode=%d output=%d\n", *device, *modeVar, *outputVar);
+    if (*modeVar != 0 || *outputVar != 0) {
+        fprintf(file, "stereo-write: refused, mode/output are not at default 0\n");
+        return;
+    }
+    *modeVar = mode;
+    *outputVar = output;
+    fprintf(file, "stereo-write: wrote mode=%d output=%d (device left at %d). "
+                  "A stored value is not proof the renderer honours it.\n", mode, output, *device);
+}
+
+void CvarCensus(FILE* file)
+{
+    Image image;
+    if (!LoadImage(image)) {
+        fprintf(file, "census: sections not found, skipped\n");
+        return;
+    }
+    const std::uint8_t* base = image.base;
+    const Span text = image.text, rdata = image.rdata, data = image.data;
+    // cl_fov and r_Fullscreen are controls: known-registered variables that the
+    // scan must find, otherwise a zero for the stereo names means nothing.
+    static const char* const names[] = {
+        "cl_fov", "r_Fullscreen", "r_StereoDevice", "r_StereoMode", "r_StereoOutput",
+        "r_StereoEyeDist", "r_StereoFlipEyes", "r_StereoStrength", "r_StereoScreenDist",
+        "sys_CurrentHMDType", "g_stereoFrameworkEnable"};
+    constexpr std::size_t count = sizeof names / sizeof names[0];
+    const std::uint8_t* strings[count]{};
+    for (std::size_t n = 0; n < count; ++n) {
+        const std::size_t length = std::strlen(names[n]) + 1;
+        for (std::size_t i = 1; i + length <= rdata.size; ++i) {
+            if (rdata.begin[i - 1] == 0 && !std::memcmp(rdata.begin + i, names[n], length)) {
+                strings[n] = rdata.begin + i;
+                break;
+            }
+        }
+    }
+    int hits[count]{};
+    for (std::size_t i = 0; i + 7 <= text.size; ++i) {
+        const std::uint8_t* p = text.begin + i;
+        if (!IsRipLea(p)) continue;
+        const std::uint8_t* target = RipTarget(p);
+        for (std::size_t n = 0; n < count; ++n) {
+            if (!strings[n] || target != strings[n]) continue;
+            if (++hits[n] > 4) break;
+            fprintf(file, "census: %s xref rva=0x%llx\n", names[n],
+                    static_cast<unsigned long long>(p - base));
+            // Nearby RIP-relative operands into .data are candidate backing variables.
+            const std::size_t from = i > 64 ? i - 64 : 0;
+            const std::size_t to = i + 64 + 7 <= text.size ? i + 64 : text.size - 7;
+            for (std::size_t j = from; j < to; ++j) {
+                const std::uint8_t* q = text.begin + j;
+                if (!IsRipLea(q)) continue;
+                const std::uint8_t* variable = RipTarget(q);
+                if (variable < data.begin || variable + 4 > data.begin + data.size) continue;
+                std::int32_t asInt{};
+                float asFloat{};
+                std::memcpy(&asInt, variable, 4);
+                std::memcpy(&asFloat, variable, 4);
+                fprintf(file, "census:   near +%lld data rva=0x%llx int=%d float=%g\n",
+                        static_cast<long long>(j) - static_cast<long long>(i),
+                        static_cast<unsigned long long>(variable - base), asInt, asFloat);
+            }
+            break;
+        }
+    }
+    for (std::size_t n = 0; n < count; ++n) {
+        fprintf(file, "census: %s string=%s xrefs=%d%s\n", names[n], strings[n] ? "found" : "MISSING",
+                hits[n] > 4 ? 4 : hits[n], hits[n] > 4 ? "+" : "");
+    }
+}
+
 void Diagnose()
 {
     std::call_once(diagnosticOnce, [] {
@@ -40,7 +193,7 @@ void Diagnose()
             if (_wfopen_s(&file, (folder / L"RaptureVR.log").c_str(), L"a") || !file) return;
             SYSTEMTIME now{};
             GetSystemTime(&now);
-            fprintf(file, "%04u-%02u-%02uT%02u:%02u:%02uZ RaptureVR 0.0.1 diagnostic entry pid=%lu SafeMode=%d\n",
+            fprintf(file, "%04u-%02u-%02uT%02u:%02u:%02uZ RaptureVR 0.0.3 diagnostic entry pid=%lu SafeMode=%d\n",
                     now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
                     GetCurrentProcessId(), safeMode);
             fprintf(file, "No hooks enabled; native input forwarded; stereo/tracking NOT implemented.\n");
@@ -50,6 +203,10 @@ void Diagnose()
                 fprintf(file, "module=%ls loaded=%d\n", name, handle != nullptr);
             }
             fprintf(file, "SafeMode=0 does not activate any experimental feature in this build.\n");
+            if (GetPrivateProfileIntW(L"RaptureVR", L"CvarCensus", 0, ini.c_str())) CvarCensus(file);
+            const int stereoMode = GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteMode", 0, ini.c_str());
+            const int stereoOutput = GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteOutput", 0, ini.c_str());
+            if (!safeMode && stereoMode > 0 && stereoOutput > 0) StereoWriteProbe(file, stereoMode, stereoOutput);
             fclose(file);
         } catch (...) {
             // Logging failure is non-fatal for the game.

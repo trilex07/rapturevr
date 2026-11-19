@@ -11,3 +11,9 @@ Continue independent offline foundations while runtime evidence is missing, but 
 
 ## D004 — Exploration-specific scope
 Do not copy gun holsters, reloads or combat mechanics into a game that does not need them. Prioritize natural exploration, narrative interaction, comfort and Polish subtitles. Physical props, body IK and teleport remain feasibility-dependent features with explicit acceptance criteria.
+
+## D005 — Code analysis in the live process only
+The shipped executable's code section is encrypted on disk. Xref and value discovery is done read-only by the proxy inside the running game, logging RVAs and values. No decrypted image or code dump is written to disk or committed.
+
+## D006 — First memory write is opt-in and self-locating
+Experimental writes require `SafeMode=0` plus an explicit key, locate their target at runtime from the registration site, and refuse when the target is ambiguous or not at its expected default. Shipped default profile stays read-only.

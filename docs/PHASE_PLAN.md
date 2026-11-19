@@ -4,16 +4,18 @@
 Explore Everybody's Gone to the Rapture in genuine same-frame stereo VR with natural head movement, tracked controllers, comfortable movement, readable Polish subtitles, and usable world interactions and menus. Quality should match the interaction and configuration standards of the existing Tiny Tina and Borderlands projects, adapted to a narrative exploration game.
 
 ## Status — 2026-11-19
-Mode: agentic | Gate: hard for camera/stereo acceptance | Stage 0 in progress
+Mode: agentic | Gate: hard for camera/stereo acceptance | Stage 0 passed for keyboard/mouse; Stage 1 in progress, gate open
 
-- Built and tested: read-only binary census; x64 diagnostic DirectInput proxy; native input forwarding smoke test.
-- Built, not yet tested in game: diagnostic entry and SafeMode configuration; isolated stereo probe profile.
-- In progress: entry-path and native-stereo feasibility investigation.
+- Built and tested offline: read-only binary census; x64 diagnostic DirectInput proxy; native input forwarding smoke test.
+- Tested in game (2026-11-19, `docs/playtests/PLAYTEST-0.md`): proxy loads in `Rapture_Release.exe`, diagnostic log written, game starts and exits cleanly, install restored with matching hashes.
+- Also tested in game: with the proxy present, keyboard menu navigation, scene load, W movement, mouse look, pause menu and normal exit all work.
+- Still open from Stage 0: gamepad check. Deploy/restore is now `tools/deploy.ps1` (receipt, backup, hash verification).
+- Stage 1 so far (`docs/ENGINE_NOTES.md` E003–E005): stereo config in `system.cfg` has no effect; engine stereo variables are registered and located at runtime; writing mode=1/output=4 in memory produces side-by-side output in the menu, but the picture stays on the loading card after a level load. Real two-eye scene rendering is NOT yet shown.
 - Not started: DX11 capture, OpenXR, 6DoF, stereo camera integration, controllers, hands, menus, packaging.
 - Excluded by game scope: firearms, reloads and combat holsters. Physics grabbing/body IK remain feasibility questions, not promised native features.
-- Need from user: headset/controller/connection confirmation before physical acceptance.
+- Need from user: confirm PSVR2 + SteamVR as the target (a PSVR2 audio device was seen at launch); controllers and seated/standing preference.
 - Open bugs: no runtime bug census yet; absence of reports does not mean playable.
-- Next: establish flat startup baseline, test diagnostic entry, restore stock; then run isolated stereo A/B.
+- Next: enable stereo after the scene is visible; compare outputs/modes; find an entry earlier than renderer start.
 
 Full conversion requires repeated engine and headset validation; this is a multi-session project, potentially weeks or months, not a completed VR mod after the bootstrap.
 
@@ -22,7 +24,7 @@ Full conversion requires repeated engine and headset validation; this is a multi
 
 Implement/read: `docs/REFERENCE_MAP.md`, `tools/recon.py`, `src/proxy.cpp`, `config/RaptureVR.ini`. Follow KCD1VR's system DirectInput forwarding method, but do not copy its camera addresses. Keep initialization outside DllMain and avoid modifying input/render state.
 
-Verify: pin executable hash/build; compile x64 Release; native DirectInput create/release test; launch stock and diagnostic builds; inspect log and image; exit and restore original files with hash checks. Current status: offline checks passed, runtime entry pending.
+Verify: pin executable hash/build; compile x64 Release; native DirectInput create/release test; launch stock and diagnostic builds; inspect log and image; exit and restore original files with hash checks. Current status: runtime entry and keyboard/mouse input passed 2026-11-19.
 
 Guards: no camera writes; no global OpenXR changes; do not overwrite existing proxies or a running game; keep private output outside commits.
 
