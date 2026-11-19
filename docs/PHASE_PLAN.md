@@ -15,8 +15,10 @@ Mode: agentic | Gate: hard for camera/stereo acceptance | Stage 0 passed for key
 - Excluded by game scope: firearms, reloads and combat holsters. Physics grabbing/body IK remain feasibility questions, not promised native features.
 - Need from user: confirm PSVR2 + SteamVR as the target (a PSVR2 audio device was seen at launch); controllers and seated/standing preference.
 - Open bugs: no runtime bug census yet; absence of reports does not mean playable.
-- Built, not yet loaded in game: live stereo hotkeys (proxy 0.0.4, F6/F7/F8).
-- Next: run the hotkey build once Steam is free; enable stereo with the scene visible; compare outputs/modes; find an entry earlier than renderer start.
+- Live stereo hotkeys ran in game (E006): variables flip on demand, but desktop screenshots proved unreliable, so the scene result is still unknown and the "stuck loading card" from E005 is withdrawn.
+- Built and tested offline only: in-process Present counter and F9 back-buffer capture (proxy 0.0.5), `tools/stereo_compare.py`.
+- Next: one in-game slot with 0.0.5 — capture mono scene, F6, capture again, compare halves; then outputs/modes; then an entry earlier than renderer start.
+- Shared machine: take `C:/Users/Trilex/vr-test-coordination/20261110/lab-lock.py` before any game launch or desktop control, release right after.
 
 Full conversion requires repeated engine and headset validation; this is a multi-session project, potentially weeks or months, not a completed VR mod after the bootstrap.
 

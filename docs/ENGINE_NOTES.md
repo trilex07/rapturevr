@@ -49,3 +49,13 @@ E005 — in-memory write of `r_StereoMode=1`, `r_StereoOutput=4` at input initia
 - Not ruled out: scene targets not presented when stereo is switched on after renderer start; the loading overlay not being dismissed in stereo; missing stereo shader permutations (`r_ShadersAllowCompilation=0`); capture showing a stale frame.
 
 Next discriminating tests, one change each: (1) write mode/output only after the first scene is visible in mono; (2) `r_StereoOutput` 0–7 and `r_StereoMode=2` (post stereo) for comparison; (3) find a way to apply the values before renderer start — `DirectInput8Create` is called after "Renderer initialization", so the current entry point is too late for the startup-only device variable.
+
+E006 — live toggle with the scene visible (proxy 0.0.4, F6), 2026-11-19 20:48–20:56: **inconclusive, and it invalidates part of E005.**
+- Desktop screenshots of this game are not trustworthy evidence. In fullscreen they returned a stale frame: the picture did not change after F6, after Esc, or after F6 again, yet `Game.log` shows the pause menu opening (`e_Render = 0`) and the proxy log shows every F6. After Alt+Enter the capture jumped to the live pause menu with the selection already moved.
+- Consequence for E005: "stuck on the loading card" may have been the same stale capture. That observation is withdrawn as evidence about the renderer. What stands from E005: the menu was presented side by side after the startup write.
+- With stereo on in a level and after an Alt+Enter mode switch, the window captured as pure black, and stayed black after stereo was switched off again. Whether that is what the game presented or another capture failure is unknown.
+- Proxy log confirms the variables flip both ways on demand (mode 0↔1, output 0↔4, six events).
+
+Method change: judge the image from inside the process. Proxy 0.0.5 adds `GfxProbe` — a Present counter and an F9 capture of the real back buffer to `%LOCALAPPDATA%\RaptureVR\captures` — and `tools/stereo_compare.py`, which reports per-band horizontal shift between the two halves and refuses to judge a flat frame. Both are checked offline (`gfx_probe` test; synthetic and flat frames). Not yet run in the game.
+
+Side effect found and reverted: Alt+Enter left `r_fullscreen = 0` in the user's `game.cfg`; set back to 1. Avoid Alt+Enter in future runs — the in-process capture does not need a window.

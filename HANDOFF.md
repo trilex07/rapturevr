@@ -45,3 +45,11 @@ Proxy 0.0.4 adds `StereoHotkeys` (F6 toggle, F7 cycle output, F8 cycle mode; pro
 Two launch attempts did not start the game at all: Steam stayed on its "Uruchamianie" dialog with `LaunchApp waiting for user response to ShowInterstitials`, `Game.log` was not rewritten and no `RaptureVR.log` appeared, so the proxy was never reached. At the same time another process was launching Steam app 261640 with VR arguments (20:42 and 20:45). Treat this as Steam/SteamVR being shared with another test session, not as a proxy fault — but that is an inference; a clean relaunch is the check. Install was restored and verified.
 
 Do not run in-game tests while another VR mod session is using Steam.
+
+## Update — 2026-11-19 21:00, evidence method changed
+
+E006 ran in a coordinated slot. Result is inconclusive because desktop screenshots of this game return stale or black frames; see `docs/ENGINE_NOTES.md` E006. Proxy 0.0.5 replaces them with in-process evidence: Present counter and F9 capture of the back buffer (`GfxProbe=1`, in `config/RaptureVR.stereo-keys.ini`), analysed with `tools/stereo_compare.py`. Offline tests pass (2/2); not yet run in the game.
+
+Next in-game run, about 6 minutes, no Alt+Enter: deploy with the stereo-keys profile, START, wait ~100 s, hold F9 (mono reference), hold F6, wait 5 s, hold F9, hold F6, hold F9, close with a window close request, restore. Synthetic key taps shorter than ~30 ms are missed by the key thread: hold keys for 0.4 s. Then read the `keys:` and `gfx:` lines and run the compare tool on the captures.
+
+Shared machine protocol agreed with the Pre-Sequel session: `lab-lock.py status` → `acquire --owner rapturevr-...` → run → `release --owner ... --token ...`; never take over a lease; slots up to ~15 min. Its `live_games()` does not know Rapture or Pre-Sequel, so also check the process list.
