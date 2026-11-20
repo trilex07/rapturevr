@@ -1,0 +1,402 @@
+// See prompt_draw.h.
+#include "prompt_draw.h"
+#include "gfx_probe.h"
+#include "xr_icon.h"
+
+#include <Windows.h>
+#include <d3d11.h>
+
+#include <atomic>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <unordered_map>
+#include <vector>
+
+namespace promptdraw {
+namespace {
+std::filesystem::path logPath;
+Options options;
+
+void Log(const char* format, ...)
+{
+    FILE* file{};
+    if (_wfopen_s(&file, logPath.c_str(), L"a") || !file) return;
+    va_list arguments;
+    va_start(arguments, format);
+    vfprintf(file, format, arguments);
+    va_end(arguments);
+    fclose(file);
+}
+
+template <class T> void Release(T*& p) { if (p) { p->Release(); p = nullptr; } }
+
+// The prompt area as fractions of the target: E033/E034 measured the bottom dot (x 1250–1304, y 1173–1229 of 2560x1440);
+// e36-pd1 showed the whole four-dot diamond is about 1180–1372 x 1090–1290, so the box covers that with a margin.
+constexpr double boxX0 = 0.440, boxX1 = 0.560, boxY0 = 0.700, boxY1 = 0.930;
+
+// --- signature of the prompt draws (E036, e36-pd1): the four-dot prompt is drawn as Scaleform vector shapes,
+// 5 DrawIndexed (triangle list) per eye straight into each eye texture just before the final compositor, with a
+// 64x64 R32G32B32A32_FLOAT texture in PS slot 0. No other draw in the traced frames used such a texture (menus,
+// loading, scene). Pointer identities are per process, so the texture is recognised by its description.
+// --- state cached from the hooks (render thread only; identities, no references held) ---
+void* curShader{};
+ID3D11ShaderResourceView* curSrv[8]{};
+constexpr unsigned minSceneDraws = 500;   // gameplay frames have >1300 draws; menu / loading frames 7–87 (e36-pd1)
+std::unordered_map<ID3D11ShaderResourceView*, bool> fillTextures;
+std::unordered_map<ID3D11RenderTargetView*, ID3D11Resource*> eyeTargets;
+bool slot0Fill{};
+ID3D11Resource* targetRes{};
+long framePromptDraws{}, frameAllDraws{};
+int missingFrames{1 << 20}, presentFrames{};
+bool promptOn{};
+long statFrames{}, statPromptFrames{}, statHidden{}, statShows{};
+DWORD statLast{};
+
+bool IsFillTexture(ID3D11ShaderResourceView* view)
+{
+    if (!view) return false;
+    auto found = fillTextures.find(view);
+    if (found != fillTextures.end()) return found->second;
+    bool match = false;
+    D3D11_SHADER_RESOURCE_VIEW_DESC vd{};
+    view->GetDesc(&vd);
+    if (vd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D) {
+        ID3D11Resource* r{};
+        view->GetResource(&r);
+        ID3D11Texture2D* t{};
+        if (r && SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) {
+            D3D11_TEXTURE2D_DESC d{};
+            t->GetDesc(&d);
+            match = d.Width == 64 && d.Height == 64 && d.Format == DXGI_FORMAT_R32G32B32A32_FLOAT && d.MipLevels == 1 && d.ArraySize == 1;
+        }
+        Release(t);
+        Release(r);
+    }
+    if (fillTextures.size() > 8192) fillTextures.clear();   // views get recycled; never let the cache grow without bound
+    fillTextures[view] = match;
+    return match;
+}
+
+// Resource behind a render-target view (identity only), cached per view.
+ID3D11Resource* TargetResource(ID3D11RenderTargetView* view)
+{
+    if (!view) return nullptr;
+    auto found = eyeTargets.find(view);
+    if (found != eyeTargets.end()) return found->second;
+    ID3D11Resource* r{};
+    view->GetResource(&r);
+    ID3D11Resource* id = r;
+    Release(r);   // the game owns it; we keep the identity only
+    if (eyeTargets.size() > 4096) eyeTargets.clear();
+    eyeTargets[view] = id;
+    return id;
+}
+
+// e36-pd3: the fill texture alone also matched other draws (up to ~70 per frame away from the prompt), so the prompt
+// draw must also go straight into an eye texture, i.e. one of the two inputs of the game's final compositor:
+// Draw(4) with PS slots 0 and 1 holding two different 16:9 textures of identical size and format (e36-pd1:
+// 2560x1440 R8G8B8A8_UNORM_SRGB). Only the tonemap and the HUD write into those (e36-pd1 trace).
+ID3D11Resource* eyeInputs[2]{};
+ID3D11ShaderResourceView* learnedFrom[2]{};
+void LearnCompositor()
+{
+    if (!curSrv[0] || !curSrv[1] || curSrv[0] == curSrv[1]) return;
+    if (curSrv[0] == learnedFrom[0] && curSrv[1] == learnedFrom[1]) return;
+    ID3D11Resource* r[2]{};
+    D3D11_TEXTURE2D_DESC d[2]{};
+    bool ok = true;
+    for (int i = 0; i < 2; ++i) {
+        curSrv[i]->GetResource(&r[i]);
+        ID3D11Texture2D* t{};
+        if (r[i] && SUCCEEDED(r[i]->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) t->GetDesc(&d[i]);
+        else ok = false;
+        Release(t);
+    }
+    const double aspect = d[0].Height ? static_cast<double>(d[0].Width) / d[0].Height : 0;
+    ok = ok && r[0] != r[1] && d[0].Width == d[1].Width && d[0].Height == d[1].Height && d[0].Format == d[1].Format &&
+         d[0].Width >= 1280 && aspect > 1.70 && aspect < 1.86 && d[0].SampleDesc.Count == 1 && d[0].MipLevels == 1;
+    if (ok && (r[0] != eyeInputs[0] || r[1] != eyeInputs[1])) {
+        eyeInputs[0] = r[0]; eyeInputs[1] = r[1];
+        Log("prompt-draw: compositor eye inputs %p / %p (%ux%u f%d)\n", static_cast<void*>(r[0]), static_cast<void*>(r[1]),
+            d[0].Width, d[0].Height, static_cast<int>(d[0].Format));
+    }
+    if (ok) { learnedFrom[0] = curSrv[0]; learnedFrom[1] = curSrv[1]; }
+    Release(r[0]); Release(r[1]);
+}
+
+unsigned BitsPerPixel(DXGI_FORMAT f)
+{
+    const int v = static_cast<int>(f);
+    if (v >= 1 && v <= 4) return 128;
+    if (v >= 5 && v <= 8) return 96;
+    if (v >= 9 && v <= 22) return 64;
+    if ((v >= 23 && v <= 47) || (v >= 67 && v <= 69) || (v >= 87 && v <= 93)) return 32;
+    if ((v >= 48 && v <= 59) || v == 85 || v == 86) return 16;
+    if (v >= 60 && v <= 65) return 8;
+    return 0;
+}
+
+
+// --- diagnostic frame ---
+struct Staging { DXGI_FORMAT format; UINT w, h; ID3D11Texture2D* texture; };
+std::vector<Staging> stagings;
+ID3D11Device* device{};
+DWORD lastTrace{};
+int traceEvent{};
+bool tracing{};
+long frameDraws{}, frameChecked{}, frameChanged{}, frameLogged{};
+constexpr long maxChecked = 12000, maxLogged = 96;
+struct Pending {
+    bool valid{};
+    ID3D11Texture2D* target{};   // reference held between draw and after
+    UINT sub{}, x0{}, y0{}, w{}, h{}, bpp{};
+    D3D11_TEXTURE2D_DESC desc{};
+    std::vector<std::uint8_t> before;
+} pending;
+std::vector<std::uint8_t> afterBytes;
+
+ID3D11Texture2D* StagingFor(DXGI_FORMAT format, UINT w, UINT h)
+{
+    for (auto& s : stagings) if (s.format == format && s.w == w && s.h == h) return s.texture;
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width = w; d.Height = h; d.MipLevels = 1; d.ArraySize = 1; d.Format = format; d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* t{};
+    if (!device || FAILED(device->CreateTexture2D(&d, nullptr, &t))) return nullptr;
+    stagings.push_back({format, w, h, t});
+    return t;
+}
+
+bool ReadBox(ID3D11DeviceContext* context, std::vector<std::uint8_t>& out)
+{
+    ID3D11Texture2D* staging = StagingFor(pending.desc.Format, pending.w, pending.h);
+    if (!staging) return false;
+    D3D11_BOX box{pending.x0, pending.y0, 0, pending.x0 + pending.w, pending.y0 + pending.h, 1};
+    context->CopySubresourceRegion(staging, 0, 0, 0, 0, pending.target, pending.sub, &box);
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(context->Map(staging, 0, D3D11_MAP_READ, 0, &m))) return false;
+    const UINT row = pending.w * pending.bpp / 8;
+    out.resize(static_cast<size_t>(row) * pending.h);
+    for (UINT y = 0; y < pending.h; ++y)
+        std::memcpy(out.data() + static_cast<size_t>(row) * y, static_cast<const std::uint8_t*>(m.pData) + static_cast<size_t>(m.RowPitch) * y, row);
+    context->Unmap(staging, 0);
+    return true;
+}
+
+void DescribeSrv(ID3D11ShaderResourceView* view, char* text, size_t size)
+{
+    if (!view) { snprintf(text, size, "-"); return; }
+    ID3D11Resource* r{};
+    view->GetResource(&r);
+    ID3D11Texture2D* t{};
+    if (r && SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) {
+        D3D11_TEXTURE2D_DESC d{};
+        t->GetDesc(&d);
+        snprintf(text, size, "%p(%ux%u f%d m%u a%u)", static_cast<void*>(t), d.Width, d.Height, static_cast<int>(d.Format), d.MipLevels, d.ArraySize);
+    } else {
+        snprintf(text, size, "%p(non-2D)", static_cast<void*>(r));
+    }
+    Release(t);
+    Release(r);
+}
+
+void LogChanged(ID3D11DeviceContext* context, const gfx::DrawCall& call, long changed, UINT bx0, UINT by0, UINT bx1, UINT by1,
+                const double mean[4])
+{
+    ID3D11VertexShader* vs{};
+    context->VSGetShader(&vs, nullptr, nullptr);
+    D3D11_VIEWPORT vp{}; UINT vpCount = 1;
+    context->RSGetViewports(&vpCount, &vp);
+    D3D11_RECT sc{}; UINT scCount = 1;
+    context->RSGetScissorRects(&scCount, &sc);
+    ID3D11BlendState* blend{}; float factor[4]{}; UINT mask{};
+    context->OMGetBlendState(&blend, factor, &mask);
+    D3D11_BLEND_DESC bd{};
+    if (blend) blend->GetDesc(&bd);
+    D3D11_PRIMITIVE_TOPOLOGY topo{};
+    context->IAGetPrimitiveTopology(&topo);
+    ID3D11Buffer* vb{}; UINT stride{}, offset{};
+    context->IAGetVertexBuffers(0, 1, &vb, &stride, &offset);
+    ID3D11Buffer* ib{}; DXGI_FORMAT ibFormat{}; UINT ibOffset{};
+    context->IAGetIndexBuffer(&ib, &ibFormat, &ibOffset);
+    ID3D11InputLayout* layout{};
+    context->IAGetInputLayout(&layout);
+    char s0[96], s1[96], s2[96], s3[96];
+    DescribeSrv(curSrv[0], s0, sizeof s0); DescribeSrv(curSrv[1], s1, sizeof s1);
+    DescribeSrv(curSrv[2], s2, sizeof s2); DescribeSrv(curSrv[3], s3, sizeof s3);
+    Log("prompt-draw: e%d #%ld kind=%d count=%u inst=%u start=%u base=%d rt=%p %ux%u f%d changed=%ld box=%u,%u-%u,%u "
+        "mean=%.0f,%.0f,%.0f,%.0f ps=%p vs=%p layout=%p srv0=%s srv1=%s srv2=%s srv3=%s vp=%.0f,%.0f,%.0f,%.0f sc=%ld,%ld,%ld,%ld(n%u) "
+        "blend=%p en=%d src=%d dst=%d topo=%d vb=%p stride=%u off=%u ib=%p f%d off=%u\n",
+        traceEvent, frameDraws, call.kind, call.count, call.instances, call.start, call.base, static_cast<void*>(pending.target),
+        pending.desc.Width, pending.desc.Height, static_cast<int>(pending.desc.Format), changed, bx0, by0, bx1, by1,
+        mean[0], mean[1], mean[2], mean[3], curShader, static_cast<void*>(vs), static_cast<void*>(layout), s0, s1, s2, s3,
+        vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height, sc.left, sc.top, sc.right, sc.bottom, scCount,
+        static_cast<void*>(blend), bd.RenderTarget[0].BlendEnable, bd.RenderTarget[0].SrcBlend, bd.RenderTarget[0].DestBlend,
+        static_cast<int>(topo), static_cast<void*>(vb), stride, offset, static_cast<void*>(ib), static_cast<int>(ibFormat), ibOffset);
+    Release(vs); Release(blend); Release(vb); Release(ib); Release(layout);
+}
+
+// --- hooks ---
+void OnInstall(ID3D11Device* d, ID3D11DeviceContext*)
+{
+    device = d;   // identity; the game keeps it alive for the process lifetime
+    Log("prompt-draw: draw client installed (trace every %u ms, signal=%d hide=%d)\n", options.traceEveryMs, options.signal, options.hide);
+}
+void OnPSResources(unsigned start, unsigned count, ID3D11ShaderResourceView* const* views)
+{
+    for (unsigned i = 0; i < count; ++i)
+        if (start + i < 8) curSrv[start + i] = views ? views[i] : nullptr;
+    if (options.signal && start == 0 && count) slot0Fill = IsFillTexture(views ? views[0] : nullptr);
+}
+void OnTargets(ID3D11DeviceContext*, unsigned count, ID3D11RenderTargetView* const* views, ID3D11DepthStencilView*)
+{
+    if (options.signal) targetRes = count && views ? TargetResource(views[0]) : nullptr;
+}
+void OnPSShader(void* shader) { curShader = shader; }
+
+bool OnDraw(ID3D11DeviceContext* context, const gfx::DrawCall& call)
+{
+    ++frameAllDraws;
+    if (options.signal) {
+        if (call.kind == 1 && call.count == 4) LearnCompositor();
+        if (call.kind == 0 && slot0Fill && targetRes && (targetRes == eyeInputs[0] || targetRes == eyeInputs[1]) &&
+            frameAllDraws >= minSceneDraws) {
+            ++framePromptDraws;
+            if (tracing && frameLogged < maxLogged) {
+                ++frameLogged;
+                Log("prompt-draw: e%d sig #%ld count=%u start=%u base=%d rt=%p ps=%p%s\n", traceEvent, frameAllDraws, call.count, call.start,
+                    call.base, static_cast<void*>(targetRes), curShader, options.hide ? " (skipped)" : "");
+            }
+            if (options.hide) { ++statHidden; return true; }
+        }
+    }
+    if (!tracing) return false;
+    ++frameDraws;
+    if (frameChecked >= maxChecked) return false;
+    ID3D11RenderTargetView* rtv{};
+    context->OMGetRenderTargets(1, &rtv, nullptr);
+    if (!rtv) return false;
+    D3D11_RENDER_TARGET_VIEW_DESC rd{};
+    rtv->GetDesc(&rd);
+    ID3D11Resource* r{};
+    rtv->GetResource(&r);
+    Release(rtv);
+    ID3D11Texture2D* t{};
+    if (!r || rd.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D ||
+        FAILED(r->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) { Release(r); return false; }
+    Release(r);
+    D3D11_TEXTURE2D_DESC d{};
+    t->GetDesc(&d);
+    const UINT mip = rd.Texture2D.MipSlice;
+    const UINT w = (std::max)(1u, d.Width >> mip), h = (std::max)(1u, d.Height >> mip);
+    const double aspect = static_cast<double>(w) / h;
+    const unsigned bpp = BitsPerPixel(d.Format);
+    if (d.SampleDesc.Count != 1 || w < 640 || aspect < 1.70 || aspect > 1.86 || !bpp) { Release(t); return false; }
+    pending.valid = true;
+    pending.target = t;
+    pending.sub = D3D11CalcSubresource(mip, 0, d.MipLevels);
+    pending.desc = d; pending.desc.Width = w; pending.desc.Height = h;
+    pending.bpp = bpp;
+    pending.x0 = static_cast<UINT>(boxX0 * w); pending.y0 = static_cast<UINT>(boxY0 * h);
+    pending.w = static_cast<UINT>(boxX1 * w) - pending.x0 + 1; pending.h = static_cast<UINT>(boxY1 * h) - pending.y0 + 1;
+    ++frameChecked;
+    if (!ReadBox(context, pending.before)) { pending.valid = false; Release(pending.target); }
+    return false;
+}
+
+void OnAfter(ID3D11DeviceContext* context, const gfx::DrawCall& call)
+{
+    if (!pending.valid) return;
+    pending.valid = false;
+    if (ReadBox(context, afterBytes) && afterBytes.size() == pending.before.size() &&
+        std::memcmp(afterBytes.data(), pending.before.data(), afterBytes.size())) {
+        ++frameChanged;
+        const UINT px = pending.bpp / 8;
+        long changed = 0;
+        UINT bx0 = ~0u, by0 = ~0u, bx1 = 0, by1 = 0;
+        double mean[4]{};
+        for (UINT y = 0; y < pending.h; ++y)
+            for (UINT x = 0; x < pending.w; ++x) {
+                const size_t at = (static_cast<size_t>(y) * pending.w + x) * px;
+                if (!std::memcmp(afterBytes.data() + at, pending.before.data() + at, px)) continue;
+                ++changed;
+                bx0 = (std::min)(bx0, x); by0 = (std::min)(by0, y); bx1 = (std::max)(bx1, x); by1 = (std::max)(by1, y);
+                if (px == 4) for (int c = 0; c < 4; ++c) mean[c] += afterBytes[at + c];
+            }
+        if (changed && px == 4) for (double& m : mean) m /= changed;
+        if (frameLogged < maxLogged) {
+            ++frameLogged;
+            LogChanged(context, call, changed, pending.x0 + bx0, pending.y0 + by0, pending.x0 + bx1, pending.y0 + by1, mean);
+        }
+    }
+    Release(pending.target);
+}
+
+void SignalAtPresent()
+{
+    ++statFrames;
+    if (framePromptDraws) { ++statPromptFrames; missingFrames = 0; ++presentFrames; }
+    else { if (missingFrames < (1 << 20)) ++missingFrames; presentFrames = 0; }
+    // Shown after 2 consecutive frames with the prompt (e36-pd4: one isolated matching frame at the scene start),
+    // cleared after clearFrames frames without it.
+    const bool on = promptOn ? missingFrames < static_cast<int>(options.clearFrames ? options.clearFrames : 1) : presentFrames >= 2;
+    const DWORD now = GetTickCount();
+    if (on != promptOn) {
+        promptOn = on;
+        if (on) ++statShows;
+        xricon::SetPrompt(on);
+        Log("prompt-draw: prompt %s tick=%lu (draws this frame=%ld, frame draws=%ld)\n", on ? "shown" : "cleared", now,
+            framePromptDraws, frameAllDraws);
+    }
+    if (!statLast) statLast = now;
+    if (now - statLast >= 10000) {
+        Log("prompt-draw: frames=%ld promptFrames=%ld shows=%ld hiddenDraws=%ld prompt=%d\n", statFrames, statPromptFrames, statShows,
+            statHidden, promptOn ? 1 : 0);
+        statFrames = statPromptFrames = statHidden = statShows = 0;
+        statLast = now;
+    }
+}
+
+void OnPresent(IDXGISwapChain*)
+{
+    if (options.signal) SignalAtPresent();
+    framePromptDraws = 0;
+    frameAllDraws = 0;
+    if (tracing) {
+        Log("prompt-draw: e%d frame done draws=%ld checked=%ld changedInBox=%ld logged=%ld\n", traceEvent, frameDraws, frameChecked,
+            frameChanged, frameLogged);
+        tracing = false;
+    }
+    if (!options.traceEveryMs) return;
+    const DWORD now = GetTickCount();
+    if (!lastTrace) { lastTrace = now; return; }
+    if (now - lastTrace < options.traceEveryMs) return;
+    lastTrace = now;
+    tracing = true;
+    ++traceEvent;
+    frameDraws = frameChecked = frameChanged = frameLogged = 0;
+    Log("prompt-draw: e%d tracing next frame tick=%lu box=%.3f-%.3f x %.3f-%.3f\n", traceEvent, now, boxX0, boxX1, boxY0, boxY1);
+}
+}
+
+bool Arm(const std::filesystem::path& log, const Options& o)
+{
+    logPath = log;
+    options = o;
+    if (!options.traceEveryMs && !options.signal) return false;
+    gfx::DrawClient client;
+    client.install = &OnInstall;
+    client.psResources = &OnPSResources;
+    client.psShader = &OnPSShader;
+    client.targets = &OnTargets;
+    client.draw = &OnDraw;
+    client.after = &OnAfter;
+    client.present = &OnPresent;
+    gfx::EnableDrawClient(client);
+    Log("prompt-draw: armed (trace every %u ms, signal=%d hide=%d clearFrames=%u); hooks install at the first Present\n",
+        options.traceEveryMs, options.signal, options.hide, options.clearFrames);
+    return true;
+}
+}

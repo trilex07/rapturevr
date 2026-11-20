@@ -3,8 +3,29 @@
 // input init; StereoEarlyWrite does it during CVar registration, before renderer start.
 #include <Windows.h>
 #include <dinput.h>
+#include <timeapi.h>
+#include "cam_probe.h"
+#include "cvar_ab.h"
+#include "hud_hide.h"
+#include "icon_probe.h"
+#ifdef RAPTURE_OPENXR
+#include "prompt_hook.h"
+#include "prompt_draw.h"
+#include "xr_icon.h"
+#endif
+#include "pad_input.h"
+#include "sky_fix.h"
 #include "early_write.h"
 #include "gfx_probe.h"
+#include "sampler.h"
+#ifdef RAPTURE_OPENXR
+#include "xr_screen.h"
+#endif
+#include "vr_camera.h"
+#include "vr_aim.h"
+#include "vr_settings.h"
+#include "foveation.h"
+#include "window_size.h"
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -12,6 +33,8 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace {
 HMODULE selfModule{};
@@ -259,6 +282,7 @@ struct StereoKeys {
     std::int32_t* output{};
     int onMode{}, onOutput{};
     DWORD captureEveryMs{};
+    bool traceOnCapture{};   // F9 also requests one traced frame (attended scene trace)
     std::filesystem::path log;
 };
 StereoKeys stereoKeys;
@@ -303,7 +327,9 @@ DWORD WINAPI StereoKeyThread(LPVOID)
             const int oldOutput = haveStereo ? *stereoKeys.output : -1;
             if (k == 3) {
                 gfx::RequestCapture();
-                log("F9 capture", oldMode, oldMode, oldOutput, oldOutput);
+                gfx::RequestCensus(false);   // no effect unless GfxCensus=1
+                if (stereoKeys.traceOnCapture) gfx::RequestTrace();
+                log(stereoKeys.traceOnCapture ? "F9 capture+trace" : "F9 capture", oldMode, oldMode, oldOutput, oldOutput);
                 continue;
             }
             if (!haveStereo) continue;
@@ -358,7 +384,7 @@ void CvarCensus(FILE* file)
     static const char* const names[] = {
         "cl_fov", "r_Fullscreen", "r_StereoDevice", "r_StereoMode", "r_StereoOutput",
         "r_StereoEyeDist", "r_StereoFlipEyes", "r_StereoStrength", "r_StereoScreenDist",
-        "sys_CurrentHMDType", "g_stereoFrameworkEnable"};
+        "sys_CurrentHMDType", "g_stereoFrameworkEnable", "sys_highrestimer", "sys_MaxFPS", "r_VSync"};
     constexpr std::size_t count = sizeof names / sizeof names[0];
     const std::uint8_t* strings[count]{};
     for (std::size_t n = 0; n < count; ++n) {
@@ -405,6 +431,96 @@ void CvarCensus(FILE* file)
     }
 }
 
+// N1 (b): frame-cap and pacing variables, read from the live executable. Candidate
+// names are console-variable-shaped strings in .rdata containing a pacing keyword;
+// a registration site loads the backing variable immediately before the name (the
+// same pattern as FindRegisteredInt). Logs each value as int and float. Read-only.
+// Variables registered by value (no backing address) are reported as such.
+bool CvarShaped(const char* text, std::size_t maximum)
+{
+    std::size_t prefix = 0;
+    while (prefix < maximum && text[prefix] >= 'a' && text[prefix] <= 'z') ++prefix;
+    if (prefix < 1 || prefix > 4 || prefix >= maximum || text[prefix] != '_') return false;
+    std::size_t i = prefix + 1;
+    for (; i < maximum && text[i]; ++i) {
+        const char c = text[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    }
+    return i < maximum && !text[i] && i - prefix >= 3 && i <= 48;
+}
+
+bool PacingKeyword(const char* name)
+{
+    char lower[64]{};
+    for (int i = 0; i < 63 && name[i]; ++i) lower[i] = static_cast<char>(name[i] | ((name[i] >= 'A' && name[i] <= 'Z') ? 0x20 : 0));
+    static const char* const keys[] = {"maxfps", "fps", "vsync", "stereo", "timer", "multithread", "framelatency",
+        "sleep", "fixedstep", "maxstep", "smooth", "sync", "latency", "cpu", "thread", "job", "limit", "frametime",
+        "timescale", "framerate", "waitfor", "flush", "gpu", "budget"};
+    if (!std::strncmp(lower, "t_", 2)) return true;
+    for (const char* key : keys) if (std::strstr(lower, key)) return true;
+    return false;
+}
+
+void PacingDump(const std::filesystem::path& log, const char* when)
+{
+    Image image;
+    if (!LoadImage(image)) { AppendLog(log, "pacing: %s sections not found\n", when); return; }
+    std::vector<const char*> names;
+    std::unordered_map<const std::uint8_t*, std::size_t> index;
+    for (std::size_t i = 1; i + 4 < image.rdata.size && names.size() < 400; ++i) {
+        const char* text = reinterpret_cast<const char*>(image.rdata.begin + i);
+        if (image.rdata.begin[i - 1] != 0 || text[0] < 'a' || text[0] > 'z') continue;
+        if (!CvarShaped(text, image.rdata.size - i) || !PacingKeyword(text)) continue;
+        index.emplace(image.rdata.begin + i, names.size());
+        names.push_back(text);
+        i += std::strlen(text);
+    }
+    struct Hit { int xrefs{}, sites{}; const std::uint8_t* variables[2]{}; };
+    std::vector<Hit> hits(names.size());
+    for (std::size_t i = 7; i + 7 <= image.text.size; ++i) {
+        const std::uint8_t* p = image.text.begin + i;
+        if (p[1] != 0x8D || !IsRipLea(p)) continue;
+        const auto found = index.find(RipTarget(p));
+        if (found == index.end()) continue;
+        Hit& hit = hits[found->second];
+        ++hit.xrefs;
+        if (!IsRipLea(p - 7)) continue;
+        const std::uint8_t* variable = RipTarget(p - 7);
+        if (variable < image.data.begin || variable + 4 > image.data.begin + image.data.size) continue;
+        if (hit.sites < 2 && (hit.sites == 0 || hit.variables[0] != variable)) hit.variables[hit.sites++] = variable;
+    }
+    int logged = 0, byValue = 0;
+    for (std::size_t n = 0; n < names.size(); ++n) {
+        const Hit& hit = hits[n];
+        if (!hit.xrefs) continue;
+        if (!hit.sites) { ++byValue; AppendLog(log, "pacing: %s %s xrefs=%d no backing address (value-registered or other pattern)\n", when, names[n], hit.xrefs); continue; }
+        for (int v = 0; v < hit.sites; ++v) {
+            std::int32_t asInt{};
+            float asFloat{};
+            std::memcpy(&asInt, hit.variables[v], 4);
+            std::memcpy(&asFloat, hit.variables[v], 4);
+            AppendLog(log, "pacing: %s %s rva=0x%llx int=%d float=%g xrefs=%d%s\n", when, names[n],
+                      static_cast<unsigned long long>(hit.variables[v] - image.base), asInt, asFloat, hit.xrefs,
+                      hit.sites > 1 ? " AMBIGUOUS" : "");
+            ++logged;
+        }
+    }
+    AppendLog(log, "pacing: %s candidates=%zu withBacking=%d valueRegistered=%d (int/float are two readings of the same 4 bytes)\n",
+              when, names.size(), logged, byValue);
+}
+
+// N2: mean Sleep(1) duration on the calling thread, in ms (QPC), to log the timer
+// granularity this process actually gets before and after an opt-in timeBeginPeriod.
+double MeasureSleep1Ms(int count)
+{
+    LARGE_INTEGER frequency{}, start{}, end{};
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&start);
+    for (int i = 0; i < count; ++i) Sleep(1);
+    QueryPerformanceCounter(&end);
+    return 1000.0 * static_cast<double>(end.QuadPart - start.QuadPart) / static_cast<double>(frequency.QuadPart) / count;
+}
+
 void Diagnose()
 {
     std::call_once(diagnosticOnce, [] {
@@ -421,7 +537,7 @@ void Diagnose()
             if (_wfopen_s(&file, (folder / L"RaptureVR.log").c_str(), L"a") || !file) return;
             SYSTEMTIME now{};
             GetSystemTime(&now);
-            fprintf(file, "%04u-%02u-%02uT%02u:%02u:%02uZ RaptureVR 0.0.7 diagnostic entry pid=%lu SafeMode=%d\n",
+            fprintf(file, "%04u-%02u-%02uT%02u:%02u:%02uZ RaptureVR 0.0.10 diagnostic entry pid=%lu SafeMode=%d\n",
                     now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
                     GetCurrentProcessId(), safeMode);
             fprintf(file, "Native input forwarded; stereo/tracking NOT implemented. Experiments need SafeMode=0.\n");
@@ -430,12 +546,36 @@ void Diagnose()
                 const HMODULE handle = GetModuleHandleW(name);
                 fprintf(file, "module=%ls loaded=%d\n", name, handle != nullptr);
             }
+            // N2 (opt-in): raise this process's timer resolution, so Sleep(1) in the engine's
+            // "Wait For Data" (exe+0x1AB0) no longer rounds up to the ~15.6 ms default tick.
+            // Process-only on Windows 10 2004+; it ends with the process. No other change.
+            const UINT timerPeriod = GetPrivateProfileIntW(L"RaptureVR", L"TimerPeriodMs", 0, ini.c_str());
+            if (!safeMode && timerPeriod >= 1 && timerPeriod <= 15) {
+                const double before = MeasureSleep1Ms(8);
+                const MMRESULT result = timeBeginPeriod(timerPeriod);
+                const double after = MeasureSleep1Ms(16);
+                fprintf(file, "timer: timeBeginPeriod(%u) result=%u (0=ok); Sleep(1) on input thread %.2f ms before, %.2f ms after; never ended (process-only)\n",
+                        timerPeriod, static_cast<unsigned>(result), before, after);
+            } else {
+                fprintf(file, "timer: TimerPeriodMs=%u, no timer change; Sleep(1) on input thread %.2f ms\n", timerPeriod, MeasureSleep1Ms(4));
+            }
             if (GetPrivateProfileIntW(L"RaptureVR", L"CvarCensus", 0, ini.c_str())) CvarCensus(file);
+            if (!safeMode && GetPrivateProfileIntW(L"RaptureVR", L"DisableFocusPause", 0, ini.c_str())) {
+                Image image;
+                auto* pause = LoadImage(image) ? FindRegisteredInt(image,"g_pauseOnLostFocus") : nullptr;
+                if (pause && (*pause==0 || *pause==1)) {
+                    const int previous=*pause; *pause=0;
+                    fprintf(file,"focus: g_pauseOnLostFocus %d -> %d (explicit test profile)\n",previous,*pause);
+                } else fprintf(file,"focus: g_pauseOnLostFocus not unambiguous/expected; no write\n");
+            }
             const int stereoMode = GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteMode", 0, ini.c_str());
             const int stereoOutput = GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteOutput", 0, ini.c_str());
             const int atStart = GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteAtStart", 0, ini.c_str());
             const int hotkeys = GetPrivateProfileIntW(L"RaptureVR", L"StereoHotkeys", 0, ini.c_str());
             const int gfxProbe = GetPrivateProfileIntW(L"RaptureVR", L"GfxProbe", 0, ini.c_str());
+            const unsigned describeSeconds = GetPrivateProfileIntW(L"RaptureVR", L"GfxDescribeEverySeconds", 0, ini.c_str());
+            const unsigned timingSeconds = GetPrivateProfileIntW(L"RaptureVR", L"GfxTimingEverySeconds", 0, ini.c_str());
+            const bool xrScreen = !safeMode && GetPrivateProfileIntW(L"RaptureVR", L"XrStereoScreen", 0, ini.c_str()) != 0;
             const auto logPath = folder / L"RaptureVR.log";
             const bool stereo = !safeMode && stereoMode > 0 && stereoOutput > 0;
             const int stereoDevice = GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteDevice", -1, ini.c_str());
@@ -449,8 +589,191 @@ void Diagnose()
             }
             if (stereo && atStart) StereoWriteProbe(file, stereoMode, stereoOutput, stereoDevice);
             stereoKeys.captureEveryMs = 1000u * GetPrivateProfileIntW(L"RaptureVR", L"CaptureEverySeconds", 0, ini.c_str());
-            const bool probe = !safeMode && gfxProbe && gfx::InstallPresentProbe(file, logPath);
-            if ((stereo && hotkeys) || probe) StartKeys(file, logPath, stereo && hotkeys, stereoMode, stereoOutput);
+            // Read-only per-frame draw / render-target census (E010). Needs GfxProbe.
+            const bool censusOn = !safeMode && gfxProbe && GetPrivateProfileIntW(L"RaptureVR", L"GfxCensus", 0, ini.c_str()) != 0;
+            // N3: StereoDecalFix without the census runs on its own light hook path (CopyResource + OMSetRenderTargets*).
+            const bool decalLight = !safeMode && !censusOn &&
+                                    GetPrivateProfileIntW(L"RaptureVR", L"StereoDecalFix", 0, ini.c_str()) != 0;
+            if (censusOn) {
+                gfx::CensusOptions census;
+                census.everyMs = 1000u * GetPrivateProfileIntW(L"RaptureVR", L"CensusEverySeconds", 10, ini.c_str());
+                census.frames = GetPrivateProfileIntW(L"RaptureVR", L"CensusFrames", 2, ini.c_str());
+                census.captureEveryMs = 1000u * GetPrivateProfileIntW(L"RaptureVR", L"CensusCaptureEverySeconds", 0, ini.c_str());
+                census.traceAfterMs = 1000u * GetPrivateProfileIntW(L"RaptureVR", L"TraceAfterSeconds", 0, ini.c_str());
+                census.traceMenuAfterMs = 1000u * GetPrivateProfileIntW(L"RaptureVR", L"TraceMenuAfterSeconds", 0, ini.c_str());
+                stereoKeys.traceOnCapture = GetPrivateProfileIntW(L"RaptureVR", L"TraceOnF9", 0, ini.c_str()) != 0;
+                census.stereoDecalFix = GetPrivateProfileIntW(L"RaptureVR", L"StereoDecalFix", 0, ini.c_str()) != 0;
+                census.traceStacks = GetPrivateProfileIntW(L"RaptureVR", L"TraceStacks", 0, ini.c_str()) != 0;
+                {
+                    // Space-separated hexadecimal RVAs, at most 8. Empty by default: no code is saved.
+                    wchar_t list[256]{};
+                    GetPrivateProfileStringW(L"RaptureVR", L"TraceDumpFunctions", L"", list, 256, ini.c_str());
+                    wchar_t* cursor = list;
+                    while (census.dumpCount < 8) {
+                        wchar_t* end{};
+                        const unsigned long long value = wcstoull(cursor, &end, 16);
+                        if (end == cursor) break;
+                        if (value) census.dumpRvas[census.dumpCount++] = value;
+                        cursor = end;
+                    }
+                }
+                census.traceMaxSnapshots = GetPrivateProfileIntW(L"RaptureVR", L"TraceMaxSnapshots", 64, ini.c_str());
+                if (census.traceMaxSnapshots > 128) census.traceMaxSnapshots = 128;
+                census.captureMinWidth = GetPrivateProfileIntW(L"RaptureVR", L"CensusCaptureMinWidth", 640, ini.c_str());
+                census.captureMinHeight = GetPrivateProfileIntW(L"RaptureVR", L"CensusCaptureMinHeight", 360, ini.c_str());
+                gfx::EnableCensus(census);
+                fprintf(file, "census: armed, every %u ms x%u frames, target capture every %u ms; installs at the first Present\n",
+                        census.everyMs, census.frames, census.captureEveryMs);
+            }
+            if (!safeMode && describeSeconds) gfx::DescribeEvery(describeSeconds * 1000u);
+            if (!safeMode && timingSeconds) gfx::TimingEvery(timingSeconds * 1000u);
+#ifdef RAPTURE_OPENXR
+            vrsettings::Load(ini);   // E031: shared runtime settings (VrAimMode), changed later by the VR panel
+            if (xrScreen) xrdiag::Enable(logPath);
+            // E030: tracked controllers (PSVR2 Sense via SteamVR) as the game's pad. Needs PadLog.
+            if (xrScreen && GetPrivateProfileIntW(L"RaptureVR", L"XrPad", 0, ini.c_str())) {
+                xrdiag::EnablePad(true);
+                fprintf(file, "xr-input: XrPad requested (action set at session creation; needs PadLog)\n");
+            }
+            // Phase 3 (E023/D018): head-tracked eye cameras + projection layer. Needs the XR screen transport.
+            if (xrScreen && GetPrivateProfileIntW(L"RaptureVR", L"VrCamera", 0, ini.c_str())) {
+                vrcam::Options vr;
+                vr.rotation = true;
+                vr.runtimeFov = GetPrivateProfileIntW(L"RaptureVR", L"VrCameraFov", 0, ini.c_str()) != 0;
+                vr.symmetricFov = GetPrivateProfileIntW(L"RaptureVR", L"VrCameraSymmetricFov", 0, ini.c_str()) != 0;
+                vr.position = GetPrivateProfileIntW(L"RaptureVR", L"VrCameraPosition", 0, ini.c_str()) != 0;
+                vr.predictFrames = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrPredictFrames", 1, ini.c_str()));
+                wchar_t number[32]{};
+                GetPrivateProfileStringW(L"RaptureVR", L"VrWorldScale", L"1.0", number, 32, ini.c_str());
+                vr.worldScale = static_cast<float>(_wtof(number));
+                if (!(vr.worldScale > 0.1f && vr.worldScale < 10.f)) vr.worldScale = 1.f;
+                vr.cullAnyCaller = GetPrivateProfileIntW(L"RaptureVR", L"VrCullAnyCaller", 0, ini.c_str()) != 0;
+                vr.cullFollowHead = GetPrivateProfileIntW(L"RaptureVR", L"VrCullFollowHead", 0, ini.c_str()) != 0;
+                vr.cullFov = static_cast<float>(GetPrivateProfileIntW(L"RaptureVR", L"VrCullFovDegrees", 0, ini.c_str()));
+                vr.abHotkeys = GetPrivateProfileIntW(L"RaptureVR", L"VrAbHotkeys", 0, ini.c_str()) != 0;
+                xrdiag::EnableProjection(GetPrivateProfileIntW(L"RaptureVR", L"XrProjectionLayer", 1, ini.c_str()) != 0);
+                vrcam::Arm(logPath, vr);
+                // VrAimMode (vr_aim.cpp): game camera follows the head (1) or the right controller (2); 0 = game.
+                vraim::Options aimOptions;
+                aimOptions.mode = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrAimMode", 0, ini.c_str()));
+                aimOptions.probe = GetPrivateProfileIntW(L"RaptureVR", L"AimProbe", 0, ini.c_str()) != 0;
+                fflush(file);
+                vraim::Arm(logPath, aimOptions);   // always: the VR panel may request a mode at runtime
+                fprintf(file, "vrcam: requested (installs when the renderer exists)\n");
+                // D027: foveated rendering (NVAPI VRS) on the light hook path. The key's presence arms it (0 off /
+                // 1 fixed / 2 eye tracked = start mode; the VR panel changes it at runtime); absent = nothing installed.
+                if (!safeMode && !censusOn && static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"FoveatedRendering", 0xFFFF, ini.c_str())) != 0xFFFF) {
+                    fovea::Options fo;
+                    const auto deg = [&](const wchar_t* key, float fallback) {
+                        const int v = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", key, static_cast<UINT>(fallback), ini.c_str()));
+                        return static_cast<float>(v < 5 ? 5 : v > 80 ? 80 : v);
+                    };
+                    fo.fixedInnerDeg = deg(L"FoveationFixedInnerDeg", fo.fixedInnerDeg);
+                    fo.fixedOuterDeg = deg(L"FoveationFixedOuterDeg", fo.fixedOuterDeg);
+                    fo.eyeInnerDeg = deg(L"FoveationEyeInnerDeg", fo.eyeInnerDeg);
+                    fo.eyeOuterDeg = deg(L"FoveationEyeOuterDeg", fo.eyeOuterDeg);
+                    fo.gpuTiming = GetPrivateProfileIntW(L"RaptureVR", L"FoveationGpuTiming", 0, ini.c_str()) != 0;
+                    fo.abSeconds = GetPrivateProfileIntW(L"RaptureVR", L"FoveationAbSeconds", 0, ini.c_str());
+                    if (fo.abSeconds > 600) fo.abSeconds = 600;
+                    fo.gazeMarker = GetPrivateProfileIntW(L"RaptureVR", L"FoveationGazeMarker", 0, ini.c_str()) != 0;
+                    fflush(file);
+                    fovea::Arm(logPath, fo);
+                    gfx::LightClient client;
+                    client.install = &fovea::Install;
+                    client.targets = &fovea::OnTargets;
+                    client.viewports = &fovea::OnViewports;
+                    client.present = &fovea::OnPresent;
+                    gfx::EnableLightClient(client);
+                }
+            }
+#else
+            if (xrScreen) fprintf(file,"xr-screen: unavailable; build with RAPTURE_XR_TOOLS\n");
+#endif
+            // Phase 3 eye resolution: windowed render size above the desktop size (E024). 0 = off.
+            if (!safeMode) {
+                const int forceW = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"ForceRenderWidth", 0, ini.c_str()));
+                const int forceH = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"ForceRenderHeight", 0, ini.c_str()));
+                if (forceW > 0 && forceH > 0) { winsize::Arm(logPath, forceW, forceH); fprintf(file, "winsize: requested %dx%d\n", forceW, forceH); }
+            }
+#ifdef RAPTURE_OPENXR
+            // E036: the game's interaction prompt at the draw level (diagnostic trace / own-icon signal / hiding).
+            // Registered before the Present probe so the light path's first install already carries the draw hooks.
+            bool promptDraws = false;
+            if (!safeMode && !censusOn) {
+                promptdraw::Options pd;
+                pd.traceEveryMs = 1000u * GetPrivateProfileIntW(L"RaptureVR", L"InteractionPromptDrawTrace", 0, ini.c_str());
+                pd.signal = GetPrivateProfileIntW(L"RaptureVR", L"InteractionIcon", 0, ini.c_str()) != 0;
+                pd.hide = pd.signal && GetPrivateProfileIntW(L"RaptureVR", L"InteractionPromptHide", 0, ini.c_str()) != 0;
+                pd.clearFrames = GetPrivateProfileIntW(L"RaptureVR", L"InteractionPromptClearFrames", 6, ini.c_str());
+                if (pd.traceEveryMs || pd.signal) { fflush(file); promptDraws = promptdraw::Arm(logPath, pd); }
+                // E036: active art (pointing hand) while A = interact is held, as the game receives it (pad, Sense triggers via XrPad).
+                if (pd.signal) pad::SetButtonObserver([](unsigned short buttons) { xricon::SetActive((buttons & 0x1000) != 0); });
+            }
+#else
+            const bool promptDraws = false;
+#endif
+            if (decalLight) {
+                gfx::EnableStereoDecalFix();
+                if (GetPrivateProfileIntW(L"RaptureVR", L"ReadbackNoWait", 0, ini.c_str())) {
+                    gfx::EnableReadbackNoWait();
+                    fputs("readback: no-wait occlusion readback requested (D017)\n", file);
+                }
+                fputs("decalfix: light path requested (no census); hooks install at the first Present\n", file);
+            }
+            const bool probe = !safeMode && (gfxProbe || describeSeconds || timingSeconds || xrScreen || decalLight || promptDraws) &&
+                               gfx::InstallPresentProbe(file, logPath);
+            const bool pacing = GetPrivateProfileIntW(L"RaptureVR", L"PacingCensus", 0, ini.c_str()) != 0;
+            if (pacing) { fflush(file); PacingDump(logPath, "input-init"); }
+            // N1 (c): read-only sampling profiler, started by the runner's request file.
+            if (!safeMode && probe && GetPrivateProfileIntW(L"RaptureVR", L"SampleProfile", 0, ini.c_str())) {
+                fflush(file);
+                sampler::Arm(logPath, [] { return static_cast<DWORD>(gfx::PresentThreadId()); }, mainThreadId,
+                             [logPath, pacing] { if (pacing) PacingDump(logPath, "scene"); });
+            }
+            // E023 (Phase 3 stage 1): read-only camera discovery, started by the runner's request file.
+            if (!safeMode && GetPrivateProfileIntW(L"RaptureVR", L"CamProbe", 0, ini.c_str())) { fflush(file); camprobe::Arm(logPath); }
+            // E028: scale the HDR sky dome (unit sphere at the centre camera) so the sun fuses in stereo.
+            if (!safeMode) {
+                wchar_t number[32]{};
+                GetPrivateProfileStringW(L"RaptureVR", L"SkyDomeScale", L"0", number, 32, ini.c_str());
+                skyfix::Options sky;
+                sky.scale = static_cast<float>(_wtof(number));
+                sky.scaleFlag = GetPrivateProfileIntW(L"RaptureVR", L"SkyDomeScaleFlag", 0, ini.c_str()) != 0;
+                sky.mainThread = mainThreadId;
+                if (sky.scale > 0) { fflush(file); skyfix::Arm(logPath, sky); }
+            }
+            // E028: live console-variable A/B with eye captures, started by the runner's request files.
+            if (!safeMode && GetPrivateProfileIntW(L"RaptureVR", L"CvarAb", 0, ini.c_str())) { fflush(file); cvarab::Arm(logPath); }
+            // E038/D029: engine stereo eyes are black with r_AntialiasingMode != 0; hold it at 0 on the VR camera path.
+            if (!safeMode && GetPrivateProfileIntW(L"RaptureVR", L"VrCamera", 0, ini.c_str()) &&
+                GetPrivateProfileIntW(L"RaptureVR", L"VrHoldAntialiasingOff", 0, ini.c_str())) { fflush(file); cvarab::HoldAntialiasingOff(logPath); }
+            // E029: gamepad pass-through log / pitch lock / synthetic steps (IAT, verified), and HUD console variables held.
+            if (!safeMode) {
+                pad::Options padOptions;
+                padOptions.log = GetPrivateProfileIntW(L"RaptureVR", L"PadLog", 0, ini.c_str()) != 0;
+                padOptions.noPitch = GetPrivateProfileIntW(L"RaptureVR", L"PadNoPitch", 0, ini.c_str()) != 0;
+                padOptions.steps = GetPrivateProfileIntW(L"RaptureVR", L"PadSteps", 0, ini.c_str()) != 0;
+                if (padOptions.log) { fflush(file); pad::Arm(logPath, padOptions); }
+                wchar_t hudList[512]{};
+                GetPrivateProfileStringW(L"RaptureVR", L"HudCvars", L"", hudList, 512, ini.c_str());
+                if (hudList[0]) { fflush(file); hud::Arm(logPath, hudList); }
+                if (GetPrivateProfileIntW(L"RaptureVR", L"HudCursorProbe", 0, ini.c_str())) { fflush(file); hud::ArmCursorProbe(logPath); }
+                if (GetPrivateProfileIntW(L"RaptureVR", L"HideHardwareCursor", 0, ini.c_str())) { fflush(file); hud::ArmHideCursor(logPath); }
+                if (GetPrivateProfileIntW(L"RaptureVR", L"InteractionPromptProbe", 0, ini.c_str())) { fflush(file); iconprobe::Arm(logPath); }
+                if (GetPrivateProfileIntW(L"RaptureVR", L"InteractionPromptWatch", 0, ini.c_str())) { fflush(file); iconprobe::ArmWatch(logPath); }
+#ifdef RAPTURE_OPENXR
+                {   // E034: the game's prompt events (trace) / own icon signal and hiding the game's prompt.
+                    prompthook::Options prompt;
+                    prompt.trace = GetPrivateProfileIntW(L"RaptureVR", L"PromptTrace", 0, ini.c_str()) != 0;
+                    // E036: the four-dot prompt is not a SHUDEvent (E034); the icon signal and hiding moved to prompt_draw.
+                    prompt.icon = false;
+                    prompt.hide = false;
+                    prompt.mainThread = mainThreadId;
+                    if (prompt.trace || prompt.icon) { fflush(file); prompthook::Arm(logPath, prompt); }
+                }
+#endif
+            }
+            if ((stereo && hotkeys) || (probe && gfxProbe)) StartKeys(file, logPath, stereo && hotkeys, stereoMode, stereoOutput);
             fclose(file);
         } catch (...) {
             // Logging failure is non-fatal for the game.

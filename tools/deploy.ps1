@@ -13,6 +13,7 @@ The receipt and backups live under test-output/ (ignored by git).
 param(
     [Parameter(Mandatory, Position = 0)][ValidateSet('deploy', 'restore', 'status')][string]$Action,
     [switch]$Proxy,
+    [switch]$OpenXR,
     [string]$SystemCfgAppend,
     [string]$Ini,
     [string]$UserCfg,
@@ -34,7 +35,7 @@ if ($Action -eq 'status') {
     "game running: $([bool](Get-Process Rapture_Release -ErrorAction SilentlyContinue))"
     "receipt open: $(Test-Path $receiptPath)"
     foreach ($f in $watched) { "$(Get-Sha $f)  $f" }
-    foreach ($n in 'dinput8.dll', 'RaptureVR.ini', 'RaptureVR.log') { "$n present: $(Test-Path (Join-Path $GameRoot "Bin64\$n"))" }
+    foreach ($n in 'dinput8.dll', 'RaptureVR.ini', 'RaptureVR.log', 'openxr_loader.dll') { "$n present: $(Test-Path (Join-Path $GameRoot "Bin64\$n"))" }
     return
 }
 
@@ -63,6 +64,11 @@ if ($Action -eq 'deploy') {
         $log = Join-Path $GameRoot 'Bin64\RaptureVR.log'
         if (Test-Path $log) { throw "Refusing to overwrite existing $log" }
         $receipt.added += $log   # written by the proxy at runtime; removed on restore
+    }
+    if ($OpenXR) {
+        $loader = Join-Path $repo "build\$Config\openxr_loader.dll"
+        if (-not (Test-Path $loader)) { throw 'OpenXR loader build output missing.' }
+        $plan += , @($loader, (Join-Path $GameRoot 'Bin64\openxr_loader.dll'))
     }
     # user.cfg in the game root is read by the engine before the renderer starts.
     if ($UserCfg) { $plan += , @((Resolve-Path $UserCfg).Path, (Join-Path $GameRoot 'user.cfg')) }

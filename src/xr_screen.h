@@ -1,0 +1,30 @@
+#pragma once
+#include <dxgi.h>
+#include <filesystem>
+namespace xrdiag {
+// Opt-in stereo screen only. Native eyes remain controlled by the game camera;
+// this is not tracked world rendering or a finished VR mode.
+void Enable(const std::filesystem::path& log);
+void Present(IDXGISwapChain* chain);
+}
+#ifdef RAPTURE_OPENXR
+#ifndef XR_NO_PROTOTYPES
+#define XR_NO_PROTOTYPES
+#endif
+#include <openxr/openxr.h>
+namespace xrdiag {
+// Phase 3: views (LOCAL space) for a display time `frames` refresh periods after the last
+// predicted display time. Thread-safe; false before the session runs or when tracking is invalid.
+bool LocateAhead(int frames, XrView out[2]);
+// VrAimMode: the LOCAL space and the display time LocateAhead(frames) uses (for xrinput::LocateRightAim).
+bool AheadTime(int frames, XrSpace* local, XrTime* time);
+// Submit the eyes as a projection layer with the pose/FOV they were rendered with (vr_camera),
+// falling back to the head-locked screen for frames without a matched eye camera.
+void EnableProjection(bool on);
+// E030: map the tracked controllers to the game's pad slot 0 (XrPad=1; needs PadLog). Call before the first Present.
+void EnablePad(bool on);
+// Diagnostic: save one same-frame eye pair at the next scene Present (at most 24 per run; needs
+// XrCaptureEverySeconds > 0, i.e. the runner's -CaptureEyes). Thread-safe.
+void RequestCapture();
+}
+#endif

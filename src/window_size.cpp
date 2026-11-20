@@ -1,0 +1,133 @@
+#include "window_size.h"
+#include <windows.h>
+#include <atomic>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+namespace winsize {
+namespace {
+// IConsole global and ICVar slots (E023, read back in live runs): GetCVar +0xB8, GetIVal +0x10, Set(int) +0x38.
+constexpr std::uintptr_t rvaConsoleGlobal = 0x1EBCDA8;
+std::filesystem::path logPath;
+int wantW{}, wantH{};
+HWND window{};
+WNDPROC originalProc{};
+std::atomic<long> minMaxCalls{0}, sizeMessages{0};
+std::atomic<long> lastSizeW{0}, lastSizeH{0};
+
+void Log(const char* format, ...)
+{
+    FILE* file{};
+    if (_wfopen_s(&file, logPath.c_str(), L"a") || !file) return;
+    va_list args;
+    va_start(args, format);
+    vfprintf(file, format, args);
+    va_end(args);
+    fclose(file);
+}
+
+void OuterFor(int w, int h, int& ow, int& oh)
+{
+    RECT r{0, 0, w, h};
+    const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE));
+    const DWORD exStyle = static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE));
+    AdjustWindowRectEx(&r, style, FALSE, exStyle);
+    ow = r.right - r.left; oh = r.bottom - r.top;
+}
+
+LRESULT CALLBACK Proc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    const LRESULT result = CallWindowProcW(originalProc, hwnd, message, wParam, lParam);
+    if (message == WM_GETMINMAXINFO) {
+        auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
+        int ow, oh;
+        OuterFor(wantW, wantH, ow, oh);
+        if (info->ptMaxTrackSize.x < ow) info->ptMaxTrackSize.x = ow;
+        if (info->ptMaxTrackSize.y < oh) info->ptMaxTrackSize.y = oh;
+        if (info->ptMaxSize.x < ow) info->ptMaxSize.x = ow;
+        if (info->ptMaxSize.y < oh) info->ptMaxSize.y = oh;
+        ++minMaxCalls;
+        return 0;
+    }
+    if (message == WM_SIZE) {
+        ++sizeMessages;
+        lastSizeW = LOWORD(lParam); lastSizeH = HIWORD(lParam);
+    }
+    return result;
+}
+
+struct Find { DWORD pid; HWND best; long area; };
+BOOL CALLBACK EnumProc(HWND hwnd, LPARAM param)
+{
+    auto* f = reinterpret_cast<Find*>(param);
+    DWORD pid{};
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != f->pid || !IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER)) return TRUE;
+    RECT r{};
+    GetClientRect(hwnd, &r);
+    const long area = (r.right - r.left) * (r.bottom - r.top);
+    if (area > f->area) { f->area = area; f->best = hwnd; }
+    return TRUE;
+}
+
+void* CVar(const char* name)
+{
+    auto* exe = reinterpret_cast<std::uint8_t*>(GetModuleHandleW(nullptr));
+    void* console{};
+    std::memcpy(&console, exe + rvaConsoleGlobal, 8);
+    if (!console) return nullptr;
+    using GetCVarFn = void*(__fastcall*)(void*, const char*);
+    return (*reinterpret_cast<GetCVarFn**>(console))[0xB8 / 8](console, name);
+}
+int GetI(void* var) { using Fn = int(__fastcall*)(void*); return var ? reinterpret_cast<Fn>((*reinterpret_cast<void***>(var))[0x10 / 8])(var) : -1; }
+void SetI(void* var, int v) { using Fn = void(__fastcall*)(void*, int); reinterpret_cast<Fn>((*reinterpret_cast<void***>(var))[0x38 / 8])(var, v); }
+
+DWORD WINAPI Watch(LPVOID)
+{
+    Find f{GetCurrentProcessId(), nullptr, 0};
+    for (int i = 0; i < 600 && !f.best; ++i) { Sleep(500); EnumWindows(EnumProc, reinterpret_cast<LPARAM>(&f)); }
+    if (!f.best) { Log("winsize: game window never appeared\n"); return 0; }
+    window = f.best;
+    originalProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Proc)));
+    RECT rc{};
+    GetClientRect(window, &rc);
+    Log("winsize: window %p client %ldx%ld; allowing %dx%d (subclassed=%d)\n", window, rc.right, rc.bottom, wantW, wantH, originalProc != nullptr);
+    int lastCw = -1, lastCh = -1, lastVw = -1, lastVh = -1, attempts = 0;
+    DWORD lastAttempt = GetTickCount();
+    for (int tick = 0; tick < 2400; ++tick) {   // 20 minutes at 0.5 s
+        Sleep(500);
+        GetClientRect(window, &rc);
+        void* vw = CVar("r_Width");
+        void* vh = CVar("r_Height");
+        const int cw = rc.right, ch = rc.bottom, w = GetI(vw), h = GetI(vh);
+        if (cw != lastCw || ch != lastCh || w != lastVw || h != lastVh) {
+            Log("winsize: client %dx%d r_Width=%d r_Height=%d (WM_SIZE %ld last %ldx%ld, minmax %ld)\n",
+                cw, ch, w, h, sizeMessages.load(), lastSizeW.load(), lastSizeH.load(), minMaxCalls.load());
+            lastCw = cw; lastCh = ch; lastVw = w; lastVh = h;
+        }
+        const bool small = cw < wantW || ch < wantH || (w > 0 && w < wantW) || (h > 0 && h < wantH);
+        if (small && vw && vh && attempts < 3 && GetTickCount() - lastAttempt > 8000) {
+            ++attempts; lastAttempt = GetTickCount();
+            int ow, oh;
+            OuterFor(wantW, wantH, ow, oh);
+            SetWindowPos(window, nullptr, 0, 0, ow, oh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            SetI(vw, wantW); SetI(vh, wantH);
+            GetClientRect(window, &rc);
+            Log("winsize: re-request %d: set window %dx%d and r_Width/r_Height -> now client %ldx%ld r_Width=%d r_Height=%d\n",
+                attempts, ow, oh, rc.right, rc.bottom, GetI(vw), GetI(vh));
+        }
+    }
+    return 0;
+}
+}
+
+void Arm(const std::filesystem::path& log, int width, int height)
+{
+    logPath = log;
+    wantW = width; wantH = height;
+    if (width < 64 || height < 64) return;
+    if (HANDLE thread = CreateThread(nullptr, 0, Watch, nullptr, 0, nullptr)) CloseHandle(thread);
+}
+}

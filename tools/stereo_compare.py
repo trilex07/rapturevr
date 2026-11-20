@@ -8,9 +8,10 @@ Halves that match at no shift are an ordinary mono frame.
 A black or flat frame is reported as such rather than as "identical".
 
 Usage: python tools/stereo_compare.py <capture.bmp> [more.bmp ...]
+       python tools/stereo_compare.py --pair <left.bmp> <right.bmp>
 """
 import struct
-import sys
+import argparse
 
 
 def load(path):
@@ -48,27 +49,41 @@ def band_shift(left, right, max_shift):
     return best
 
 
-def analyse(path):
-    width, height, rows = load(path)
+def describe(path, width, height, rows):
     flat = [value for row in rows[::8] for value in row[::8]]
     mean = sum(flat) / len(flat)
     spread = (sum((v - mean) ** 2 for v in flat) / len(flat)) ** 0.5
     print(f'{path}: {width}x{height} mean luminance {mean:.1f} spread {spread:.1f}')
+    return spread
+
+
+def analyse(path):
+    width, height, rows = load(path)
+    spread = describe(path, width, height, rows)
     if spread < 2:
         print('  FLAT frame (black or uniform): no stereo judgement possible')
         return
     half = width // 2
+    compare_views([row[:half] for row in rows], [row[half:half * 2] for row in rows])
+
+
+def compare_views(left_rows, right_rows):
+    height = len(left_rows)
+    width = len(left_rows[0])
+    if height < 6 or width < 4:
+        raise SystemExit('Views must be at least 4x6 pixels for band comparison')
     step = 4   # horizontal subsample
+    max_shift = min(12, (len(left_rows[0][::step]) - 1) // 2)
     bands = 6
     shifts = []
     errors = []
     for band in range(bands):
         y0 = height * band // bands
         y1 = height * (band + 1) // bands
-        left = [rows[y][0:half:step] for y in range(y0, y1, 6)]
-        right = [rows[y][half:half * 2:step] for y in range(y0, y1, 6)]
+        left = [left_rows[y][::step] for y in range(y0, y1, 6)]
+        right = [right_rows[y][::step] for y in range(y0, y1, 6)]
         zero = band_shift(left, right, 0)[1]
-        shift, error = band_shift(left, right, 12)
+        shift, error = band_shift(left, right, max_shift)
         shifts.append(shift * step)
         errors.append(error)
         print(f'  band {band}: error at zero shift {zero:.2f}, best shift {shift * step:+d}px error {error:.2f}')
@@ -76,18 +91,38 @@ def analyse(path):
     # Two views of one scene must line up closely at some shift. If they never do,
     # the halves are unrelated picture content: an ordinary full-width mono frame.
     if max(errors) > 12:
-        print(f'  halves do not match at any shift (worst residual {max(errors):.1f}): '
-              'NOT a side-by-side pair, ordinary mono frame')
+        print(f'  views do not match at the tested shifts (worst residual {max(errors):.1f}): '
+              'stereo parallax not established')
     elif zero_everywhere:
-        print('  halves align at zero shift in every band: duplicated image or no side-by-side layout')
+        print('  views align at zero shift in every band: duplicated image or no measurable parallax')
     elif len(set(shifts)) > 1:
         print('  shift varies between bands: consistent with two eye views with depth-dependent parallax')
     else:
         print('  uniform non-zero shift: offset copies, parallax not shown')
 
 
+def analyse_pair(left_path, right_path):
+    lw, lh, left = load(left_path)
+    rw, rh, right = load(right_path)
+    if (lw, lh) != (rw, rh):
+        raise SystemExit('Pair dimensions differ; comparison requires equal-sized targets')
+    spreads = [describe(left_path, lw, lh, left), describe(right_path, rw, rh, right)]
+    if min(spreads) < 2:
+        print('  FLAT view (black or uniform): no stereo judgement possible')
+        return
+    compare_views(left, right)
+
+
 if __name__ == '__main__':
-    if len(sys.argv) < 2:
-        raise SystemExit(__doc__)
-    for name in sys.argv[1:]:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--pair', nargs=2, metavar=('LEFT', 'RIGHT'))
+    parser.add_argument('captures', nargs='*')
+    args = parser.parse_args()
+    if args.pair:
+        if args.captures:
+            parser.error('--pair cannot be combined with side-by-side captures')
+        analyse_pair(*args.pair)
+    elif not args.captures:
+        parser.error('provide captures or --pair LEFT RIGHT')
+    for name in args.captures:
         analyse(name)
