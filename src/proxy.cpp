@@ -4,6 +4,7 @@
 #include <Windows.h>
 #include <dinput.h>
 #include <timeapi.h>
+#include "game_cfg.h"
 #include "cam_probe.h"
 #include "cvar_ab.h"
 #include "hud_hide.h"
@@ -188,8 +189,10 @@ DWORD WINAPI EarlyStereoThread(LPVOID)
         const auto folder = std::filesystem::path(path).parent_path();
         const auto ini = folder / L"RaptureVR.ini";
         if (GetPrivateProfileIntW(L"RaptureVR", L"SafeMode", 1, ini.c_str())) return 0;
-        if (!GetPrivateProfileIntW(L"RaptureVR", L"StereoEarlyWrite", 0, ini.c_str())) return 0;
         const auto log = folder / L"RaptureVR.log";
+        // E046: game.cfg VR preset by the mod itself (installers only place files in Bin64), before the engine reads it.
+        if (GetPrivateProfileIntW(L"RaptureVR", L"GameCfgPreset", 0, ini.c_str())) gamecfg::Apply(log);
+        if (!GetPrivateProfileIntW(L"RaptureVR", L"StereoEarlyWrite", 0, ini.c_str())) return 0;
         const int values[3] = {
             static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteDevice", 1, ini.c_str())),
             static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteMode", 0, ini.c_str())),

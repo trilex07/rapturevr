@@ -2,6 +2,11 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 14:10 (2026-11-21) — RaptureVR prepared for the TrilexModInstaller (E046)
+- Mod side: `GameCfgPreset=1` (mod edits game.cfg itself, original kept in %LOCALAPPDATA%\RaptureVR\gamecfg), static CRT, `plain-launch-check.ps1 -FilesOnly`. L3 `e46-files1` passed (preset applied, resize, XR up, game.cfg restored).
+- Installer side: branch `claude/rapture-vr-package` in TrilexModInstaller (adapter, allowlist, tile, tests 115/115, packaging script, unsigned catalog 1.1.11 with the game as preview). Signing with the publisher key and the GitHub upload wait for the user's go-ahead and a headset acceptance.
+- Mod reinstalled with tools/install.ps1 (static-CRT build).
+
 ### Update 13:50 (2026-11-21) — VR panel in the user's art style (E045)
 - User sent the menu art (background, header, button states, controller picture, icon sheet). Panel now drawn with it (GDI+ skin, plain look as fallback); installer copies the art to `Bin64\RaptureVR-ui`. Installed build dinput8 F5BDA00E…; L1 renders in `docs/ui/panel-skin-*.png`; not seen in the headset.
 - All panel art, the controller picture included, is the user's own (user, 13:55). Controls title moved inside the frame.

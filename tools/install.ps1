@@ -129,6 +129,9 @@ if (-not $SkipGameCfg) {
     Copy-Item -LiteralPath $GameCfg -Destination $cfgBackup
     if ((Get-Sha $cfgBackup) -ne (Get-Sha $GameCfg)) { throw 'game.cfg backup does not match; nothing changed.' }
     $receipt.modified += [ordered]@{ role = 'game.cfg'; path = $GameCfg; backup = $cfgBackup; sha256 = Get-Sha $GameCfg; written = $null }
+    # E046: the mod's GameCfgPreset keeps the original in %LOCALAPPDATA%\RaptureVR\gamecfg; seed it with the real original.
+    $modCfgDir = Join-Path $env:LOCALAPPDATA 'RaptureVR\gamecfg'; $modCfg = Join-Path $modCfgDir 'game.cfg.before-vr'
+    if (-not (Test-Path -LiteralPath $modCfg)) { New-Item -ItemType Directory -Force $modCfgDir | Out-Null; Copy-Item -LiteralPath $GameCfg -Destination $modCfg; $receipt.seededModBackup = $modCfg }
 }
 # Receipt first: an interrupted install is still undone by uninstall.ps1.
 $receipt | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $receiptPath -Encoding utf8

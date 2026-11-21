@@ -57,6 +57,9 @@ foreach ($m in $receipt.modified) {
     Copy-Item -LiteralPath $m.backup -Destination $m.path -Force
 }
 
+if ($receipt.PSObject.Properties.Name -contains 'seededModBackup' -and $receipt.seededModBackup -and (Test-Path -LiteralPath $receipt.seededModBackup)) {
+    Remove-Item -LiteralPath $receipt.seededModBackup -Confirm:$false   # E046: seeded by install.ps1
+}
 $bad = @()
 if ((Get-Sha $receipt.exe.path) -ne $receipt.exe.sha256) { $bad += "$($receipt.exe.path) (executable hash changed)" }
 foreach ($a in $receipt.added) { if (Test-Path -LiteralPath $a.path) { $bad += "$($a.path) still present" } }

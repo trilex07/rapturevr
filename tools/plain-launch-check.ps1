@@ -5,7 +5,11 @@
    RaptureVR.log is read only after the game has exited (a live reader blocks the proxy).
 #>
 param([Parameter(Mandatory)][ValidatePattern('^[a-z0-9-]+$')][string]$EvidenceName,
-      [ValidateRange(20, 600)][int]$SceneSeconds = 60)
+      [ValidateRange(20, 600)][int]$SceneSeconds = 60,
+      # E046: like a TrilexModInstaller install: files in Bin64 only (install.ps1 -SkipGameCfg); the mod's GameCfgPreset
+      # edits game.cfg itself. Afterwards game.cfg is restored from the pre-run copy (hash-checked) and the mod's
+      # %LOCALAPPDATA%\RaptureVR\gamecfg folder is removed if this run created it.
+      [switch]$FilesOnly)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $gameRoot = 'D:\SteamLibrary\steamapps\common\Rapture'
@@ -59,7 +63,11 @@ $installed = $false; $ownedPid = $null; $cleanupOK = $false
 New-Item -ItemType Directory -Force $output | Out-Null
 try {
     (Get-FileHash -LiteralPath $gameCfg -Algorithm SHA256).Hash | Set-Content (Join-Path $output 'game-cfg-before-sha256.txt')
-    & "$PSScriptRoot\install.ps1" -GameRoot $gameRoot | Tee-Object -FilePath (Join-Path $output 'install.txt')
+    $cfgDir = Join-Path $env:LOCALAPPDATA 'RaptureVR\gamecfg'
+    $cfgDirExisted = Test-Path $cfgDir
+    Copy-Item -LiteralPath $gameCfg -Destination (Join-Path $output 'game.cfg.before-run') -Force
+    if ($FilesOnly) { & "$PSScriptRoot\install.ps1" -GameRoot $gameRoot -SkipGameCfg | Tee-Object -FilePath (Join-Path $output 'install.txt') }
+    else { & "$PSScriptRoot\install.ps1" -GameRoot $gameRoot | Tee-Object -FilePath (Join-Path $output 'install.txt') }
     $installed = $true
     Copy-Item (Join-Path $gameRoot 'Bin64\RaptureVR.ini') (Join-Path $output 'installed-RaptureVR.ini')
     Copy-Item $gameCfg (Join-Path $output 'game.cfg.installed')
@@ -104,6 +112,13 @@ try {
         if ($installed -or (Test-Path (Join-Path $env:LOCALAPPDATA 'RaptureVR\install\receipt.json'))) {
             & "$PSScriptRoot\uninstall.ps1" | Tee-Object -FilePath (Join-Path $output 'uninstall.txt')
         }
+        if ($FilesOnly) {
+            $before = Join-Path $output 'game.cfg.before-run'
+            Copy-Item -LiteralPath $before -Destination $gameCfg -Force
+            if ((Get-FileHash -LiteralPath $gameCfg -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $before -Algorithm SHA256).Hash) { throw 'game.cfg restore mismatch' }
+            if (-not $cfgDirExisted -and (Test-Path $cfgDir)) { Copy-Item $cfgDir (Join-Path $output 'mod-gamecfg-backup') -Recurse -Force; Remove-Item -LiteralPath $cfgDir -Recurse -Force -Confirm:$false }
+            'game.cfg restored from the pre-run copy (FilesOnly)'
+        }
         (Get-FileHash -LiteralPath $gameCfg -Algorithm SHA256).Hash | Set-Content (Join-Path $output 'game-cfg-after-uninstall-sha256.txt')
         $cleanupOK = $true
     } finally {
@@ -114,7 +129,7 @@ try {
 $log = Join-Path $output 'RaptureVR.log'
 if (Test-Path $log) {
     "--- RaptureVR.log summary"
-    Select-String $log -Pattern 'render-size:|winsize:|runtime recommends|xr-screen: ready|eye images resized|focus:|timer:|decalfix|aa-hold|fovea: |xr-icon|prompt-draw: (armed|prompt shown)' |
+    Select-String $log -Pattern 'game-cfg:|render-size:|winsize:|runtime recommends|xr-screen: ready|eye images resized|focus:|timer:|decalfix|aa-hold|fovea: |xr-icon|prompt-draw: (armed|prompt shown)' |
         Select-Object -First 40 | ForEach-Object { $_.Line }
     Select-String $log -Pattern 'xr-projection: projected=' | Select-Object -Last 6 | ForEach-Object { $_.Line }
 }
