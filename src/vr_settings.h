@@ -57,13 +57,18 @@ constexpr int ScreenFovMin = 20, ScreenFovMax = 90;
 constexpr int ScreenChoices[4] = {30, 38, 46, 54};
 int ScreenFovDeg();
 void SetScreenFovDeg(int degrees);       // clamped to 20..90
+// E043 engine sharpening (r_Sharpening = percent/100, held by src/cvar_ab.cpp); INI/file `VrSharpening` 0..100,
+// -1 = leave the game value alone (key absent). The panel offers SharpenChoices.
+constexpr int SharpenChoices[5] = {0, 25, 50, 75, 100};
+int SharpenPercent();
+void SetSharpenPercent(int percent);     // clamped to -1..100
 
 // ---- D032 persistence ----
 struct Values {
-    int aim{0}, fovea{0}, walk{100}, snap{0}, turn{100}, screen{52};
+    int aim{0}, fovea{0}, walk{100}, snap{0}, turn{100}, screen{52}, sharpen{-1};
     bool operator==(const Values& o) const
     {
-        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen;
+        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen;
     }
 };
 // Pure helpers (no files, no globals; tests/laser_smoke.cpp covers them at L1).

@@ -215,3 +215,4 @@ Rejected: per-eye translation of the dome on the render thread (the object is sh
 - **VrSharpening=50:** the engine's own `r_Sharpening` (post pass, both eyes, no extra shader of ours). Chosen over a custom CAS pass in xr_screen because it costs nothing to add and is already stereo-correct at L3. Rejected for now: own CAS (more code, a GPU pass per eye).
 - **Foveation 26/42° (eye) and 45/60° (fixed):** user saw the 20/35 ring edge at L4.
 - **Interaction prompt:** the largest compositor-like pair per frame wins (fix, not a setting).
+- **Amended 12:40 (user):** no fixed cap; `VrMaxGraphicsSpec=2` is now the level a GPU guard falls back to after 5 s below 90 % of the headset refresh rate (72/90/120 Hz). Sharpening start value 50 %, changeable in the VR panel and persisted.

@@ -2,6 +2,10 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 12:45 (2026-11-21) — candidate for the user's headset test installed (E043 follow-up)
+- Installed build dinput8 67891D14… (plain Steam start). Changes since play1: interaction prompt detector fix, foveation 26/42 (eye) 45/60 (fixed), RenderScale 0.72, GPU guard (sys_spec 4 allowed; back to 2 after 5 s below 90 % of the headset Hz), sharpening row in the VR panel (start 50 %), vraim retries instead of rejecting during camera movement. L3 `e43-sharp1`, `e43-fix1`, `e43-cand1` (vraim mode 1 located, panel sharpening saved); ctest 16/16. The refresh-rate part of the guard was built after `e43-cand1` (L1 only).
+- Headset check (user): start from Steam; in the VR panel try Sharpening 25–100 %; walking direction "Head" should say "Active now" within a few seconds of standing still; hand icon at the gatehouse door; set graphics to 4 and watch for `spec-guard` in the log if fps drops; play several minutes. Read `Bin64\RaptureVR.log` only after the game has exited.
+
 ### Update 12:05 (2026-11-21) — first plain-Steam play (L4 `play1`): fixes for GPU hang risk, fps, icon, foveation ring; engine sharpening (E043, D033)
 - User played the installed build: DEVICE_HUNG crash (NVIDIA TDR 11:46:05, ~40 s after sys_spec_Shadows/ObjectDetail/Texture were set to 4), lower fps (SteamVR 100 % → 3600x2024, render-bound 73–87 fps), no hand icon (prompt detector alternated with a 0.4-scale pass → fixed), foveation ring visible (widened to 26/42° eye, 45/60° fixed). User also asked for sharpening → engine `r_Sharpening` held at 0.5 (`VrSharpening=50`).
 - Shipped profile: `RenderScale=0.72`, `VrMaxGraphicsSpec=2`, `VrSharpening=50`. L3 `e43-sharp1`, `e43-fix1` (headset on, not worn); ctest 16/16. Reinstalled (dinput8 25F8FFB0…). Cause of the TDR not proven.

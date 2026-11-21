@@ -23,7 +23,11 @@
 #include <cstdarg>
 #include <cmath>
 
+#include <atomic>
+namespace { std::atomic<unsigned long long> projectedTotal{0}; }
 namespace xrdiag {
+unsigned long long ProjectedFrames() { return projectedTotal.load(std::memory_order_relaxed); }
+double DisplayHz();
 using Microsoft::WRL::ComPtr;
 namespace {
 #define XR_FUNCTIONS(F) \
@@ -455,6 +459,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             projectionLayer.space=state.localSpace; projectionLayer.viewCount=2; projectionLayer.views=views.data();
             projectionHeader=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projectionLayer);
             ++state.projected;
+            projectedTotal.fetch_add(1, std::memory_order_relaxed);
         } else if (copied) ++state.fallback;
     }
     // Cinema screen anchored in the world: placed 2 m in front of the head (yaw only) when it first
@@ -702,4 +707,9 @@ void Present(IDXGISwapChain* chain)
     }
     Submit(context.Get(),{eyes[0].Get(),eyes[1].Get()});
 }
+}
+
+namespace xrdiag {
+// E043: the GPU guard compares gameplay frames with the headset rate, not a fixed 90.
+double DisplayHz() { const XrTime p = state.period.load(); return p > 0 ? 1e9 / static_cast<double>(p) : 0.0; }
 }

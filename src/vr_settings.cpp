@@ -23,6 +23,8 @@ std::atomic<int> walkSpeed{100};
 std::atomic<int> snapTurn{0};
 std::atomic<int> turnSpeed{100};
 std::atomic<int> screenFov{52};
+std::atomic<int> sharpen{-1};
+int ClampSharpen(int v) { return v < -1 ? -1 : v > 100 ? 100 : v; }
 std::mutex fileLock;   // defaults + path + file writes
 Values defaults;
 std::filesystem::path userFile;
@@ -42,6 +44,7 @@ void Apply(const Values& v)
     snapTurn.store(ClampSnapTurn(v.snap));
     turnSpeed.store(ClampStep(v.turn, TurnSpeedMin, TurnSpeedMax, TurnSpeedStep));
     screenFov.store(v.screen < ScreenFovMin ? ScreenFovMin : v.screen > ScreenFovMax ? ScreenFovMax : v.screen);
+    sharpen.store(ClampSharpen(v.sharpen));
 }
 
 std::filesystem::path DefaultUserFile()
@@ -71,7 +74,7 @@ bool ReadText(const std::filesystem::path& path, std::string& text)
 
 struct Key { const char* name; int Values::*field; };
 const Key kKeys[] = {{"VrAimMode", &Values::aim}, {"FoveatedRendering", &Values::fovea}, {"VrWalkSpeed", &Values::walk},
-                     {"VrSnapTurnDeg", &Values::snap}, {"VrTurnSpeed", &Values::turn}, {"XrScreenFovDegrees", &Values::screen}};
+                     {"VrSnapTurnDeg", &Values::snap}, {"VrTurnSpeed", &Values::turn}, {"XrScreenFovDegrees", &Values::screen}, {"VrSharpening", &Values::sharpen}};
 
 std::string Trim(const std::string& s)
 {
@@ -103,6 +106,7 @@ bool Valid(const char* key, int v)
     if (!std::strcmp(key, "VrSnapTurnDeg")) return v == 0 || v == 30 || v == 45 || v == 60;
     if (!std::strcmp(key, "VrTurnSpeed")) return v >= TurnSpeedMin && v <= TurnSpeedMax && v % TurnSpeedStep == 0;
     if (!std::strcmp(key, "XrScreenFovDegrees")) return v >= ScreenFovMin && v <= ScreenFovMax;
+    if (!std::strcmp(key, "VrSharpening")) return v >= 0 && v <= 100;
     return false;
 }
 
@@ -138,8 +142,9 @@ std::string Serialize(const Values& v)
               "; RaptureVR settings chosen in the in-headset VR panel. Loaded at start over RaptureVR.ini.\r\n"
               "; Delete this file (or use \"Reset to defaults\" in the panel) to go back to the INI values.\r\n"
               "[RaptureVR]\r\nVrAimMode=%d\r\nFoveatedRendering=%d\r\nVrWalkSpeed=%d\r\nVrSnapTurnDeg=%d\r\nVrTurnSpeed=%d\r\n"
-              "XrScreenFovDegrees=%d\r\n",
-              v.aim, v.fovea, v.walk, v.snap, v.turn, v.screen);
+              "XrScreenFovDegrees=%d\r\n%s",
+              v.aim, v.fovea, v.walk, v.snap, v.turn, v.screen,
+              v.sharpen >= 0 ? ("VrSharpening=" + std::to_string(v.sharpen) + "\r\n").c_str() : "");
     return text;
 }
 
@@ -153,6 +158,7 @@ void Load(const std::filesystem::path& ini, std::string* log)
     d.turn = ClampStep(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrTurnSpeed", 100, ini.c_str())), TurnSpeedMin, TurnSpeedMax, TurnSpeedStep);
     const int fov = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"XrScreenFovDegrees", 52, ini.c_str()));
     d.screen = fov < ScreenFovMin ? ScreenFovMin : fov > ScreenFovMax ? ScreenFovMax : fov;   // same clamp as xr_screen
+    d.sharpen = ClampSharpen(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrSharpening", -1, ini.c_str())));
     wchar_t custom[MAX_PATH]{};
     GetPrivateProfileStringW(L"RaptureVR", L"VrSettingsFile", L"", custom, MAX_PATH, ini.c_str());
     std::lock_guard<std::mutex> guard(fileLock);
@@ -187,6 +193,8 @@ int SnapTurnDeg() { return snapTurn.load(); }
 void SetSnapTurnDeg(int degrees) { snapTurn.store(ClampSnapTurn(degrees)); }
 int TurnSpeedPercent() { return turnSpeed.load(); }
 void SetTurnSpeedPercent(int percent) { turnSpeed.store(ClampStep(percent, TurnSpeedMin, TurnSpeedMax, TurnSpeedStep)); }
+int SharpenPercent() { return sharpen.load(); }
+void SetSharpenPercent(int percent) { sharpen.store(ClampSharpen(percent)); }
 int ScreenFovDeg() { return screenFov.load(); }
 void SetScreenFovDeg(int degrees) { screenFov.store(degrees < ScreenFovMin ? ScreenFovMin : degrees > ScreenFovMax ? ScreenFovMax : degrees); }
 
@@ -195,7 +203,7 @@ Values Choices()
 {
     Values v;
     v.aim = aimChoice.load(); v.fovea = foveationMode.load(); v.walk = walkSpeed.load(); v.snap = snapTurn.load();
-    v.turn = turnSpeed.load(); v.screen = screenFov.load();
+    v.turn = turnSpeed.load(); v.screen = screenFov.load(); v.sharpen = sharpen.load();
     return v;
 }
 std::filesystem::path UserFile() { std::lock_guard<std::mutex> guard(fileLock); return userFile; }

@@ -148,6 +148,7 @@ void RefreshModel()
     s.model.snapDeg = vrsettings::SnapTurnDeg();
     s.model.turnSpeed = vrsettings::TurnSpeedPercent();
     s.model.screenDeg = vrsettings::ScreenFovDeg();
+    s.model.sharpen = vrsettings::SharpenPercent();
     s.model.recentred = recentreTick && GetTickCount64() - recentreTick < 3000;
     if (!s.model.saveStatus || !*s.model.saveStatus) s.model.saveStatus = kAutoSave;
 }
@@ -158,8 +159,8 @@ void Save(const char* why)
     const bool ok = vrsettings::SaveUser(&error);
     s.model.saveStatus = ok ? kSaved : kSaveFailed;
     const vrsettings::Values v = vrsettings::Choices();
-    if (ok) Log("vr-settings: saved (%s) to %ls: aim=%d fovea=%d walk=%d snap=%d turn=%d screen=%d\n", why, vrsettings::UserFile().c_str(),
-                v.aim, v.fovea, v.walk, v.snap, v.turn, v.screen);
+    if (ok) Log("vr-settings: saved (%s) to %ls: aim=%d fovea=%d walk=%d snap=%d turn=%d screen=%d sharpen=%d\n", why, vrsettings::UserFile().c_str(),
+                v.aim, v.fovea, v.walk, v.snap, v.turn, v.screen, v.sharpen);
     else Log("vr-settings: save failed (%s): %s\n", why, error.c_str());
 }
 
@@ -185,6 +186,10 @@ void PanelClick(int element)
     if (result.turnSpeed >= 0) {
         vrsettings::SetTurnSpeedPercent(result.turnSpeed);
         Log("vr-settings: VrTurnSpeed -> %d %% from the VR panel\n", vrsettings::TurnSpeedPercent());
+    }
+    if (result.sharpen >= 0) {
+        vrsettings::SetSharpenPercent(result.sharpen);
+        Log("vr-settings: VrSharpening -> %d %% from the VR panel\n", vrsettings::SharpenPercent());
     }
     if (result.screen >= 0) {
         vrsettings::SetScreenFovDeg(result.screen);

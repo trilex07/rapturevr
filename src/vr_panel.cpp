@@ -31,6 +31,9 @@ const RECT kViewLabel{596, 426, 1124, 474};
 const RECT kRecentreBox{584, 480, 1136, 554};
 const RECT kSaveStatus{596, 564, 1124, 612};
 const RECT kResetBox{584, 618, 1136, 688};
+const RECT kSharpLabel{28, 698, 1124, 746};
+const Box kSharp[5] = {{SharpFirst, {16, 752, 230, 826}}, {SharpFirst + 1, {242, 752, 456, 826}}, {SharpFirst + 2, {468, 752, 682, 826}},
+                       {SharpFirst + 3, {694, 752, 908, 826}}, {SharpLast, {920, 752, 1136, 826}}};
 constexpr int kSliderCells = SpeedLast - SpeedFirst + 1;   // 50..200 % in 10 % cells (walk and turn)
 static_assert(TurnLast - TurnFirst + 1 == kSliderCells, "turn slider cells");
 RECT Cell(const RECT& bar, int i)
@@ -121,6 +124,7 @@ int FoveaOf(int element)
 int WalkSpeedOf(int element) { return element >= SpeedFirst && element <= SpeedLast ? 50 + 10 * (element - SpeedFirst) : -1; }
 int TurnSpeedOf(int element) { return element >= TurnFirst && element <= TurnLast ? 50 + 10 * (element - TurnFirst) : -1; }
 int ScreenOf(int element) { return element >= ScreenFirst && element <= ScreenLast ? vrsettings::ScreenChoices[element - ScreenFirst] : -1; }
+int SharpenOf(int element) { return element >= SharpFirst && element <= SharpLast ? vrsettings::SharpenChoices[element - SharpFirst] : -1; }
 
 int SnapOf(int element)
 {
@@ -141,6 +145,7 @@ bool RectOf(int element, RECT& r)
     for (const Box& b : kFovea) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kSnap) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kScreen) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kSharp) if (b.element == element) { r = b.r; return true; }
     if (element == Recentre) { r = kRecentreBox; return true; }
     if (element == Reset) { r = kResetBox; return true; }
     if (WalkSpeedOf(element) >= 0) { r = Cell(kSpeedBar, element - SpeedFirst); return true; }
@@ -170,6 +175,7 @@ int HitElement(const Model& m, float u, float v)
     for (int i = 0; i < kSliderCells; ++i) if (Inside(Cell(kTurnBar, i), x, y)) return TurnFirst + i;
     for (const Box& b : kSnap) if (Inside(b.r, x, y)) return b.element;
     for (const Box& b : kScreen) if (Inside(b.r, x, y)) return b.element;
+    for (const Box& b : kSharp) if (Inside(b.r, x, y)) return b.element;
     if (Inside(kRecentreBox, x, y)) return Recentre;
     if (Inside(kResetBox, x, y)) return Reset;
     return None;
@@ -192,6 +198,8 @@ ClickResult Click(Model& m, int element)
     if (turn >= 0 && turn != m.turnSpeed) { m.turnSpeed = turn; r.turnSpeed = turn; }
     const int screen = ScreenOf(element);
     if (screen >= 0 && screen != m.screenDeg) { m.screenDeg = screen; r.screen = screen; }
+    const int sharp = SharpenOf(element);
+    if (sharp >= 0 && sharp != m.sharpen) { m.sharpen = sharp; r.sharpen = sharp; }
     r.recentre = element == Recentre;
     r.reset = element == Reset;
     return r;
@@ -271,6 +279,15 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         Button(dc, kRecentreBox, L"Recentre view", false, m.hover == Recentre);
         Text(dc, m.saveStatus ? m.saveStatus : L"", kSaveStatus, 26, false, kInfo, kLeft | DT_END_ELLIPSIS);
         Button(dc, kResetBox, L"Reset to defaults", false, m.hover == Reset);
+
+        // E043: engine sharpening (r_Sharpening), both eyes.
+        if (m.sharpen >= 0) swprintf_s(value, L"Sharpening: %d %%", m.sharpen);
+        else swprintf_s(value, L"Sharpening: game value");
+        Text(dc, value, kSharpLabel, 32, false, kText, kLeft);
+        for (int i = 0; i < 5; ++i) {
+            if (i == 0) swprintf_s(value, L"Off"); else swprintf_s(value, L"%d %%", vrsettings::SharpenChoices[i]);
+            Button(dc, kSharp[i].r, value, SharpenOf(kSharp[i].element) == m.sharpen, m.hover == kSharp[i].element);
+        }
     }
     GdiFlush();
     const int rows = Height(m);

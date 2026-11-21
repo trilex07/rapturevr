@@ -13,7 +13,7 @@
 #include <vector>
 
 namespace vrpanel {
-constexpr int Width = 1152, HeaderHeight = 80, ExpandedHeight = 704;
+constexpr int Width = 1152, HeaderHeight = 80, ExpandedHeight = 840;   // E043: + sharpening row
 enum Element : int { None = 0, Header = 1, OptHead = 2, OptController = 3, OptGame = 4, FovOff = 5, FovFixed = 6, FovEye = 7,
                      SnapOff = 8, Snap30 = 9, Snap45 = 10, Snap60 = 11,
                      // D028 walk-speed slider: one cell per 10 % from 50 % (SpeedFirst) to 200 % (SpeedLast).
@@ -22,7 +22,9 @@ enum Element : int { None = 0, Header = 1, OptHead = 2, OptController = 3, OptGa
                      TurnFirst = 40, TurnLast = 55,
                      // E042 cinema screen size: vrsettings::ScreenChoices[0..3].
                      ScreenFirst = 60, ScreenLast = 63,
-                     Recentre = 70, Reset = 71 };
+                     Recentre = 70, Reset = 71,
+                     // E043 sharpening: vrsettings::SharpenChoices[0..4] (Off / 25 / 50 / 75 / 100 %).
+                     SharpFirst = 80, SharpLast = 84 };
 
 struct Model {
     bool expanded{};
@@ -40,6 +42,7 @@ struct Model {
     // E042: smooth turn speed in percent of the game's (50..200), cinema screen size in degrees (vertical).
     int turnSpeed{100};
     int screenDeg{38};
+    int sharpen{-1};         // E043: percent (-1 = game value, no button selected)
     bool recentred{};        // shows "Recentred" for a moment after the button
     // D032: save state line (static strings, compared by pointer).
     const wchar_t* saveStatus{L""};
@@ -47,7 +50,7 @@ struct Model {
     {
         return expanded == o.expanded && hover == o.hover && aimMode == o.aimMode && active == o.active &&
                foveaMode == o.foveaMode && foveaAvailable == o.foveaAvailable && foveaStatus == o.foveaStatus &&
-               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg &&
+               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg && sharpen == o.sharpen &&
                recentred == o.recentred && saveStatus == o.saveStatus;
     }
 };
@@ -56,9 +59,9 @@ inline int Height(const Model& m) { return m.expanded ? ExpandedHeight : HeaderH
 int HitElement(const Model& m, float u, float v);
 // Applies a click; returns what to set (-1 each when unchanged) and the one-shot actions.
 struct ClickResult {
-    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1};
+    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1}; int sharpen{-1};
     bool recentre{}; bool reset{};
-    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0; }
+    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0 || sharpen >= 0; }
 };
 ClickResult Click(Model& m, int element);
 int AimModeOf(int element);   // -1 for non-option elements
@@ -67,6 +70,7 @@ int WalkSpeedOf(int element); // percent for a walk-speed slider cell, -1 otherw
 int SnapOf(int element);      // 0/30/45/60 for the snap buttons, -1 otherwise
 int TurnSpeedOf(int element); // percent for a turn-speed slider cell, -1 otherwise
 int ScreenOf(int element);    // degrees for a screen-size button, -1 otherwise
+int SharpenOf(int element);   // percent for a sharpening button, -1 otherwise
 // Centre of an element in panel uv (for L3 steps and tests); false for elements not on the panel.
 bool CentreOf(const Model& m, int element, float& u, float& v);
 // RGBA8 (sRGB-encoded, premultiplied alpha; transparent outside the drawn boxes), Width x ExpandedHeight

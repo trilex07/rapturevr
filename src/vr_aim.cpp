@@ -519,12 +519,17 @@ void CollectPlayerObjects(std::uint64_t vt1, std::uint64_t vt2)
 // One write on the single candidate: +1 deg yaw; the game camera must follow (1 +- 0.3 deg). The nudged value is
 // put back if it is still there; if the game rewrote it (stick turn on top), the 1 deg is taken off the new value
 // only when the camera followed (it is then the game's view state).
-bool NudgeTest(std::uint8_t* at)
+// E043: L4 play1 rejected a candidate while the user turned with the stick (camera -58.56 -> -38.08 during the
+// 120 ms test). A real view state is then rewritten by the game, so a big camera move with the value not kept says
+// nothing: the test is inconclusive and the candidate stays. Returns 1 follows, 0 rejected, -1 inconclusive.
+int NudgeTest3(std::uint8_t* at);
+bool NudgeTest(std::uint8_t* at) { return NudgeTest3(at) == 1; }
+int NudgeTest3(std::uint8_t* at)
 {
     float original[3]{}, before[12], after[12];
-    if (!CopyGuarded(original, at, sizeof original) || !WaitCamera(before, 50)) return false;
+    if (!CopyGuarded(original, at, sizeof original) || !WaitCamera(before, 50)) return -1;
     float nudged[3] = {original[0], original[1], original[2] + 1.f / 57.29578f};
-    if (!WriteOnMainThread(at, nudged, 3)) { Log("vraim: write test at %p: main-thread write not done\n", at); return false; }
+    if (!WriteOnMainThread(at, nudged, 3)) { Log("vraim: write test at %p: main-thread write not done\n", at); return -1; }
     const bool seen = WaitCamera(after, 120);
     const float delta = seen ? std::remainder(YawDeg(after) - YawDeg(before), 360.f) : 0.f;
     const bool follows = seen && std::fabs(delta - 1.f) < 0.3f;
@@ -533,9 +538,11 @@ bool NudgeTest(std::uint8_t* at)
     const bool kept = readable && !std::memcmp(now, nudged, sizeof now);
     if (kept) WriteOnMainThread(at, original, 3);
     else if (readable && follows) { now[2] -= 1.f / 57.29578f; WriteOnMainThread(at, now, 3); }
+    const bool inconclusive = !follows && (!seen || (!kept && std::fabs(delta - 1.f) > 2.f));
     Log("vraim: write test at %p: camera yaw %.2f -> %.2f (delta %.2f, need 1.00 +- 0.30) valueKept=%d -> %s\n", at, YawDeg(before), seen ? YawDeg(after) : 0.f,
-        delta, kept ? 1 : 0, follows ? "follows" : "REJECTED (not the game's view state; never tried again)");
-    return follows;
+        delta, kept ? 1 : 0, follows ? "follows" : inconclusive ? "inconclusive (camera moved by input during the test; kept for a later try)" :
+        "REJECTED (not the game's view state; never tried again)");
+    return follows ? 1 : inconclusive ? -1 : 0;
 }
 
 struct MatchPass { int valid{}, implausible{}, matching{}; std::uint8_t* result{}; float camPitch{}, camYaw{}, best{1e9f}, bestX[3]{}; };
@@ -648,7 +655,9 @@ std::uint8_t* TrackValues(float camPitch, float camYaw, bool verbose)
         return nullptr;
     }
     for (std::uint8_t* at : std::vector<std::uint8_t*>(trackCands)) {
-        if (NudgeTest(at)) return at;
+        const int t = NudgeTest3(at);
+        if (t == 1) return at;
+        if (t < 0) return nullptr;   // camera moving: try again later with the same candidates
         rejectedObjects.push_back(at);
         trackCands.erase(std::find(trackCands.begin(), trackCands.end(), at));
     }
@@ -659,7 +668,7 @@ DWORD WINAPI PlayerScan(LPVOID)
 {
     const DWORD start = GetTickCount();
     const long attempt = ++locateTries;
-    const bool verbose = attempt <= 6 || attempt % 15 == 0;   // retries run every ~2 s until found: keep the log short
+    const bool verbose = attempt <= 12 || attempt % 15 == 0;   // retries run every ~2 s until found: keep the log short
     std::uint64_t slot0{};
     // Pinned-exe checks: the image must contain both vtables and their first slots must point into it.
     if (exeSize <= rvaPlayerVtable2 + 8 || !CopyGuarded(&slot0, exe + rvaPlayerVtable, 8) ||
@@ -670,6 +679,25 @@ DWORD WINAPI PlayerScan(LPVOID)
     }
     float m[12]{};
     if (!Camera(m)) { Log("vraim: write location refused (no game camera yet)\n"); scanState.store(2); return 0; }
+    {
+        // E043: matching needs the camera at rest (0.5 deg in two passes); while the user turns or walks with the
+        // stick the try is skipped instead of failing (L4 play1: 0/0 matching through the whole session).
+        Sleep(250);
+        float m2[12]{};
+        if (Camera(m2)) {
+            const float dyaw = std::fabs(std::remainder(YawDeg(m2) - YawDeg(m), 360.f));
+            const float dpitch = std::fabs(PitchDeg(m2) - PitchDeg(m));
+            if (dyaw > 0.2f || dpitch > 0.2f) {
+                static long moving{};
+                if (++moving <= 5 || moving % 30 == 0) Log("vraim: camera moving (%.2f deg yaw in 250 ms); try skipped (%ld)\n", dyaw, moving);
+                --locateTries;
+                scanResult.store(nullptr);
+                scanState.store(2);
+                return 0;
+            }
+            std::memcpy(m, m2, sizeof m);
+        }
+    }
     const std::uint64_t vt1 = reinterpret_cast<std::uint64_t>(exe + rvaPlayerVtable), vt2 = reinterpret_cast<std::uint64_t>(exe + rvaPlayerVtable2);
     bool walked = false;
     if (playerObjects.empty() || GetTickCount() - playerObjectsTick > 30000) { CollectPlayerObjects(vt1, vt2); walked = true; }
@@ -687,9 +715,10 @@ DWORD WINAPI PlayerScan(LPVOID)
         b = MatchPlayerObjects(vt1, vt2, false);
         if (b.matching == 1 && b.result == a.result) result = a.result;
     }
-    if (result && !NudgeTest(result)) {
-        rejectedObjects.push_back(result);
-        result = nullptr;
+    if (result) {
+        const int t = NudgeTest3(result);
+        if (t == 0) rejectedObjects.push_back(result);
+        if (t != 1) result = nullptr;
     }
     bool tracked = false;
     if (!result && a.matching == 0) {

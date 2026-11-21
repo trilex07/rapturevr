@@ -1,5 +1,6 @@
 // See cvar_ab.h.
 #include "cvar_ab.h"
+#include "vr_settings.h"
 #include <Windows.h>
 #include <cstdarg>
 #include <cstdint>
@@ -87,15 +88,51 @@ DWORD WINAPI Poll(LPVOID)
 int maxSpec = 0;   // E043: 0 = no cap; else sys_spec_* above it are held at it
 int sharpenPercent = -1;   // E043: < 0 = leave r_Sharpening alone; else held at percent/100
 
-// E043: L4 play1 ended in an NVIDIA TDR (nvlddmkm 153, DXGI_ERROR_DEVICE_HUNG) ~40 s after the user raised
+// E043: L4 play1 ended in an NVIDIA TDR (see the guard below; the cap is applied only while the GPU is behind) (nvlddmkm 153, DXGI_ERROR_DEVICE_HUNG) ~40 s after the user raised
 // sys_spec_Shadows/ObjectDetail/Texture to 4 at 3600x2024 per eye; stereo was verified only up to 2 (E038 gfxopt4).
 // The cap is not proven to prevent the hang; it keeps the VR path inside the measured range.
 const char* const specNames[] = {"sys_spec", "sys_spec_Shadows", "sys_spec_ObjectDetail", "sys_spec_Texture", "sys_spec_Shading",
                                  "sys_spec_PostProcessing", "sys_spec_GameEffects", "sys_spec_Particles", "sys_spec_Water"};
 
+// E043 (user, after play1): sys_spec up to 4 is allowed; the guard lowers sys_spec / sys_spec_* above maxSpec to
+// maxSpec only when the GPU does not keep up: head-tracked projection frames below guardShare x the headset refresh
+// rate (xrdiag::DisplayHz: 72/90/120 Hz; user: Quest / Steam Frame run at 72 Hz) for guardSeconds in a row
+// while in gameplay (>= 30 projection frames/s). Counted once per second from xr_screen. Not a TDR detector.
+constexpr double guardShare = 0.9;
+constexpr int guardSeconds = 5;
+bool SpecsAbove()
+{
+    for (const char* name : specNames)
+        if (void* var = GetCVar(name); var && GetF(var) > static_cast<float>(maxSpec)) return true;
+    return false;
+}
+bool GpuBehind()
+{
+#ifdef RAPTURE_OPENXR
+    static unsigned long long lastFrames{};
+    static ULONGLONG lastTick{};
+    static int slow{};
+    const ULONGLONG now = GetTickCount64();
+    if (!lastTick) { lastTick = now; lastFrames = xrdiag::ProjectedFrames(); return false; }
+    if (now - lastTick < 1000) return slow >= guardSeconds;
+    const unsigned long long frames = xrdiag::ProjectedFrames();
+    const double rate = (frames - lastFrames) * 1000.0 / static_cast<double>(now - lastTick);
+    lastFrames = frames; lastTick = now;
+    const double hz = xrdiag::DisplayHz();
+    const double limit = hz > 0 ? guardShare * hz : 0.0;
+    if (limit > 0 && rate >= 30.0 && rate < limit) ++slow; else slow = 0;
+    if (slow == guardSeconds) Log("spec-guard: %d s below %.1f fps (%.0f %% of %.1f Hz) in gameplay (last %.1f fps)\n", guardSeconds, limit, guardShare * 100, hz, rate);
+    return slow >= guardSeconds;
+#else
+    return false;
+#endif
+}
+
 void CapSpecs(unsigned& overrides)
 {
     if (maxSpec <= 0) return;
+    const bool behind = GpuBehind();
+    if (!behind || !SpecsAbove()) return;
     for (const char* name : specNames) {
         void* var = GetCVar(name);
         if (!var) continue;
@@ -103,13 +140,15 @@ void CapSpecs(unsigned& overrides)
         if (before <= static_cast<float>(maxSpec)) continue;
         SetI(var, maxSpec);
         ++overrides;
-        Log("spec-cap: game set %s=%g -> held at %g (VrMaxGraphicsSpec=%d, E043) overrides=%u tick=%llu\n", name, before, GetF(var),
+        Log("spec-guard: GPU behind, %s=%g -> %g (VrMaxGraphicsSpec=%d, E043) overrides=%u tick=%llu\n", name, before, GetF(var),
             maxSpec, overrides, GetTickCount64());
     }
 }
 
 void HoldSharpening(unsigned& overrides)
 {
+    const int live = vrsettings::SharpenPercent();   // E043: the VR panel changes it at runtime (file/INI at start)
+    if (live >= 0) sharpenPercent = live;
     if (sharpenPercent < 0) return;
     void* var = GetCVar("r_Sharpening");
     if (!var) return;
@@ -153,7 +192,7 @@ void HoldAntialiasingOff(const std::filesystem::path& log, int maxGraphicsSpec, 
     sharpenPercent = sharpeningPercent > 100 ? 100 : sharpeningPercent;
     if (HANDLE thread = CreateThread(nullptr, 0, HoldAa, nullptr, 0, nullptr)) {
         CloseHandle(thread);
-        Log("aa-hold: armed; r_AntialiasingMode is held at 0 on the VR camera path; sys_spec cap %d (0 = none); sharpening %d %% (-1 = game value)\n", maxSpec, sharpenPercent);
+        Log("aa-hold: armed; r_AntialiasingMode is held at 0 on the VR camera path; sys_spec guard level %d (0 = off); sharpening %d %% (-1 = game value)\n", maxSpec, sharpenPercent);
     }
 }
 
