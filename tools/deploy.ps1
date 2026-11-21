@@ -43,6 +43,8 @@ Assert-Stopped
 
 if ($Action -eq 'deploy') {
     if (Test-Path $receiptPath) { throw "A deployment is already open ($receiptPath). Run restore first." }
+    # E040: the user install (tools/install.ps1) owns the same Bin64 files; lab runs need tools/uninstall.ps1 first.
+    if (Test-Path (Join-Path $env:LOCALAPPDATA 'RaptureVR\install\receipt.json')) { throw 'RaptureVR is installed (tools/install.ps1); run tools/uninstall.ps1 before a lab deployment.' }
     if (-not $Proxy -and -not $SystemCfgAppend -and -not $UserCfg) { throw 'Nothing to deploy: pass -Proxy, -SystemCfgAppend and/or -UserCfg.' }
     if ((Get-Sha $exe) -ne $knownExe) { throw 'Executable fingerprint is not the profiled build; refusing.' }
     New-Item -ItemType Directory -Force $state | Out-Null

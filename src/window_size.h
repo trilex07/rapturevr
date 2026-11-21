@@ -6,4 +6,7 @@ namespace winsize {
 // logs every size change and the r_Width/r_Height console values, and re-requests the size
 // through the console a few times if the game shrinks it. Opt-in; no game-memory writes.
 void Arm(const std::filesystem::path& log, int width, int height);
+// E040/D030: same, with the size derived from the OpenXR runtime's recommended per-eye size (query, e.g.
+// xrdiag::RecommendedEyeSize; waits up to 180 s for it) at 16:9 and equal pixel count x scale^2 (rsize::FromRecommended).
+void ArmFromRuntime(const std::filesystem::path& log, double scale, bool (*query)(unsigned&, unsigned&));
 }

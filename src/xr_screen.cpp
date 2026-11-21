@@ -30,7 +30,8 @@ namespace {
  F(GetD3D11GraphicsRequirementsKHR) F(CreateSession) F(DestroySession) F(EnumerateSwapchainFormats) \
  F(CreateSwapchain) F(DestroySwapchain) F(EnumerateSwapchainImages) F(CreateReferenceSpace) F(DestroySpace) \
  F(PollEvent) F(BeginSession) F(EndSession) F(WaitFrame) F(BeginFrame) F(EndFrame) \
- F(AcquireSwapchainImage) F(WaitSwapchainImage) F(ReleaseSwapchainImage) F(LocateViews)
+ F(AcquireSwapchainImage) F(WaitSwapchainImage) F(ReleaseSwapchainImage) F(LocateViews) \
+ F(EnumerateViewConfigurationViews)
 struct State {
     bool enabled{}, failed{}, running{};
     DWORD thread{}, lastReport{};
@@ -80,6 +81,8 @@ struct State {
     LARGE_INTEGER lastSubmitEnd{};
 };
 std::atomic<bool> captureNow{false};
+// E040/D030: the runtime's recommended per-eye rectangle (follows the SteamVR resolution slider); 0 until known.
+std::atomic<unsigned> recommendedW{0}, recommendedH{0};
 State& state=*new State; // process-lifetime module; no GPU/XR destruction under the loader lock
 
 void Log(const char* format, ...)
@@ -187,6 +190,18 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     XrSystemProperties props{XR_TYPE_SYSTEM_PROPERTIES};
     if (!Ok(state.GetSystemProperties(state.instance,system,&props),"system properties")) return false;
     if (props.graphicsProperties.maxLayerCount < 2) { state.failed=true; return false; }
+    {   // E040/D030: recommended eye size for winsize's runtime-derived render size. Read-only; failure only logged.
+        XrViewConfigurationView views[2]{{XR_TYPE_VIEW_CONFIGURATION_VIEW},{XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+        uint32_t viewCount{};
+        const XrResult r=state.EnumerateViewConfigurationViews(state.instance,system,XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,2,&viewCount,views);
+        if (XR_SUCCEEDED(r) && viewCount==2 && views[0].recommendedImageRectWidth && views[0].recommendedImageRectHeight) {
+            Log("xr-screen: runtime recommends %ux%u per eye (right %ux%u, max %ux%u) system=%s\n",
+                views[0].recommendedImageRectWidth,views[0].recommendedImageRectHeight,views[1].recommendedImageRectWidth,
+                views[1].recommendedImageRectHeight,views[0].maxImageRectWidth,views[0].maxImageRectHeight,props.systemName);
+            recommendedH=views[0].recommendedImageRectHeight;
+            recommendedW=views[0].recommendedImageRectWidth;
+        } else Log("xr-screen: recommended view size unavailable result=%d views=%u\n",static_cast<int>(r),viewCount);
+    }
     state.maxLayers=props.graphicsProperties.maxLayerCount;
     XrGraphicsRequirementsD3D11KHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR};
     if (!Ok(state.GetD3D11GraphicsRequirementsKHR(state.instance,system,&requirements),"graphics requirements")) return false;
@@ -455,6 +470,11 @@ bool AheadTime(int frames, XrSpace* local, XrTime* time)
     *local=state.localSpace;
     *time=base+step*(frames<0?0:frames>4?4:frames);
     return true;
+}
+bool RecommendedEyeSize(unsigned& width, unsigned& height)
+{
+    width=recommendedW.load(); height=recommendedH.load();
+    return width && height;
 }
 void EnableProjection(bool on) { state.projection=on; }
 void EnablePad(bool on) { state.pad=on; }

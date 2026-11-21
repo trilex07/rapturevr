@@ -279,7 +279,7 @@ DWORD WINAPI HookGetState(DWORD index, XINPUT_STATE* state)
         if (index == 0) if (auto observer = buttonObserver.load()) observer(connected && state ? state->Gamepad.wButtons : 0);
     }
     if (!lastReport) lastReport = now;
-    if (now - lastReport >= 10000) Report(now);
+    if (options.report && now - lastReport >= 10000) Report(now);
     return result;
 }
 
