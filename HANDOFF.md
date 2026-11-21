@@ -2,6 +2,11 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 13:10 (2026-11-21) — soak passed at L3; vignette + Controls page installed (E044)
+- `e43-soak1`: ~12.7 min at 3600x2024 with sys_spec 4, walking/turning, vraim mode 1: no crash, no GPU driver event (L3, headset not worn; the play1 TDR not reproduced).
+- New: optional comfort vignette (VR panel, default Off), Controls page (accent button). Installed build dinput8 4DC939F8…; not seen in the headset.
+- User proposed a panel background (sunset/village, gold frame, 4:3; uploaded image a5faacc9-image.png in the session uploads); asked what more art is needed: answered (background at 2x, optional header strip, optional 9-slice button states, PSVR2 controller drawings for the Controls page, optional icons, an OFL font). Not implemented yet.
+
 ### Update 12:45 (2026-11-21) — candidate for the user's headset test installed (E043 follow-up)
 - Installed build dinput8 67891D14… (plain Steam start). Changes since play1: interaction prompt detector fix, foveation 26/42 (eye) 45/60 (fixed), RenderScale 0.72, GPU guard (sys_spec 4 allowed; back to 2 after 5 s below 90 % of the headset Hz), sharpening row in the VR panel (start 50 %), vraim retries instead of rejecting during camera movement. L3 `e43-sharp1`, `e43-fix1`, `e43-cand1` (vraim mode 1 located, panel sharpening saved); ctest 16/16. The refresh-rate part of the guard was built after `e43-cand1` (L1 only).
 - Headset check (user): start from Steam; in the VR panel try Sharpening 25–100 %; walking direction "Head" should say "Active now" within a few seconds of standing still; hand icon at the gatehouse door; set graphics to 4 and watch for `spec-guard` in the log if fps drops; play several minutes. Read `Bin64\RaptureVR.log` only after the game has exited.
