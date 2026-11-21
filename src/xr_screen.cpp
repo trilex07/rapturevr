@@ -78,6 +78,23 @@ struct State {
     double stepSum[6]{}, stepMax[6]{};
     unsigned stepFrames{};
     LARGE_INTEGER lastSubmitEnd{};
+    // E041: what each XR frame showed. 0 projection layer (head-tracked eyes), 1 cinema screen with an engine stereo
+    // scene (no head-tracked eyes: cutscene, not tracking yet), 2 cinema screen without a 3D scene this frame (menu,
+    // splash, loading card, video), 3 no eye textures.
+    bool flatMono{};              // XrScreenFlatMono=1: class-2 frames show the left eye image in both eyes
+    int frameClass{-1};
+    unsigned classFrames[4]{}, classStreak{};
+    int classLogs{};
+    unsigned monoFrames{};
+    unsigned noSceneStreak{};      // consecutive frames without a 3D scene (class 2 needs 3: the main thread runs a frame ahead)
+    // Diagnostic captures (only with XrCaptureEverySeconds > 0): at class changes and during the first 24 s.
+    DWORD firstPresent{}, extraDue[2]{};
+    unsigned extraCaptures{}, startupCaptures{};
+    // Diagnostic eye compare (XrCaptureEverySeconds > 0): 16 small patches of each eye, read two frames later.
+    ComPtr<ID3D11Texture2D> cmp[3];
+    int cmpClass[3]{-1,-1,-1};
+    unsigned cmpNext{};
+    unsigned cmpSame[4]{}, cmpDiff[4]{}, cmpUniform[4]{};
 };
 std::atomic<bool> captureNow{false};
 State& state=*new State; // process-lifetime module; no GPU/XR destruction under the loader lock
@@ -267,6 +284,60 @@ bool Events()
     }
     return result==XR_EVENT_UNAVAILABLE || Ok(result,"poll events");
 }
+// E041 diagnostic: are the two eye images the same picture (2D content) or a stereo pair? Copies a 4x4 grid of
+// 16x4 patches from each eye into a small staging texture and reads the copy made two frames earlier without waiting.
+void CompareEyes(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& eyes,int cls)
+{
+    if (!eyes[0] || !eyes[1] || cls<0 || cls>3) return;
+    D3D11_TEXTURE2D_DESC d{}; eyes[0]->GetDesc(&d);
+    if (d.Width<64 || d.Height<32 || d.Format!=DXGI_FORMAT_R8G8B8A8_UNORM) return;
+    const unsigned slot=state.cmpNext%3;
+    if (!state.cmp[slot]) {
+        D3D11_TEXTURE2D_DESC sd{}; sd.Width=128; sd.Height=16; sd.MipLevels=sd.ArraySize=1; sd.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        sd.SampleDesc.Count=1; sd.Usage=D3D11_USAGE_STAGING; sd.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Device> device; context->GetDevice(&device);
+        if (!device || FAILED(device->CreateTexture2D(&sd,nullptr,&state.cmp[slot]))) return;
+    }
+    // Read the oldest slot first (written two frames ago), then overwrite this slot.
+    const unsigned old=(state.cmpNext+1)%3;
+    if (state.cmp[old] && state.cmpClass[old]>=0) {
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (SUCCEEDED(context->Map(state.cmp[old].Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) {
+            bool same=true; int lo=255, hi=0;
+            for (unsigned y=0;y<16;++y) {
+                const auto* row=static_cast<const unsigned char*>(m.pData)+y*m.RowPitch;
+                for (unsigned x=0;x<64;++x) for (unsigned c=0;c<3;++c) {
+                    const int l=row[4*x+c], r=row[4*(x+64)+c];
+                    same=same && l==r; if (l<lo) lo=l; if (l>hi) hi=l;
+                }
+            }
+            context->Unmap(state.cmp[old].Get(),0);
+            const int k=state.cmpClass[old];
+            if (hi-lo<8) ++state.cmpUniform[k]; else if (same) ++state.cmpSame[k]; else ++state.cmpDiff[k];
+            state.cmpClass[old]=-1;
+        }
+    }
+    for (unsigned eye=0;eye<2;++eye) for (unsigned k=0;k<16;++k) {
+        const UINT x=static_cast<UINT>(d.Width*(0.15f+0.7f*(k%4)/3.f))-8, y=static_cast<UINT>(d.Height*(0.15f+0.7f*(k/4)/3.f))-2;
+        const D3D11_BOX box{x,y,0,x+16,y+4,1};
+        context->CopySubresourceRegion(state.cmp[slot].Get(),0,eye*64+(k%4)*16,(k/4)*4,0,eyes[eye],0,&box);
+    }
+    state.cmpClass[slot]=cls;
+    ++state.cmpNext;
+}
+void NoteFrameClass(int cls)
+{
+    ++state.classFrames[cls];
+    if (cls==state.frameClass) { ++state.classStreak; return; }
+    static const char* names[4]{"projection","screen-stereo-scene","screen-flat-2d","no-eyes"};
+    if (state.classLogs<120) {
+        ++state.classLogs;
+        Log("xr-frame: %s -> %s after %u frames cutscene=%d tick=%llu\n",state.frameClass>=0?names[state.frameClass]:"start",
+            names[cls],state.classStreak,vrcam::CutsceneActive()?1:0,GetTickCount64());
+    }
+    if (state.captureMs && cls!=3) { const DWORD now=GetTickCount(); state.extraDue[0]=now|1; state.extraDue[1]=(now+1500)|1; }
+    state.frameClass=cls; state.classStreak=1;
+}
 void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& sources)
 {
     if (!Events() || !state.running) return;
@@ -302,6 +373,15 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
     XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};
     if (!Ok(state.BeginFrame(state.session,&begin),"begin frame")) return;
     step(1);
+    // Phase 3: the pose/FOV each eye was rendered with (vr_camera matched them); E041 frame class.
+    XrPosef renderedPose[2]{}; XrFovf renderedFov[2]{}; bool renderedOk[2]{};
+    if (state.projection) vrcam::TakeRenderedViews(renderedPose,renderedFov,renderedOk);
+    const bool sceneNow=!state.projection || vrcam::TakeSceneFrame();
+    state.noSceneStreak=sceneNow?0:state.noSceneStreak+1;
+    const bool sceneFrame=state.noSceneStreak<3;   // E041: single frames without the flag occur inside scenes (e41-cut2)
+    const int cls=!sources[0]||!sources[1] ? 3 : state.projection&&renderedOk[0]&&renderedOk[1] ? 0 : sceneFrame ? 1 : 2;
+    NoteFrameClass(cls);
+    if (state.captureMs) CompareEyes(context,sources,cls);
     std::array<uint32_t,2> index{};
     std::array<bool,2> acquired{}, waited{};
     bool copied=frame.shouldRender!=XR_FALSE && sources[0] && sources[1];
@@ -319,6 +399,12 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         copied=gfx::CopyStereoPair(context,sources,
             {state.images[0][index[0]].texture,state.images[1][index[1]].texture})==gfx::EyeCopyResult::Copied;
         if (!copied) Log("xr-screen: pair copy rejected; submitting no layers\n");
+        else if (cls==2 && state.flatMono) {
+            // E041: no 3D scene this frame (menu, splash, loading card, video): the picture is 2D, so both eyes get the
+            // left image; it can only fuse at the screen distance, also when the eye textures hold different frames.
+            context->CopyResource(state.images[1][index[1]].texture,sources[0]);
+            ++state.monoFrames;
+        }
     }
     for (unsigned eye=0;eye<2;++eye) if (acquired[eye] && waited[eye]) {
         XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
@@ -342,8 +428,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
     std::array<XrCompositionLayerProjectionView,2> views{{{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}}};
     const XrCompositionLayerBaseHeader* projectionHeader=nullptr;
     if (state.projection) {
-        XrPosef pose[2]{}; XrFovf fov[2]{}; bool ok[2]{};
-        vrcam::TakeRenderedViews(pose,fov,ok);
+        const XrPosef* pose=renderedPose; const XrFovf* fov=renderedFov; const bool* ok=renderedOk;
         if (copied && ok[0] && ok[1]) {
             for (unsigned eye=0;eye<2;++eye) {
                 views[eye].pose=pose[eye]; views[eye].fov=fov[eye];
@@ -424,6 +509,16 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             state.stepFrames,state.stepSum[0]/n,state.stepMax[0],state.stepSum[1]/n,state.stepMax[1],state.stepSum[2]/n,state.stepMax[2],
             state.stepSum[3]/n,state.stepMax[3],state.stepSum[4]/n,state.stepMax[4],state.stepSum[5]/n,state.stepMax[5]);
         if (state.projection) { Log("xr-projection: projected=%u fallbackHeadLocked=%u\n",state.projected,state.fallback); state.projected=state.fallback=0; }
+        Log("xr-frame: projection=%u screenStereoScene=%u screenFlat2d=%u noEyes=%u monoFlat=%u cutscene=%d\n",state.classFrames[0],state.classFrames[1],
+            state.classFrames[2],state.classFrames[3],state.monoFrames,vrcam::CutsceneActive()?1:0);
+        for (auto& count:state.classFrames) count=0;
+        state.monoFrames=0;
+        if (state.captureMs) {
+            Log("xr-eyecompare: same/differ/uniform projection=%u/%u/%u screenStereoScene=%u/%u/%u screenFlat2d=%u/%u/%u\n",
+                state.cmpSame[0],state.cmpDiff[0],state.cmpUniform[0],state.cmpSame[1],state.cmpDiff[1],state.cmpUniform[1],
+                state.cmpSame[2],state.cmpDiff[2],state.cmpUniform[2]);
+            for (int k=0;k<4;++k) state.cmpSame[k]=state.cmpDiff[k]=state.cmpUniform[k]=0;
+        }
         for (int i=0;i<6;++i) state.stepSum[i]=state.stepMax[i]=0;
         state.stepFrames=0;
         state.submitted=state.skipped=0; state.lastReport=now;
@@ -469,6 +564,7 @@ void Enable(const std::filesystem::path& log) {
     state.screenFovDeg=static_cast<float>(fov<20?20:fov>90?90:fov);
     state.anchorScreen=GetPrivateProfileIntW(L"RaptureVR",L"XrScreenAnchored",0,ini.c_str())!=0;
     state.relearn=GetPrivateProfileIntW(L"RaptureVR",L"XrFollowCompositor",0,ini.c_str())!=0;
+    state.flatMono=GetPrivateProfileIntW(L"RaptureVR",L"XrScreenFlatMono",0,ini.c_str())!=0;
 }
 void Present(IDXGISwapChain* chain)
 {
@@ -569,6 +665,18 @@ void Present(IDXGISwapChain* chain)
         ++state.requestedCaptures;
         Log("xr-screen: requested eye capture %u\n",state.requestedCaptures);
         gfx::CaptureStereoPair(context.Get(),eyes[0].Get(),eyes[1].Get(),back.Get());
+    } else if (state.captureMs) {
+        // E041 diagnostic: the start-up images (every 3 s for 24 s) and each change of frame class (at once and 1.5 s later).
+        const DWORD now=GetTickCount();
+        if (!state.firstPresent) state.firstPresent=now;
+        bool due=false; const char* why="";
+        if (state.startupCaptures<8 && now-state.firstPresent>=3000u*(state.startupCaptures+1)) { ++state.startupCaptures; due=true; why="start-up"; }
+        for (auto& t:state.extraDue) if (!due && t && static_cast<LONG>(now-t)>=0) { t=0; due=true; why="frame class change"; }
+        if (due && state.extraCaptures<40) {
+            ++state.extraCaptures;
+            Log("xr-screen: eye capture (%s) class=%d cutscene=%d\n",why,state.frameClass,vrcam::CutsceneActive()?1:0);
+            gfx::CaptureStereoPair(context.Get(),eyes[0].Get(),eyes[1].Get(),back.Get());
+        }
     }
     Submit(context.Get(),{eyes[0].Get(),eyes[1].Get()});
 }

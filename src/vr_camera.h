@@ -30,6 +30,8 @@ struct Options {
     bool cullAnyCaller{};  // VrCullAnyCaller: rotate every SetViewCamera call, not only the view update's
     bool cullFollowHead{}; // VrCullFollowHead: rotate the game's view camera (culling, streaming) with the head (E024)
     bool abHotkeys{};      // VrAbHotkeys: Ctrl+F1..F4 toggle FOV mode / 6DoF / culling follow / cl_fov live, Ctrl+F12 ends (E027 A/B)
+    bool cutsceneScreen{}; // VrCutsceneScreen (E041/D031): while a scripted camera owns the view, leave the engine's own
+                           // stereo eye cameras alone, so the frame goes to the anchored cinema screen instead of the projection layer
 };
 void Arm(const std::filesystem::path& log, const Options& options);
 
@@ -39,5 +41,10 @@ void Arm(const std::filesystem::path& log, const Options& options);
 bool TakeRenderedViews(XrPosef pose[2], XrFovf fov[2], bool matched[2]);
 // E031: recentre on the next valid pose, like F8 (controller L3+R3). Any thread.
 void RequestRecentre();
+// E041: true when the engine's stereo scene function handed both eye cameras to the renderer since the last
+// call (a 3D frame; false for menus, splash, loading cards and videos). Clears. Present thread.
+bool TakeSceneFrame();
+// E041: a scripted camera (Track View sequence) owns the view (VrCutsceneScreen). Any thread.
+bool CutsceneActive();
 #endif
 }

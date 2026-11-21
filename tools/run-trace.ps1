@@ -21,6 +21,8 @@ param([ValidateSet('trace-stereo','trace-mono','perf-stereo','perf-mono','xr-scr
       [switch]$XrScreenAnchored,
       [switch]$XrFollowCompositor,
       [switch]$VrHoldAntialiasingOff,
+      [switch]$CutsceneScreen,
+      [switch]$FlatMono,
       [switch]$ForceRenderSize,
       [ValidatePattern('^[a-z0-9 ;A-F]*$')][string]$CameraProbeFollow = '',
       [ValidatePattern('^[A-Za-z0-9_ ;-]*$')][string]$CvarSteps = '',
@@ -266,6 +268,10 @@ try {
     # E038: follow the final compositor after an in-game graphics change (D029).
     if ($XrFollowCompositor) { Set-ProbeSetting 'XrFollowCompositor' 1 }
     if ($VrHoldAntialiasingOff) { if (-not $VrCamera) { throw 'VrHoldAntialiasingOff needs -VrCamera.' }; Set-ProbeSetting 'VrHoldAntialiasingOff' 1 }
+    # E041/D031: cutscenes (Track View camera: game camera FOV leaves the forced cl_fov) go to the cinema screen with the
+    # engine's own stereo eyes; frames without a 3D scene (menu, splash, loading card, video) show the left image in both eyes.
+    if ($CutsceneScreen) { if (-not ($VrCamera -and $VrCullFov)) { throw 'CutsceneScreen needs -VrCamera and -VrCullFov (the signal is the camera FOV against the forced cl_fov).' }; Set-ProbeSetting 'VrCutsceneScreen' 1 }
+    if ($FlatMono) { if (-not $VrCamera) { throw 'FlatMono needs -VrCamera (scene frames come from the eye-camera hook).' }; Set-ProbeSetting 'XrScreenFlatMono' 1 }
     if ($ForceRenderSize) {
         # E024: keep the windowed render size above the desktop size (window subclass + console re-request).
         if (-not $RenderWidth -or -not $Windowed) { throw 'ForceRenderSize needs -RenderWidth/-RenderHeight and -Windowed.' }

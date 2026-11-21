@@ -651,6 +651,7 @@ void Diagnose()
                 vr.cullFollowHead = GetPrivateProfileIntW(L"RaptureVR", L"VrCullFollowHead", 0, ini.c_str()) != 0;
                 vr.cullFov = static_cast<float>(GetPrivateProfileIntW(L"RaptureVR", L"VrCullFovDegrees", 0, ini.c_str()));
                 vr.abHotkeys = GetPrivateProfileIntW(L"RaptureVR", L"VrAbHotkeys", 0, ini.c_str()) != 0;
+                vr.cutsceneScreen = GetPrivateProfileIntW(L"RaptureVR", L"VrCutsceneScreen", 0, ini.c_str()) != 0;
                 xrdiag::EnableProjection(GetPrivateProfileIntW(L"RaptureVR", L"XrProjectionLayer", 1, ini.c_str()) != 0);
                 vrcam::Arm(logPath, vr);
                 // VrAimMode (vr_aim.cpp): game camera follows the head (1) or the right controller (2); 0 = game.
