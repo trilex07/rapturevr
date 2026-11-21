@@ -1,19 +1,28 @@
-// Phase 6 (E031): runtime VR settings shared between the in-headset settings panel (src/xr_laser.cpp)
-// and the code that acts on them. Values start from the INI ([RaptureVR] section) and may change at
-// runtime from the panel; readers must call the getter each time instead of caching the INI value.
+// Phase 6 (E031, E042): runtime VR settings shared between the in-headset settings panel (src/xr_laser.cpp)
+// and the code that acts on them. Values start from the INI ([RaptureVR] section), are then overlaid by the
+// user's own settings file (D032, see UserFile()) and may change at runtime from the panel; readers must call
+// the getter each time instead of caching the INI value.
 //
 // VrAimMode — which direction the left stick walks (user: "tam gdzie głowa / tam gdzie pad / jak gra"):
 //   0 = game (default, current behaviour: the game's own body yaw), 1 = head, 2 = right controller.
-// The mechanism behind it lives in the aim/locomotion work (src/vr_camera.cpp / src/pad_input.cpp,
-// separate session); this header only holds the shared value.
+// The mechanism behind it lives in src/vr_aim.cpp, which writes back the mode actually in effect
+// (SetAimMode); the user's own choice is kept apart (AimChoice) so a mode that could not take effect yet
+// is still what gets saved.
 #pragma once
 #include <filesystem>
+#include <string>
+#include <vector>
 
 namespace vrsettings {
 enum AimMode : int { AimGame = 0, AimHead = 1, AimController = 2 };
-void Load(const std::filesystem::path& ini);
+// Reads the INI defaults, then layers the user settings file over them (D032). The file path is INI
+// `VrSettingsFile` when set (lab runs keep the user's own file untouched), otherwise
+// %USERPROFILE%\Saved Games\Rapture\RaptureVR\settings.ini. `log` (optional) receives one summary line.
+void Load(const std::filesystem::path& ini, std::string* log = nullptr);
 int AimMode();
-void SetAimMode(int mode);   // clamped to 0..2; logged by the caller
+void SetAimMode(int mode);   // clamped to 0..2; the mode in effect (vr_aim) or a request (panel)
+int AimChoice();             // the user's walking-direction choice (panel / INI / user file), saved as is
+void SetAimChoice(int mode);
 
 // D027 foveated rendering (src/foveation.cpp): 0 off, 1 fixed, 2 eye tracked (fixed while no fresh gaze).
 // INI `FoveatedRendering` (default 0). FoveationAvailable() is true once NVAPI VRS is installed (set by
@@ -36,4 +45,42 @@ int SnapTurnDeg();
 void SetSnapTurnDeg(int degrees);        // anything other than 30/45/60 -> 0
 int ClampWalkSpeed(int percent);
 int ClampSnapTurn(int degrees);
+
+// E042 smooth turn speed: the game's controller sensitivity (CVar cl_sensitivityController, which the game accepts
+// in 0..2) x percent/100, applied by src/pad_input.cpp like the walk speed; INI `VrTurnSpeed`, 50..200 step 10.
+constexpr int TurnSpeedMin = 50, TurnSpeedMax = 200, TurnSpeedStep = 10;
+int TurnSpeedPercent();
+void SetTurnSpeedPercent(int percent);   // clamped and rounded to the step
+// E042 cinema screen size: vertical angular size in degrees of the screen 2 m ahead (xr_screen); INI
+// `XrScreenFovDegrees` (default 52, 20..90). The panel offers ScreenChoices; other values come only from the INI.
+constexpr int ScreenFovMin = 20, ScreenFovMax = 90;
+constexpr int ScreenChoices[4] = {30, 38, 46, 54};
+int ScreenFovDeg();
+void SetScreenFovDeg(int degrees);       // clamped to 20..90
+
+// ---- D032 persistence ----
+struct Values {
+    int aim{0}, fovea{0}, walk{100}, snap{0}, turn{100}, screen{52};
+    bool operator==(const Values& o) const
+    {
+        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen;
+    }
+};
+// Pure helpers (no files, no globals; tests/laser_smoke.cpp covers them at L1).
+// ParseOver: `text` is the settings file ("Key=value" lines; blank lines, ';'/'#' comments and [sections] ignored).
+// Each known key with a strict decimal integer that is valid for it replaces the value in `base`; anything else
+// (unknown key, junk, out of range, off-step) is skipped and named in `rejected`, so the INI value stays.
+Values ParseOver(const Values& base, const std::string& text, std::vector<std::string>* rejected = nullptr);
+std::string Serialize(const Values& values);
+bool Valid(const char* key, int value);
+
+Values Defaults();     // INI values (before the user file)
+Values Choices();      // what the panel shows and saves (aim = AimChoice)
+std::filesystem::path UserFile();
+// Writes Choices() to UserFile() (temporary file + replace). False when the folder or file cannot be written.
+bool SaveUser(std::string* error = nullptr);
+// Every value back to Defaults() and the user file removed. False when the file exists and cannot be removed.
+bool ResetToDefaults(std::string* error = nullptr);
+// Test hook: sets the INI defaults and the user file path without reading an INI.
+void SetForTest(const Values& defaults, const std::filesystem::path& userFile);
 }

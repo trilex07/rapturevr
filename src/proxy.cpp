@@ -24,6 +24,9 @@
 #include "vr_camera.h"
 #include "vr_aim.h"
 #include "vr_settings.h"
+#ifdef RAPTURE_OPENXR
+#include "di_mouse.h"
+#endif
 #include "foveation.h"
 #include "window_size.h"
 #include <cstdarg>
@@ -628,7 +631,17 @@ void Diagnose()
             if (!safeMode && describeSeconds) gfx::DescribeEvery(describeSeconds * 1000u);
             if (!safeMode && timingSeconds) gfx::TimingEvery(timingSeconds * 1000u);
 #ifdef RAPTURE_OPENXR
-            vrsettings::Load(ini);   // E031: shared runtime settings (VrAimMode), changed later by the VR panel
+            {   // E031/D032: shared runtime settings: INI values, then the user settings file over them (VR panel choices).
+                std::string settingsLog;
+                vrsettings::Load(ini, &settingsLog);
+                fputs(settingsLog.c_str(), file);
+            }
+            // E042: laser hover through the game's own DirectInput mouse (hooks the mouse when the game creates it).
+            if (xrScreen && !safeMode && GetPrivateProfileIntW(L"RaptureVR", L"XrLaser", 0, ini.c_str()) &&
+                GetPrivateProfileIntW(L"RaptureVR", L"LaserMouseInject", 1, ini.c_str())) {
+                dimouse::Arm(logPath);
+                fputs("di-mouse: armed (hooks the game's system mouse at IDirectInput8::CreateDevice)\n", file);
+            }
             if (xrScreen) xrdiag::Enable(logPath);
             // E030: tracked controllers (PSVR2 Sense via SteamVR) as the game's pad. Needs PadLog.
             if (xrScreen && GetPrivateProfileIntW(L"RaptureVR", L"XrPad", 0, ini.c_str())) {
@@ -655,7 +668,7 @@ void Diagnose()
                 vrcam::Arm(logPath, vr);
                 // VrAimMode (vr_aim.cpp): game camera follows the head (1) or the right controller (2); 0 = game.
                 vraim::Options aimOptions;
-                aimOptions.mode = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrAimMode", 0, ini.c_str()));
+                aimOptions.mode = vrsettings::AimMode();   // D032: INI value or the user settings file
                 aimOptions.probe = GetPrivateProfileIntW(L"RaptureVR", L"AimProbe", 0, ini.c_str()) != 0;
                 fflush(file);
                 vraim::Arm(logPath, aimOptions);   // always: the VR panel may request a mode at runtime
@@ -788,7 +801,11 @@ extern "C" HRESULT WINAPI DirectInput8Create(HINSTANCE instance, DWORD version, 
     using Fn = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
     const auto fn = reinterpret_cast<Fn>(Resolve("DirectInput8Create"));
     Diagnose();
-    return fn ? fn(instance, version, iid, output, outer) : E_FAIL;
+    const HRESULT result = fn ? fn(instance, version, iid, output, outer) : E_FAIL;
+#ifdef RAPTURE_OPENXR
+    if (SUCCEEDED(result) && output && *output) dimouse::OnCreate(*output);   // E042 (no-op unless armed)
+#endif
+    return result;
 }
 extern "C" HRESULT WINAPI DllCanUnloadNow()
 {

@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <vector>
 #include "laser_math.h"
 #include "menu_pointer.h"
@@ -131,7 +132,12 @@ void SavePanel(const std::vector<std::uint8_t>& rgba, const char* why)
     Log("vr-panel: %s -> %ls (%s)\n", why, path.filename().c_str(), vrpanel::SaveBmp(rgba, path.c_str()) ? "saved" : "save failed");
 }
 
-// Live values shown in the panel (aim mode in effect, foveation row); s.lock held.
+// Live values shown in the panel (aim mode in effect, foveation row, locomotion and view values); s.lock held.
+const wchar_t* const kSaved = L"Saved – kept after a restart.";
+const wchar_t* const kSaveFailed = L"Could not save the settings file (see RaptureVR.log).";
+const wchar_t* const kDefaults = L"Defaults restored (RaptureVR.ini values).";
+const wchar_t* const kAutoSave = L"Changes are saved automatically.";
+ULONGLONG recentreTick{};
 void RefreshModel()
 {
     s.model.active = vraim::Mode();
@@ -140,6 +146,21 @@ void RefreshModel()
     s.model.foveaStatus = fovea::StatusLabel();
     s.model.walkSpeed = vrsettings::WalkSpeedPercent();
     s.model.snapDeg = vrsettings::SnapTurnDeg();
+    s.model.turnSpeed = vrsettings::TurnSpeedPercent();
+    s.model.screenDeg = vrsettings::ScreenFovDeg();
+    s.model.recentred = recentreTick && GetTickCount64() - recentreTick < 3000;
+    if (!s.model.saveStatus || !*s.model.saveStatus) s.model.saveStatus = kAutoSave;
+}
+
+void Save(const char* why)
+{
+    std::string error;
+    const bool ok = vrsettings::SaveUser(&error);
+    s.model.saveStatus = ok ? kSaved : kSaveFailed;
+    const vrsettings::Values v = vrsettings::Choices();
+    if (ok) Log("vr-settings: saved (%s) to %ls: aim=%d fovea=%d walk=%d snap=%d turn=%d screen=%d\n", why, vrsettings::UserFile().c_str(),
+                v.aim, v.fovea, v.walk, v.snap, v.turn, v.screen);
+    else Log("vr-settings: save failed (%s): %s\n", why, error.c_str());
 }
 
 // Click on a panel element (render thread or step thread); s.lock held.
@@ -161,14 +182,41 @@ void PanelClick(int element)
         vrsettings::SetSnapTurnDeg(result.snap);
         Log("vr-settings: VrSnapTurnDeg -> %d (%s) from the VR panel\n", vrsettings::SnapTurnDeg(), result.snap ? "snap" : "smooth");
     }
+    if (result.turnSpeed >= 0) {
+        vrsettings::SetTurnSpeedPercent(result.turnSpeed);
+        Log("vr-settings: VrTurnSpeed -> %d %% from the VR panel\n", vrsettings::TurnSpeedPercent());
+    }
+    if (result.screen >= 0) {
+        vrsettings::SetScreenFovDeg(result.screen);
+        Log("vr-settings: XrScreenFovDegrees -> %d from the VR panel\n", vrsettings::ScreenFovDeg());
+    }
     Log("vr-panel: click element=%d expanded=%d tick=%llu\n", element, s.model.expanded, GetTickCount64());
     if (mode >= 0) {
+        vrsettings::SetAimChoice(mode);
         // The aim/locomotion module decides what can take effect (stays 0 = game while its hooks are not verified).
         const int effective = vraim::SetMode(mode);
         vrsettings::SetAimMode(effective);
         Log("vr-settings: VrAimMode requested %d (%s) from the VR panel, in effect %d\n", mode,
             mode == 1 ? "head" : mode == 2 ? "controller" : "game", effective);
     }
+    if (result.recentre) {
+        // Same path as L3+R3: xr_screen recentres the head-tracked view (vr_camera) and re-anchors the cinema screen.
+        xrinput::RequestRecentre();
+        recentreTick = GetTickCount64();
+        Log("vr-panel: recentre requested from the VR panel\n");
+    }
+    if (result.reset) {
+        std::string error;
+        const bool ok = vrsettings::ResetToDefaults(&error);
+        const vrsettings::Values d = vrsettings::Choices();
+        vraim::SetMode(d.aim);
+        vrsettings::SetAimChoice(d.aim);
+        s.model.aimMode = d.aim;
+        s.model.saveStatus = ok ? kDefaults : kSaveFailed;
+        Log("vr-settings: reset to defaults from the VR panel (%s): aim=%d fovea=%d walk=%d snap=%d turn=%d screen=%d; user file %ls\n",
+            ok ? "file removed" : error.c_str(), d.aim, d.fovea, d.walk, d.snap, d.turn, d.screen, vrsettings::UserFile().c_str());
+    }
+    if (result.Changed()) Save("panel change");
 }
 
 DWORD WINAPI Steps(LPVOID)
@@ -228,7 +276,7 @@ void Configure(const std::filesystem::path& log, bool anchored, bool pad)
     s.enabled = true;
     s.panelOn = GetPrivateProfileIntW(L"RaptureVR", L"XrVrPanel", 0, ini.c_str()) != 0;
     s.steps = GetPrivateProfileIntW(L"RaptureVR", L"LaserSteps", 0, ini.c_str()) != 0;
-    s.model.aimMode = vrsettings::AimMode();   // the INI choice; `active` is refreshed from vraim every frame
+    s.model.aimMode = vrsettings::AimChoice();   // the INI / user-file choice; `active` is refreshed from vraim every frame
     RefreshModel();
     Log("xr-laser: requested (panel=%d steps=%d VrAimMode=%d)\n", s.panelOn, s.steps, s.model.aimMode);
     menuptr::Arm(log);
@@ -299,9 +347,14 @@ int Frame(ID3D11DeviceContext* context, XrSpace local, XrTime time, bool screenS
         return 0;
     }
     ++s.framesShown;
+    static float loggedW{};
+    if (std::fabs(w - loggedW) > 1e-3f) {   // E042 evidence: the cinema screen size the panel row sets
+        Log("xr-laser: cinema screen %.2f x %.2f m (%d deg) tick=%llu\n", w, h, vrsettings::ScreenFovDeg(), GetTickCount64());
+        loggedW = w;
+    }
     int count = 0;
     const laser::Pose scr{Qt(screen.orientation), V(screen.position)};
-    const float pw = w * 0.45f;
+    const float pw = w * 0.45f * vrpanel::Width / 768.f;   // E042: the panel grew from 768 to 1152 px wide (two columns)
 
     std::lock_guard<std::mutex> guard(s.lock);
     RefreshModel();

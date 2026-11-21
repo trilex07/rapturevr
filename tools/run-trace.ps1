@@ -44,6 +44,9 @@ param([ValidateSet('trace-stereo','trace-mono','perf-stereo','perf-mono','xr-scr
       [ValidateRange(0,2)][int]$VrAimMode = 0,
       [ValidateRange(0,250)][int]$WalkSpeed = 0,
       [ValidateSet(-1,0,30,45,60)][int]$SnapTurn = -1,
+      [ValidateRange(0,200)][int]$TurnSpeed = 0,
+      [string]$VrSettingsFile = '',
+      [switch]$NoLaserMouseInject,
       [ValidateRange(-1,2)][int]$Foveation = -1,
       [ValidateRange(0,600)][int]$FoveationAb = 0,
       [switch]$FoveationGpuTiming,
@@ -302,6 +305,16 @@ try {
     # D028 locomotion start values (the VR panel changes them at runtime): walk speed in % (panel 50..200; up to 250 accepted for diagnostics), snap turn 0/30/45/60.
     if ($WalkSpeed) { Set-ProbeSetting 'VrWalkSpeed' $WalkSpeed }
     if ($SnapTurn -ge 0) { Set-ProbeSetting 'VrSnapTurnDeg' $SnapTurn }
+    # E042 smooth turn speed in % of the game's controller sensitivity (panel 50..200).
+    if ($TurnSpeed) { if ($TurnSpeed -lt 50) { throw 'TurnSpeed is 50..200.' }; Set-ProbeSetting 'VrTurnSpeed' $TurnSpeed }
+    # D032: the VR panel saves its choices to %USERPROFILE%\Saved Games\Rapture\RaptureVR\settings.ini and loads them over the INI.
+    # Lab runs that change panel values should name their own file here so the user's real choices stay untouched.
+    if ($VrSettingsFile) {
+        if ($VrSettingsFile -notmatch '^[A-Za-z]:\\[A-Za-z0-9_ .\\-]+$') { throw 'VrSettingsFile must be an absolute path without special characters.' }
+        Set-ProbeText 'VrSettingsFile' $VrSettingsFile
+    }
+    # E042: laser hover through the game's DirectInput mouse (default on with -XrLaser); off = the older SendInput nudges.
+    if ($NoLaserMouseInject) { Set-ProbeSetting 'LaserMouseInject' 0 }
     # D027 foveated rendering (NVAPI VRS): 0 off (armed, panel can switch) / 1 fixed / 2 eye tracked. Needs -VrCamera.
     if ($Foveation -ge 0) { if (-not $VrCamera) { throw 'Foveation needs -VrCamera (eye identification).' }; Set-ProbeSetting 'FoveatedRendering' $Foveation }
     if ($FoveationAb -or $FoveationGpuTiming) { if ($Foveation -lt 0) { throw 'FoveationAb/FoveationGpuTiming need -Foveation.' } }

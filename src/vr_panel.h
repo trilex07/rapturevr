@@ -1,7 +1,10 @@
-// Phase 6 (E031): the mod's own "VR Settings" panel, shown under the cinema screen whenever a menu /
-// video is on it (XrVrPanel=1, needs XrLaser=1). Collapsed it is one button ("VR Settings"); English per the user (e31-hmd1); the laser
-// + right trigger opens it and picks the walking direction (vr_settings AimMode: game / head), foveated rendering (D027),
-// walk speed (slider, 50..200 %) and snap turn (Off / 30 / 45 / 60 degrees) (D028).
+// Phase 6 (E031, E042): the mod's own "VR Settings" panel, shown under the cinema screen whenever a menu /
+// video is on it (XrVrPanel=1, needs XrLaser=1). Collapsed it is one button ("VR Settings"); English per the user
+// (e31-hmd1); the laser + right trigger opens it. Two columns:
+//   left:  walking direction (vr_settings AimChoice: game / head), walk speed (slider 50..200 %, D028),
+//          snap turn (Off / 30 / 45 / 60 degrees, D028), smooth turn speed (slider 50..200 %, E042);
+//   right: foveated rendering (D027), cinema screen size (E042), "Recentre view" (E042, like L3+R3),
+//          save status and "Reset to defaults" (D032: choices are kept in the user settings file).
 //
 // Model and CPU raster only (GDI into a 32-bit buffer, premultiplied RGBA for an sRGB swap chain);
 // no XR or D3D here, so tests/laser_smoke.cpp covers it at L1. src/xr_laser.cpp puts it on a quad layer.
@@ -10,11 +13,16 @@
 #include <vector>
 
 namespace vrpanel {
-constexpr int Width = 768, HeaderHeight = 80, ExpandedHeight = 762;
+constexpr int Width = 1152, HeaderHeight = 80, ExpandedHeight = 704;
 enum Element : int { None = 0, Header = 1, OptHead = 2, OptController = 3, OptGame = 4, FovOff = 5, FovFixed = 6, FovEye = 7,
                      SnapOff = 8, Snap30 = 9, Snap45 = 10, Snap60 = 11,
                      // D028 walk-speed slider: one cell per 10 % from 50 % (SpeedFirst) to 200 % (SpeedLast).
-                     SpeedFirst = 20, SpeedLast = 35 };
+                     SpeedFirst = 20, SpeedLast = 35,
+                     // E042 smooth turn speed slider: same cells (50..200 %).
+                     TurnFirst = 40, TurnLast = 55,
+                     // E042 cinema screen size: vrsettings::ScreenChoices[0..3].
+                     ScreenFirst = 60, ScreenLast = 63,
+                     Recentre = 70, Reset = 71 };
 
 struct Model {
     bool expanded{};
@@ -29,23 +37,38 @@ struct Model {
     // D028 locomotion rows: walk speed in percent of the game's (50..200) and snap turn step (0 = smooth, 30/45/60).
     int walkSpeed{100};
     int snapDeg{0};
+    // E042: smooth turn speed in percent of the game's (50..200), cinema screen size in degrees (vertical).
+    int turnSpeed{100};
+    int screenDeg{38};
+    bool recentred{};        // shows "Recentred" for a moment after the button
+    // D032: save state line (static strings, compared by pointer).
+    const wchar_t* saveStatus{L""};
     bool operator==(const Model& o) const
     {
         return expanded == o.expanded && hover == o.hover && aimMode == o.aimMode && active == o.active &&
                foveaMode == o.foveaMode && foveaAvailable == o.foveaAvailable && foveaStatus == o.foveaStatus &&
-               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg;
+               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg &&
+               recentred == o.recentred && saveStatus == o.saveStatus;
     }
 };
 inline int Height(const Model& m) { return m.expanded ? ExpandedHeight : HeaderHeight; }
 // u, v in 0..1 of the visible panel (collapsed: header only).
 int HitElement(const Model& m, float u, float v);
-// Applies a click; returns the new aim / foveation mode / walk speed / snap step to set (-1 each when unchanged).
-struct ClickResult { int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; };
+// Applies a click; returns what to set (-1 each when unchanged) and the one-shot actions.
+struct ClickResult {
+    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1};
+    bool recentre{}; bool reset{};
+    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0; }
+};
 ClickResult Click(Model& m, int element);
 int AimModeOf(int element);   // -1 for non-option elements
 int FoveaOf(int element);     // -1 for non-foveation elements
-int WalkSpeedOf(int element); // percent for a slider cell, -1 otherwise
+int WalkSpeedOf(int element); // percent for a walk-speed slider cell, -1 otherwise
 int SnapOf(int element);      // 0/30/45/60 for the snap buttons, -1 otherwise
+int TurnSpeedOf(int element); // percent for a turn-speed slider cell, -1 otherwise
+int ScreenOf(int element);    // degrees for a screen-size button, -1 otherwise
+// Centre of an element in panel uv (for L3 steps and tests); false for elements not on the panel.
+bool CentreOf(const Model& m, int element, float& u, float& v);
 // RGBA8 (sRGB-encoded, premultiplied alpha; transparent outside the drawn boxes), Width x ExpandedHeight
 // rows; a collapsed panel draws only the first HeaderHeight rows. False when GDI fails.
 bool Render(const Model& m, std::vector<std::uint8_t>& rgba);

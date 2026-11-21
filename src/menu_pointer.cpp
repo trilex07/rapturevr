@@ -1,5 +1,6 @@
 // See menu_pointer.h.
 #include "menu_pointer.h"
+#include "di_mouse.h"
 #include "hud_hide.h"
 #include <atomic>
 #include <cstdarg>
@@ -38,6 +39,7 @@ BOOL WINAPI HookGetCursorPos(LPPOINT point)
     return realGetCursorPos(point);
 }
 
+// E042: when di_mouse hooked the game's DirectInput mouse, laser movement goes there instead (no SendInput).
 // e31-laser5..7: the game's menu updates hover only on real mouse movement (DirectInput deltas); window
 // messages alone move the drawn cursor but not the selection. After the laser moves, one 1-pixel relative
 // move (alternating sign, so the real cursor does not drift) is sent with SendInput, at most every 30 ms,
@@ -136,11 +138,16 @@ void Point(float u, float v)
     const float cu = u < 0 ? 0 : u > 1 ? 1 : u, cv = v < 0 ? 0 : v > 1 ? 1 : v;
     const long x = static_cast<long>(cu * (client.right - 1) + 0.5f), y = static_cast<long>(cv * (client.bottom - 1) + 0.5f);
     const bool was = active.exchange(true);
-    if (was && x == clientX.load() && y == clientY.load()) { Nudge(false); return; }
+    const bool di = dimouse::Hooked();   // E042: movement through the game's own DirectInput mouse instead of SendInput
+    if (was && x == clientX.load() && y == clientY.load()) { if (!di) Nudge(false); return; }
+    const long dx = x - clientX.load(), dy = y - clientY.load();
     clientX.store(x);
     clientY.store(y);
     Post(WM_MOUSEMOVE);
-    Nudge(true);
+    // The position is stored first, so the game's next mouse read (which then reads the hooked GetCursorPos) sees
+    // the movement and the new position together. Real laser direction; at least one pixel.
+    if (di) dimouse::AddMove(dx ? dx : 1, dy);
+    else Nudge(true);
     if (!was) hud::SuspendCursorHide(true);
     if (!was) Log("menu-pointer: laser takes the menu mouse at (%ld,%ld) tick=%llu\n", x, y, GetTickCount64());
     ++moves;

@@ -113,43 +113,64 @@ void CVarSetF(void* var, float v) { using Fn = void(__fastcall*)(void*, float); 
 // absolute values, not derived from the previous one), so a one-off write lasts under a second. Every poll (once per
 // main-thread frame) the value found is taken as the game's own when it differs from our last write, and the scaled
 // value is written back. Statistics go into the 10 s pad report.
-struct WalkStats { long gameWrites{}, ourWrites{}; float baseMin{1e9f}, baseMax{}; } walkStats;
-float walkBase{-1}, walkWritten{-1};
-int walkApplied{100};
+// E042: the same enforcement for the smooth turn speed (CVar cl_sensitivityController, "Expecting 0.0f to 2.0f").
+struct ScaledCVar {
+    const char* name;     // CVar
+    const char* what;     // log label
+    float maxValue;       // upper bound of the written value (0 = none)
+    void* var{};
+    bool refused{};
+    struct Stats { long gameWrites{}, ourWrites{}; float baseMin{1e9f}, baseMax{}; } stats;
+    float base{-1}, written{-1};
+    int applied{100};
+
+    void Apply(int want, DWORD now)
+    {
+        if (refused) return;
+        if (want == 100 && written < 0) { applied = 100; return; }   // the game's own value: nothing to do
+        if (!var && !(var = FindCVar(name))) { refused = true; Log("pad: %s: %s not found; refused\n", what, name); return; }
+        const float current = CVarF(var);
+        if (!(current > 0.001f && current < 20.f)) { refused = true; Log("pad: %s: %s=%g unexpected; refused\n", what, name, current); return; }
+        if (written < 0 || std::fabs(current - written) > 1e-4f) {
+            base = current;   // the game (or the console) set it since our last write
+            ++stats.gameWrites;
+            stats.baseMin = std::fmin(stats.baseMin, current);
+            stats.baseMax = std::fmax(stats.baseMax, current);
+        }
+        if (want != applied) {
+            Log("pad: %s %d %% -> %d %% (game value %g) tick=%lu\n", what, applied, want, base, now);
+            applied = want;
+        }
+        if (want == 100) {
+            // Back to the game's value: restore its last value if ours is still in place, then stop writing.
+            if (std::fabs(current - written) <= 1e-4f) CVarSetF(var, base);
+            written = -1;
+            return;
+        }
+        float target = base * want / 100.f;
+        if (maxValue > 0 && target > maxValue) target = maxValue;
+        if (std::fabs(current - target) > 1e-4f) {
+            CVarSetF(var, target);
+            ++stats.ourWrites;
+        }
+        written = CVarF(var);
+        if (std::fabs(written - target) > 1e-3f) { refused = true; Log("pad: %s: Set(%g) read back %g; refused\n", what, target, written); }
+    }
+    void Report()
+    {
+        if (stats.gameWrites || stats.ourWrites)
+            Log("pad: %s %d %%: game set %s %ld times (%.3f..%.3f), mod wrote %ld times, now %.3f\n", what, applied, name,
+                stats.gameWrites, stats.baseMin, stats.baseMax, stats.ourWrites, written);
+        stats = {};
+    }
+};
+ScaledCVar walkCvar{"pl_movement.speedScale", "walk speed", 0.f};
+ScaledCVar turnCvar{"cl_sensitivityController", "turn speed", 2.f};
 
 void ApplyWalkSpeed(DWORD now)
 {
-    static void* var{};
-    static bool refused{};
-    if (refused) return;
-    const int want = vrsettings::WalkSpeedPercent();
-    if (want == 100 && walkWritten < 0) { walkApplied = 100; return; }   // the game's own speed: nothing to do
-    if (!var && !(var = FindCVar("pl_movement.speedScale"))) { refused = true; Log("pad: walk speed: pl_movement.speedScale not found; refused\n"); return; }
-    const float current = CVarF(var);
-    if (!(current > 0.01f && current < 20.f)) { refused = true; Log("pad: walk speed: pl_movement.speedScale=%g unexpected; refused\n", current); return; }
-    if (walkWritten < 0 || std::fabs(current - walkWritten) > 1e-4f) {
-        walkBase = current;   // the game (or the console) set it since our last write
-        ++walkStats.gameWrites;
-        walkStats.baseMin = std::fmin(walkStats.baseMin, current);
-        walkStats.baseMax = std::fmax(walkStats.baseMax, current);
-    }
-    if (want != walkApplied) {
-        Log("pad: walk speed %d %% -> %d %% (game value %g) tick=%lu\n", walkApplied, want, walkBase, now);
-        walkApplied = want;
-    }
-    if (want == 100) {
-        // Back to the game's speed: restore its last value if ours is still in place, then stop writing.
-        if (std::fabs(current - walkWritten) <= 1e-4f) CVarSetF(var, walkBase);
-        walkWritten = -1;
-        return;
-    }
-    const float target = walkBase * want / 100.f;
-    if (std::fabs(current - target) > 1e-4f) {
-        CVarSetF(var, target);
-        ++walkStats.ourWrites;
-    }
-    walkWritten = CVarF(var);
-    if (std::fabs(walkWritten - target) > 1e-3f) { refused = true; Log("pad: walk speed: Set(%g) read back %g; refused\n", target, walkWritten); }
+    walkCvar.Apply(vrsettings::WalkSpeedPercent(), now);
+    turnCvar.Apply(vrsettings::TurnSpeedPercent(), now);
 }
 
 // ---- D028 snap turn (slot 0, main thread) ----
@@ -199,10 +220,8 @@ void Report(DWORD now)
         stats.polls, stats.connectedPolls[0], stats.connectedPolls[1], stats.connectedPolls[2], stats.connectedPolls[3],
         stats.capsCalls, stats.maxLx, stats.maxLy, stats.maxRx, stats.maxRy, stats.maxLt, stats.maxRt, stats.buttons,
         stats.injected, stats.pitchZeroed, stats.snaps, stats.snapZeroed, externalPolls, pollThread, ViewYaw());
-    if (walkStats.gameWrites || walkStats.ourWrites)
-        Log("pad: walk speed %d %%: game set speedScale %ld times (%.3f..%.3f), mod wrote %ld times, now %.3f\n", walkApplied,
-            walkStats.gameWrites, walkStats.baseMin, walkStats.baseMax, walkStats.ourWrites, walkWritten);
-    walkStats = {};
+    walkCvar.Report();
+    turnCvar.Report();
     stats = {};
     externalPolls = 0;
     lastReport = now;
