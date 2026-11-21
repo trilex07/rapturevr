@@ -721,7 +721,8 @@ void Diagnose()
                     const double scale = rsize::ParseScale(scaleText);
                     // E050: RenderAspect=1 -> the rendered FOV aspect (square pixels); 0 / absent -> 16:9 (D019).
                     const bool fovAspect = GetPrivateProfileIntW(L"RaptureVR", L"RenderAspect", 0, ini.c_str()) == 1;
-                    winsize::ArmFromRuntime(logPath, scale, &xrdiag::RecommendedEyeSize, fovAspect ? &xrdiag::CoverAspect : nullptr);
+                    winsize::ArmFromRuntime(logPath, scale, &xrdiag::RecommendedEyeSize, fovAspect ? &xrdiag::CoverAspect : nullptr,
+                                           &xrdiag::ProjectedFrames, &xrdiag::DisplayHz, &xrdiag::WaitTotals);
                     fprintf(file, "winsize: size from the OpenXR runtime requested (RenderScale=%.2f); applied after XR init\n", scale);
                 }
 #endif

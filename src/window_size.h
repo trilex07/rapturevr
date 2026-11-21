@@ -9,5 +9,7 @@ void Arm(const std::filesystem::path& log, int width, int height);
 // E040/D030: same, with the size derived from the OpenXR runtime's recommended per-eye size (query, e.g.
 // xrdiag::RecommendedEyeSize; waits up to 180 s for it) at 16:9 and equal pixel count x scale^2 (rsize::FromRecommended).
 // E050: `aspect` (optional) returns the rendered FOV aspect; null keeps 16:9.
-void ArmFromRuntime(const std::filesystem::path& log, double scale, bool (*query)(unsigned&, unsigned&), bool (*aspect)(double&) = nullptr);
+// E051: frames/hz/wait feed the Auto resolution (VrRenderScale 0); null disables it.
+void ArmFromRuntime(const std::filesystem::path& log, double scale, bool (*query)(unsigned&, unsigned&), bool (*aspect)(double&) = nullptr,
+                    unsigned long long (*frames)() = nullptr, double (*hz)() = nullptr, void (*wait)(unsigned long long&, unsigned long long&) = nullptr);
 }

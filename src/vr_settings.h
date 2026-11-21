@@ -70,16 +70,21 @@ int TiltMode();
 void SetTiltMode(int mode);              // clamped to 0..1
 // E050 eye resolution in % of the SteamVR-recommended pixel count per axis (RenderScale x 100). INI start value from
 // `RenderScale`, file key `VrRenderScale`. The VR panel offers RenderScaleChoices; window_size applies it live.
-constexpr int RenderScaleChoices[5] = {70, 85, 100, 115, 130};
-int RenderScalePercent();
-void SetRenderScalePercent(int percent); // clamped to 25..200
+// E051: 0 = Auto (window_size keeps the headset refresh rate: lower by 10 below 90 % of it for 3 s, higher by 5 with
+// headroom for 15 s, 50..100 %). Choices in panel order: Auto, 70, 85, 100, 115, 130.
+constexpr int RenderScaleChoices[6] = {0, 70, 85, 100, 115, 130};
+int RenderScalePercent();                 // 0 = Auto
+// E052 own anti-aliasing on the eye images (src/eye_aa.cpp): 0 off, 1 FXAA. INI/file `VrAntiAliasing`.
+int AntiAliasing();
+void SetAntiAliasing(int mode);
+void SetRenderScalePercent(int percent); // 0 (Auto) or clamped to 25..200
 
 // ---- D032 persistence ----
 struct Values {
-    int aim{0}, fovea{0}, walk{100}, snap{0}, turn{100}, screen{52}, sharpen{-1}, vignette{0}, tilt{0}, scale{100};
+    int aim{0}, fovea{0}, walk{100}, snap{0}, turn{100}, screen{52}, sharpen{-1}, vignette{0}, tilt{0}, scale{100}, aa{0};
     bool operator==(const Values& o) const
     {
-        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale;
+        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale && aa == o.aa;
     }
 };
 // Pure helpers (no files, no globals; tests/laser_smoke.cpp covers them at L1).

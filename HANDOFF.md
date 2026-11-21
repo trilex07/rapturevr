@@ -2,6 +2,9 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 19:10 (2026-11-21) — Auto resolution + own FXAA installed (E051, E052)
+- VR panel: Resolution Auto/70–130 %, Anti-aliasing Off/FXAA. Installed; the user's settings file still holds VrRenderScale=115 (pick Auto in the panel). Not seen in the headset.
+
 ### Update 18:50 (2026-11-21) — square-pixel eyes and a resolution row installed (E050)
 - RenderAspect=1 (3184x2296 at SteamVR 100 %), VR panel "Resolution" 70–130 % live. Installed; not seen in the headset. Note: lab START into the level now fails (save from play3 changed the main menu) — fix the runner/check before the next unattended scene run.
 

@@ -32,10 +32,12 @@ inline const Box kSharp[5] = {{SharpFirst, {16, 752, 120, 826}}, {SharpFirst + 1
                        {SharpFirst + 3, {352, 752, 456, 826}}, {SharpLast, {464, 752, 568, 826}}};
 inline const RECT kVigLabel{596, 698, 1124, 746};
 inline const Box kVig[3] = {{VigOff, {584, 752, 762, 826}}, {VigLow, {774, 752, 952, 826}}, {VigHigh, {964, 752, 1136, 826}}};
-inline const RECT kResLabel{28, 838, 400, 912};
-inline const Box kRes[5] = {{ResFirst, {404, 842, 544, 908}}, {ResFirst + 1, {552, 842, 692, 908}}, {ResFirst + 2, {700, 842, 840, 908}},
-                           {ResFirst + 3, {848, 842, 988, 908}}, {ResLast, {996, 842, 1136, 908}}};
-inline const RECT kControlsBox{16, 924, 1136, 998};
+inline const RECT kResLabel{28, 838, 296, 912};
+inline const Box kRes[6] = {{ResFirst, {300, 842, 434, 908}}, {ResFirst + 1, {442, 842, 576, 908}}, {ResFirst + 2, {584, 842, 718, 908}},
+                           {ResFirst + 3, {726, 842, 860, 908}}, {ResFirst + 4, {868, 842, 1002, 908}}, {ResLast, {1010, 842, 1136, 908}}};
+inline const RECT kAaLabel{28, 924, 296, 998};
+inline const Box kAa[2] = {{AaOff, {300, 928, 576, 994}}, {AaFxaa, {584, 928, 860, 994}}};
+inline const RECT kControlsBox{16, 1010, 1136, 1084};
 // E049 Controls page: tilt input row.
 inline const RECT kTiltLabel{40, 742, 560, 790};
 inline const Box kTilt[2] = {{TiltStick, {584, 734, 852, 800}}, {TiltHand, {868, 734, 1136, 800}}};

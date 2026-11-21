@@ -17,6 +17,9 @@ int wantW{}, wantH{};
 // E040/D030: size from the OpenXR runtime's recommendation (query set) instead of fixed INI values.
 bool (*runtimeQuery)(unsigned&, unsigned&){};
 bool (*aspectQuery)(double&){};   // E050: rendered FOV aspect (null = 16:9)
+unsigned long long (*framesQuery)(){};                       // E051: projection frames (xrdiag::ProjectedFrames)
+double (*hzQuery)(){};                                       // E051: headset refresh rate
+void (*waitQuery)(unsigned long long&, unsigned long long&){}; // E051: xrWaitFrame totals
 unsigned liveRecW{}, liveRecH{};
 double liveAspect{16.0 / 9.0};
 int liveScale{100};
@@ -93,6 +96,38 @@ void* CVar(const char* name)
 int GetI(void* var) { using Fn = int(__fastcall*)(void*); return var ? reinterpret_cast<Fn>((*reinterpret_cast<void***>(var))[0x10 / 8])(var) : -1; }
 void SetI(void* var, int v) { using Fn = void(__fastcall*)(void*, int); reinterpret_cast<Fn>((*reinterpret_cast<void***>(var))[0x38 / 8])(var, v); }
 
+// E051 Auto resolution. Once per second in gameplay (>= 30 projection frames/s): below 90 % of the headset rate for 3 s
+// -> 10 points lower (min 50); at >= 97 % with >= 3 ms mean xrWaitFrame (GPU/CPU headroom) for 15 s -> 5 points higher
+// (max 100). 6 s hold after every change (the eye images are rebuilt; that hitch must not count).
+int autoScale{85};
+ULONGLONG autoHoldUntil{}, autoLastTick{};
+unsigned long long autoLastFrames{}, autoLastWaitUs{}, autoLastWaitN{};
+int autoSlow{}, autoFast{};
+void AutoStep()
+{
+    if (!framesQuery || !hzQuery || !waitQuery) return;
+    const ULONGLONG now = GetTickCount64();
+    if (now - autoLastTick < 1000) return;
+    const unsigned long long frames = framesQuery();
+    unsigned long long us{}, n{};
+    waitQuery(us, n);
+    const double secs = autoLastTick ? (now - autoLastTick) / 1000.0 : 0;
+    const double rate = secs > 0 ? (frames - autoLastFrames) / secs : 0;
+    const double waitMs = n > autoLastWaitN ? (us - autoLastWaitUs) / 1000.0 / static_cast<double>(n - autoLastWaitN) : 0;
+    autoLastTick = now; autoLastFrames = frames; autoLastWaitUs = us; autoLastWaitN = n;
+    const double hz = hzQuery();
+    if (secs <= 0 || hz <= 0 || rate < 30 || now < autoHoldUntil) { autoSlow = autoFast = 0; return; }
+    if (rate < 0.9 * hz) { ++autoSlow; autoFast = 0; } else if (rate >= 0.97 * hz && waitMs >= 3.0) { ++autoFast; autoSlow = 0; } else { autoSlow = autoFast = 0; }
+    int next = autoScale;
+    if (autoSlow >= 3 && autoScale > 50) next = autoScale - 10 < 50 ? 50 : autoScale - 10;
+    if (autoFast >= 15 && autoScale < 100) next = autoScale + 5 > 100 ? 100 : autoScale + 5;
+    if (next == autoScale) return;
+    Log("render-size: Auto %d %% -> %d %% (%.1f fps of %.1f Hz, wait %.2f ms)\n", autoScale, next, rate, hz, waitMs);
+    autoScale = next; autoSlow = autoFast = 0; autoHoldUntil = now + 6000;
+    const rsize::Size size = rsize::FromRecommended(liveRecW, liveRecH, autoScale / 100.0, liveAspect);
+    wantW = size.width; wantH = size.height;
+}
+
 DWORD WINAPI Watch(LPVOID)
 {
     Find f{GetCurrentProcessId(), nullptr, 0};
@@ -115,7 +150,8 @@ DWORD WINAPI Watch(LPVOID)
         }
         liveRecW = recW; liveRecH = recH; liveAspect = aspect;
         liveScale = vrsettings::RenderScalePercent();
-        runtimeScale = liveScale / 100.0;
+        autoScale = 85;   // E051: Auto starts at 85 %
+        runtimeScale = (liveScale == 0 ? autoScale : liveScale) / 100.0;
         const rsize::Size size = rsize::FromRecommended(recW, recH, runtimeScale, aspect);
         wantW = size.width; wantH = size.height;
         Log("render-size: source=runtime recommended %ux%u per eye, RenderScale=%.2f, aspect %.3f (%s) -> %dx%d (same pixel count x scale^2) after %lu ms\n",
@@ -134,10 +170,12 @@ DWORD WINAPI Watch(LPVOID)
         // E050: the VR panel changes the resolution live (vrsettings::RenderScalePercent).
         if (liveRecW && vrsettings::RenderScalePercent() != liveScale) {
             liveScale = vrsettings::RenderScalePercent();
-            const rsize::Size size = rsize::FromRecommended(liveRecW, liveRecH, liveScale / 100.0, liveAspect);
-            wantW = size.width; wantH = size.height; attempts = 0; lastAttempt = 0;
-            Log("render-size: VR panel resolution %d %% -> %dx%d\n", liveScale, wantW, wantH);
+            const int pct = liveScale == 0 ? autoScale : liveScale;
+            const rsize::Size size = rsize::FromRecommended(liveRecW, liveRecH, pct / 100.0, liveAspect);
+            wantW = size.width; wantH = size.height; attempts = 0; lastAttempt = 0; autoHoldUntil = GetTickCount64() + 6000;
+            Log("render-size: VR panel resolution %s %d %% -> %dx%d\n", liveScale == 0 ? "Auto, starting at" : "", pct, wantW, wantH);
         }
+        if (liveRecW && liveScale == 0) AutoStep();
         GetClientRect(window, &rc);
         void* vw = CVar("r_Width");
         void* vh = CVar("r_Height");
@@ -173,12 +211,14 @@ void Arm(const std::filesystem::path& log, int width, int height)
     if (HANDLE thread = CreateThread(nullptr, 0, Watch, nullptr, 0, nullptr)) CloseHandle(thread);
 }
 
-void ArmFromRuntime(const std::filesystem::path& log, double scale, bool (*query)(unsigned&, unsigned&), bool (*aspect)(double&))
+void ArmFromRuntime(const std::filesystem::path& log, double scale, bool (*query)(unsigned&, unsigned&), bool (*aspect)(double&),
+                    unsigned long long (*frames)(), double (*hz)(), void (*wait)(unsigned long long&, unsigned long long&))
 {
     logPath = log;
     if (!query) return;
     runtimeQuery = query;
     aspectQuery = aspect;
+    framesQuery = frames; hzQuery = hz; waitQuery = wait;
     runtimeScale = scale;
     if (HANDLE thread = CreateThread(nullptr, 0, Watch, nullptr, 0, nullptr)) CloseHandle(thread);
 }

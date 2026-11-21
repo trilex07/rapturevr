@@ -12,6 +12,7 @@
 #include "xr_input.h"
 #include "xr_laser.h"
 #include "xr_icon.h"
+#include "eye_aa.h"
 #include "xr_vignette.h"
 #include "foveation.h"
 #include "vr_settings.h"
@@ -25,9 +26,10 @@
 #include <cmath>
 
 #include <atomic>
-namespace { std::atomic<unsigned long long> projectedTotal{0}; }
+namespace { std::atomic<unsigned long long> projectedTotal{0}, waitMicros{0}, waitFrames{0}; }
 namespace xrdiag {
 unsigned long long ProjectedFrames() { return projectedTotal.load(std::memory_order_relaxed); }
+void WaitTotals(unsigned long long& micros, unsigned long long& frames) { micros = waitMicros.load(std::memory_order_relaxed); frames = waitFrames.load(std::memory_order_relaxed); }
 double DisplayHz();
 using Microsoft::WRL::ComPtr;
 namespace {
@@ -265,6 +267,7 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     if (xrlaser::Enabled()) xrlaser::Create(state.get, state.instance, state.session, device, state.format);
     // E034 own interaction icon (InteractionIcon=1).
     xricon::Configure(state.log);
+    eyeaa::Configure(state.log);
     xrvignette::Configure(state.log);
     xrvignette::Create(state.get, state.instance, state.session, device, state.format);
     if (xricon::Enabled()) xricon::Create(state.get, state.instance, state.session, device, state.format);
@@ -370,6 +373,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         LARGE_INTEGER now{}; QueryPerformanceCounter(&now);
         const double ms=(now.QuadPart-mark.QuadPart)*1000.0/frequency.QuadPart;
         state.stepSum[slot]+=ms; if (ms>state.stepMax[slot]) state.stepMax[slot]=ms; mark=now;
+        if (slot==0) { waitMicros.fetch_add(static_cast<unsigned long long>(ms*1000.0),std::memory_order_relaxed); waitFrames.fetch_add(1,std::memory_order_relaxed); }
     };
     if (state.lastSubmitEnd.QuadPart) {
         const double ms=(mark.QuadPart-state.lastSubmitEnd.QuadPart)*1000.0/frequency.QuadPart;
@@ -422,6 +426,9 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         copied=gfx::CopyStereoPair(context,sources,
             {state.images[0][index[0]].texture,state.images[1][index[1]].texture})==gfx::EyeCopyResult::Copied;
         if (!copied) Log("xr-screen: pair copy rejected; submitting no layers\n");
+        else if (vrsettings::AntiAliasing() == 1) {   // E052: FXAA over the copied eyes (falls back to the plain copy)
+            for (unsigned eye=0;eye<2;++eye) eyeaa::Apply(context,sources[eye],state.images[eye][index[eye]].texture);
+        }
         else if (cls==2 && state.flatMono) {
             // E041: no 3D scene this frame (menu, splash, loading card, video): the picture is 2D, so both eyes get the
             // left image; it can only fuse at the screen distance, also when the eye textures hold different frames.

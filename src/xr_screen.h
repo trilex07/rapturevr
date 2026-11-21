@@ -13,6 +13,8 @@ bool RecommendedEyeSize(unsigned& width, unsigned& height);
 unsigned long long ProjectedFrames();
 // E043: headset refresh rate from the runtime's predictedDisplayPeriod (72/90/120 Hz ...); 0 until the first frame.
 double DisplayHz();
+// E051: total time spent in xrWaitFrame (+ input sync) and frames counted, for the auto resolution (headroom).
+void WaitTotals(unsigned long long& micros, unsigned long long& frames);
 // E050: width/height of the symmetric cover FOV over both eyes (what vrcam renders with VrCameraSymmetricFov=1);
 // false until views can be located.
 bool CoverAspect(double& aspect);
