@@ -233,6 +233,7 @@ bool LocateGaze(XrSpace base, XrTime time, float direction[3])
 }
 void SetPointerMode(bool on) { pointerMode.store(on); }
 bool TakeRecentre() { return recentreEdge.exchange(false); }
+void RequestRecentre() { recentreEdge.store(true); }
 bool PointerTrigger() { return pointerMode.load() && pointerTrigger.load(); }
 
 void Sync()

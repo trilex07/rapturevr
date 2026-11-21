@@ -1,5 +1,6 @@
 // See vr_panel.h.
 #include "vr_panel.h"
+#include "vr_settings.h"
 #include <Windows.h>
 #include <cstdio>
 #include <cstring>
@@ -7,26 +8,35 @@
 namespace vrpanel {
 namespace {
 struct Box { int element; RECT r; };
-// Option order follows the user's wording: head, controller ("pad"), game.
-// User (after e31-hmd2): only "Game" and "Head"; the controller-relative option is removed from the panel
-// (VrAimMode=2 stays reachable through the INI).
-const Box kOptions[2] = {{OptGame, {16, 150, 376, 232}}, {OptHead, {392, 150, 752, 232}}};
+// Two columns: left x 16..568 (locomotion), right x 584..1136 (view and settings file).
+// Walking direction: only "Game" and "Head" (user after e31-hmd2; VrAimMode=2 stays reachable through the INI).
+const Box kOptions[2] = {{OptGame, {16, 150, 284, 232}}, {OptHead, {300, 150, 568, 232}}};
 const RECT kHeader{0, 0, Width, HeaderHeight};
 const RECT kBody{0, HeaderHeight + 6, Width, ExpandedHeight};
-const RECT kFooter{28, 238, Width - 28, 282};
-const RECT kFoveaLabel{28, 292, Width - 28, 340};
-const Box kFovea[3] = {{FovOff, {16, 346, 248, 428}}, {FovFixed, {264, 346, 504, 428}}, {FovEye, {520, 346, 752, 428}}};
-const RECT kFoveaStatus{28, 434, Width - 28, 478};
-// D028 locomotion rows.
-const RECT kSpeedLabel{28, 488, Width - 28, 536};
-const RECT kSpeedBar{16, 542, 752, 612};
-constexpr int kSpeedCells = SpeedLast - SpeedFirst + 1;
-const RECT kSnapLabel{28, 622, Width - 28, 670};
-const Box kSnap[4] = {{SnapOff, {16, 676, 191, 750}}, {Snap30, {203, 676, 378, 750}}, {Snap45, {390, 676, 565, 750}}, {Snap60, {577, 676, 752, 750}}};
-RECT SpeedCell(int i)
+const RECT kAimLabel{28, 96, 556, 144};
+const RECT kFooter{28, 238, 556, 282};
+const RECT kSpeedLabel{28, 292, 556, 340};
+const RECT kSpeedBar{16, 346, 568, 416};
+const RECT kSnapLabel{28, 426, 556, 474};
+const Box kSnap[4] = {{SnapOff, {16, 480, 145, 554}}, {Snap30, {157, 480, 286, 554}}, {Snap45, {298, 480, 427, 554}}, {Snap60, {439, 480, 568, 554}}};
+const RECT kTurnLabel{28, 564, 556, 612};
+const RECT kTurnBar{16, 618, 568, 688};
+const RECT kFoveaLabel{596, 96, 1124, 144};
+const Box kFovea[3] = {{FovOff, {584, 150, 760, 232}}, {FovFixed, {772, 150, 948, 232}}, {FovEye, {960, 150, 1136, 232}}};
+const RECT kFoveaStatus{596, 238, 1124, 282};
+const RECT kScreenLabel{596, 292, 1124, 340};
+const Box kScreen[4] = {{ScreenFirst, {584, 346, 713, 416}}, {ScreenFirst + 1, {725, 346, 854, 416}},
+                        {ScreenFirst + 2, {866, 346, 995, 416}}, {ScreenLast, {1007, 346, 1136, 416}}};
+const RECT kViewLabel{596, 426, 1124, 474};
+const RECT kRecentreBox{584, 480, 1136, 554};
+const RECT kSaveStatus{596, 564, 1124, 612};
+const RECT kResetBox{584, 618, 1136, 688};
+constexpr int kSliderCells = SpeedLast - SpeedFirst + 1;   // 50..200 % in 10 % cells (walk and turn)
+static_assert(TurnLast - TurnFirst + 1 == kSliderCells, "turn slider cells");
+RECT Cell(const RECT& bar, int i)
 {
-    const int w = kSpeedBar.right - kSpeedBar.left;
-    return {kSpeedBar.left + w * i / kSpeedCells, kSpeedBar.top, kSpeedBar.left + w * (i + 1) / kSpeedCells, kSpeedBar.bottom};
+    const int w = bar.right - bar.left;
+    return {bar.left + w * i / kSliderCells, bar.top, bar.left + w * (i + 1) / kSliderCells, bar.bottom};
 }
 constexpr COLORREF kKey = RGB(255, 0, 255);   // transparent
 
@@ -55,6 +65,37 @@ void Text(HDC dc, const wchar_t* text, RECT r, int size, bool bold, COLORREF col
     SelectObject(dc, old);
     DeleteObject(font);
 }
+
+const COLORREF kPanel = RGB(24, 28, 34), kEdge = RGB(90, 170, 200), kHoverFill = RGB(46, 70, 84), kText = RGB(235, 235, 235);
+const COLORREF kSelFill = RGB(40, 120, 150), kSelEdge = RGB(150, 225, 245), kIdle = RGB(34, 40, 48), kIdleEdge = RGB(70, 80, 92);
+const COLORREF kDim = RGB(120, 126, 134), kInfo = RGB(150, 225, 245), kWarn = RGB(240, 190, 110);
+constexpr UINT kLeft = DT_LEFT | DT_VCENTER | DT_SINGLELINE, kCentre = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+
+void Button(HDC dc, const RECT& r, const wchar_t* name, bool selected, bool hovered, int size = 34)
+{
+    FillRound(dc, r, selected ? kSelFill : hovered ? kHoverFill : kIdle, selected || hovered ? kSelEdge : kIdleEdge, 22);
+    Text(dc, name, r, size, selected, kText, kCentre);
+}
+
+// Slider of 10 % cells from 50 to 200 %, filled up to `value`; a mark at the game's own value (100 %).
+void Slider(HDC dc, const RECT& bar, int value, int hover, int first)
+{
+    FillRound(dc, bar, kIdle, kIdleEdge, 22);
+    const int chosen = value < 50 ? 0 : (value - 50) / 10;
+    for (int i = 0; i < kSliderCells; ++i) {
+        RECT c = Cell(bar, i);
+        InflateRect(&c, -3, -9);
+        const bool filled = i <= chosen, hovered = hover == first + i;
+        HBRUSH brush = CreateSolidBrush(hovered ? kSelEdge : i == chosen ? RGB(120, 210, 235) : filled ? kSelFill : RGB(44, 50, 58));
+        FillRect(dc, &c, brush);
+        DeleteObject(brush);
+    }
+    RECT mark = Cell(bar, 5);   // 100 %
+    mark.left = (mark.left + mark.right) / 2 - 2; mark.right = mark.left + 4; mark.top += 2; mark.bottom = mark.top + 8;
+    HBRUSH markBrush = CreateSolidBrush(kWarn);
+    FillRect(dc, &mark, markBrush);
+    DeleteObject(markBrush);
+}
 }
 
 int AimModeOf(int element)
@@ -77,10 +118,9 @@ int FoveaOf(int element)
     }
 }
 
-int WalkSpeedOf(int element)
-{
-    return element >= SpeedFirst && element <= SpeedLast ? 50 + 10 * (element - SpeedFirst) : -1;
-}
+int WalkSpeedOf(int element) { return element >= SpeedFirst && element <= SpeedLast ? 50 + 10 * (element - SpeedFirst) : -1; }
+int TurnSpeedOf(int element) { return element >= TurnFirst && element <= TurnLast ? 50 + 10 * (element - TurnFirst) : -1; }
+int ScreenOf(int element) { return element >= ScreenFirst && element <= ScreenLast ? vrsettings::ScreenChoices[element - ScreenFirst] : -1; }
 
 int SnapOf(int element)
 {
@@ -93,6 +133,31 @@ int SnapOf(int element)
     }
 }
 
+namespace {
+bool RectOf(int element, RECT& r)
+{
+    if (element == Header) { r = kHeader; return true; }
+    for (const Box& b : kOptions) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kFovea) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kSnap) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kScreen) if (b.element == element) { r = b.r; return true; }
+    if (element == Recentre) { r = kRecentreBox; return true; }
+    if (element == Reset) { r = kResetBox; return true; }
+    if (WalkSpeedOf(element) >= 0) { r = Cell(kSpeedBar, element - SpeedFirst); return true; }
+    if (TurnSpeedOf(element) >= 0) { r = Cell(kTurnBar, element - TurnFirst); return true; }
+    return false;
+}
+}
+
+bool CentreOf(const Model& m, int element, float& u, float& v)
+{
+    RECT r{};
+    if (!RectOf(element, r) || (!m.expanded && element != Header)) return false;
+    u = (r.left + r.right) * 0.5f / Width;
+    v = (r.top + r.bottom) * 0.5f / Height(m);
+    return true;
+}
+
 int HitElement(const Model& m, float u, float v)
 {
     if (u < 0 || u > 1 || v < 0 || v > 1) return None;
@@ -101,8 +166,12 @@ int HitElement(const Model& m, float u, float v)
     if (!m.expanded) return None;
     for (const Box& b : kOptions) if (Inside(b.r, x, y)) return b.element;
     if (m.foveaAvailable) for (const Box& b : kFovea) if (Inside(b.r, x, y)) return b.element;
-    for (int i = 0; i < kSpeedCells; ++i) if (Inside(SpeedCell(i), x, y)) return SpeedFirst + i;
+    for (int i = 0; i < kSliderCells; ++i) if (Inside(Cell(kSpeedBar, i), x, y)) return SpeedFirst + i;
+    for (int i = 0; i < kSliderCells; ++i) if (Inside(Cell(kTurnBar, i), x, y)) return TurnFirst + i;
     for (const Box& b : kSnap) if (Inside(b.r, x, y)) return b.element;
+    for (const Box& b : kScreen) if (Inside(b.r, x, y)) return b.element;
+    if (Inside(kRecentreBox, x, y)) return Recentre;
+    if (Inside(kResetBox, x, y)) return Reset;
     return None;
 }
 
@@ -119,6 +188,12 @@ ClickResult Click(Model& m, int element)
     if (speed >= 0 && speed != m.walkSpeed) { m.walkSpeed = speed; r.walkSpeed = speed; }
     const int snapDeg = SnapOf(element);
     if (snapDeg >= 0 && snapDeg != m.snapDeg) { m.snapDeg = snapDeg; r.snap = snapDeg; }
+    const int turn = TurnSpeedOf(element);
+    if (turn >= 0 && turn != m.turnSpeed) { m.turnSpeed = turn; r.turnSpeed = turn; }
+    const int screen = ScreenOf(element);
+    if (screen >= 0 && screen != m.screenDeg) { m.screenDeg = screen; r.screen = screen; }
+    r.recentre = element == Recentre;
+    r.reset = element == Reset;
     return r;
 }
 
@@ -143,69 +218,59 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
     FillRect(dc, &all, key);
     DeleteObject(key);
 
-    const COLORREF panel = RGB(24, 28, 34), edge = RGB(90, 170, 200), hoverFill = RGB(46, 70, 84), text = RGB(235, 235, 235);
-    const COLORREF selFill = RGB(40, 120, 150), selEdge = RGB(150, 225, 245);
-    FillRound(dc, kHeader, m.hover == Header ? hoverFill : panel, m.hover == Header ? selEdge : edge, 28);
-    Text(dc, m.expanded ? L"VR Settings   ▲" : L"VR Settings   ▼", kHeader, 40, true, text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    FillRound(dc, kHeader, m.hover == Header ? kHoverFill : kPanel, m.hover == Header ? kSelEdge : kEdge, 28);
+    Text(dc, m.expanded ? L"VR Settings   ▲" : L"VR Settings   ▼", kHeader, 40, true, kText, kCentre);
     if (m.expanded) {
-        FillRound(dc, kBody, panel, edge, 28);
-        RECT label{28, 96, Width - 28, 144};
-        Text(dc, L"Walk direction (left stick):", label, 32, false, text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        FillRound(dc, kBody, kPanel, kEdge, 28);
+        // ---- left column: locomotion ----
+        Text(dc, L"Walk direction (left stick):", kAimLabel, 32, false, kText, kLeft);
         const wchar_t* names[2] = {L"Game", L"Head"};
-        for (int i = 0; i < 2; ++i) {
-            const Box& b = kOptions[i];
-            const bool selected = AimModeOf(b.element) == m.aimMode, hovered = m.hover == b.element;
-            FillRound(dc, b.r, selected ? selFill : hovered ? hoverFill : RGB(34, 40, 48), selected || hovered ? selEdge : RGB(70, 80, 92), 22);
-            Text(dc, names[i], b.r, 36, selected, text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        }
+        for (int i = 0; i < 2; ++i)
+            Button(dc, kOptions[i].r, names[i], AimModeOf(kOptions[i].element) == m.aimMode, m.hover == kOptions[i].element, 36);
         const wchar_t* footer = m.active == m.aimMode ? L"Active now."
                                 : m.active == 0 ? L"Not available yet – walking follows the game for now."
                                                 : L"Switching…";
-        Text(dc, footer, kFooter, 26, false, m.active == m.aimMode ? RGB(150, 225, 245) : RGB(240, 190, 110), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        const COLORREF dim = RGB(120, 126, 134);
-        Text(dc, L"Foveated rendering:", kFoveaLabel, 32, false, m.foveaAvailable ? text : dim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        Text(dc, footer, kFooter, 26, false, m.active == m.aimMode ? kInfo : kWarn, kLeft | DT_END_ELLIPSIS);
+
+        wchar_t value[64];
+        swprintf_s(value, L"Walk speed: %d %%%s", m.walkSpeed, m.walkSpeed == 100 ? L" (game)" : L"");
+        Text(dc, value, kSpeedLabel, 32, false, kText, kLeft);
+        Slider(dc, kSpeedBar, m.walkSpeed, m.hover, SpeedFirst);
+
+        Text(dc, L"Snap turn (right stick):", kSnapLabel, 32, false, kText, kLeft);
+        const wchar_t* snames[4] = {L"Off", L"30°", L"45°", L"60°"};
+        for (int i = 0; i < 4; ++i) Button(dc, kSnap[i].r, snames[i], SnapOf(kSnap[i].element) == m.snapDeg, m.hover == kSnap[i].element);
+
+        // Smooth turning is replaced by snap steps while snap is on: the label is dimmed then (the value is kept).
+        swprintf_s(value, L"Smooth turn speed: %d %%%s", m.turnSpeed, m.turnSpeed == 100 ? L" (game)" : L"");
+        Text(dc, value, kTurnLabel, 32, false, m.snapDeg ? kDim : kText, kLeft);
+        Slider(dc, kTurnBar, m.turnSpeed, m.hover, TurnFirst);
+
+        // ---- right column: view and settings file ----
+        Text(dc, L"Foveated rendering:", kFoveaLabel, 32, false, m.foveaAvailable ? kText : kDim, kLeft);
         const wchar_t* fnames[3] = {L"Off", L"Fixed", L"Eye tracked"};
         for (int i = 0; i < 3; ++i) {
             const Box& b = kFovea[i];
-            const bool selected = FoveaOf(b.element) == m.foveaMode, hovered = m.foveaAvailable && m.hover == b.element;
-            if (!m.foveaAvailable)
+            if (!m.foveaAvailable) {
                 FillRound(dc, b.r, RGB(30, 33, 38), RGB(52, 56, 62), 22);
-            else
-                FillRound(dc, b.r, selected ? selFill : hovered ? hoverFill : RGB(34, 40, 48), selected || hovered ? selEdge : RGB(70, 80, 92), 22);
-            Text(dc, fnames[i], b.r, 34, selected && m.foveaAvailable, m.foveaAvailable ? text : dim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                Text(dc, fnames[i], b.r, 34, false, kDim, kCentre);
+            } else
+                Button(dc, b.r, fnames[i], FoveaOf(b.element) == m.foveaMode, m.hover == b.element);
         }
         Text(dc, m.foveaStatus && *m.foveaStatus ? m.foveaStatus : (m.foveaAvailable ? L"" : L"Unavailable"), kFoveaStatus, 26, false,
-             m.foveaAvailable ? RGB(150, 225, 245) : RGB(240, 190, 110), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+             m.foveaAvailable ? kInfo : kWarn, kLeft | DT_END_ELLIPSIS);
 
-        // D028 walk speed: a bar of 10 % cells, filled up to the chosen value; a mark at the game's own speed (100 %).
-        wchar_t speedText[64];
-        swprintf_s(speedText, L"Walk speed: %d %%%s", m.walkSpeed, m.walkSpeed == 100 ? L" (game)" : L"");
-        Text(dc, speedText, kSpeedLabel, 32, false, text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        FillRound(dc, kSpeedBar, RGB(34, 40, 48), RGB(70, 80, 92), 22);
-        const int chosen = m.walkSpeed < 50 ? 0 : (m.walkSpeed - 50) / 10;
-        for (int i = 0; i < kSpeedCells; ++i) {
-            RECT c = SpeedCell(i);
-            InflateRect(&c, -3, -9);
-            const bool filled = i <= chosen, hovered = m.hover == SpeedFirst + i;
-            HBRUSH brush = CreateSolidBrush(hovered ? selEdge : i == chosen ? RGB(120, 210, 235) : filled ? selFill : RGB(44, 50, 58));
-            FillRect(dc, &c, brush);
-            DeleteObject(brush);
-        }
-        RECT mark = SpeedCell(5);   // 100 %
-        mark.left = (mark.left + mark.right) / 2 - 2; mark.right = mark.left + 4; mark.top += 2; mark.bottom = mark.top + 8;
-        HBRUSH markBrush = CreateSolidBrush(RGB(240, 190, 110));
-        FillRect(dc, &mark, markBrush);
-        DeleteObject(markBrush);
-
-        // D028 snap turn: Off (smooth turning) / 30° / 45° / 60°.
-        Text(dc, L"Snap turn (right stick):", kSnapLabel, 32, false, text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        const wchar_t* snames[4] = {L"Off", L"30°", L"45°", L"60°"};
+        swprintf_s(value, L"Cinema screen size: %d°", m.screenDeg);
+        Text(dc, value, kScreenLabel, 32, false, kText, kLeft);
         for (int i = 0; i < 4; ++i) {
-            const Box& b = kSnap[i];
-            const bool selected = SnapOf(b.element) == m.snapDeg, hovered = m.hover == b.element;
-            FillRound(dc, b.r, selected ? selFill : hovered ? hoverFill : RGB(34, 40, 48), selected || hovered ? selEdge : RGB(70, 80, 92), 22);
-            Text(dc, snames[i], b.r, 34, selected, text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            swprintf_s(value, L"%d°", vrsettings::ScreenChoices[i]);
+            Button(dc, kScreen[i].r, value, ScreenOf(kScreen[i].element) == m.screenDeg, m.hover == kScreen[i].element);
         }
+
+        Text(dc, m.recentred ? L"View: recentred." : L"View (also L3 + R3):", kViewLabel, 32, false, m.recentred ? kInfo : kText, kLeft);
+        Button(dc, kRecentreBox, L"Recentre view", false, m.hover == Recentre);
+        Text(dc, m.saveStatus ? m.saveStatus : L"", kSaveStatus, 26, false, kInfo, kLeft | DT_END_ELLIPSIS);
+        Button(dc, kResetBox, L"Reset to defaults", false, m.hover == Reset);
     }
     GdiFlush();
     const int rows = Height(m);

@@ -1,9 +1,13 @@
-// L1: laser geometry, VR panel model/raster (incl. D028 walk speed / snap rows), settings clamp, snap filter, and the GetCursorPos import-slot check (E031).
+// L1: laser geometry, VR panel model/raster (incl. D028 walk speed / snap rows, E042 rows), settings clamp, D032 persistence,
+// E042 DirectInput mouse injection, snap filter, and the GetCursorPos import-slot check (E031).
 #include <Windows.h>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <string>
+#include <vector>
 #include "laser_math.h"
+#include "di_mouse.h"
 #include "menu_pointer.h"
 #include "snap_turn.h"
 #include "vr_panel.h"
@@ -44,40 +48,57 @@ int main(int argc, char** argv)
     CHECK(Near(Dot(y, along), 1.f) && Near(Dot(z, along), 0.f) && Dot(z, Sub({0, 0, 0}, rq.p)) > 0.f);
     CHECK(Near(len, std::sqrt(0.04f + 0.09f + 1.7f * 1.7f)));
 
-    // Panel model.
+    // Panel model (E042 layout: two columns, 1152 x 704). Element centres from CentreOf must hit the same element.
     vrpanel::Model m;
     CHECK(vrpanel::HitElement(m, 0.5f, 0.5f) == vrpanel::Header);
     CHECK(vrpanel::Click(m, vrpanel::Header).aim == -1 && m.expanded);
+    float cu{}, cv{};
+    auto hitsItself = [&](int element) {
+        return vrpanel::CentreOf(m, element, cu, cv) && vrpanel::HitElement(m, cu, cv) == element;
+    };
+    CHECK(hitsItself(vrpanel::OptGame) && hitsItself(vrpanel::OptHead));
     const float vOpt = 190.f / vrpanel::ExpandedHeight;
-    CHECK(vrpanel::HitElement(m, 0.1f, vOpt) == vrpanel::OptGame);
-    CHECK(vrpanel::HitElement(m, 0.9f, vOpt) == vrpanel::OptHead);
-    CHECK(vrpanel::HitElement(m, 0.5f, vOpt) == vrpanel::None);   // gap between the two buttons
-    CHECK(vrpanel::HitElement(m, 0.5f, 120.f / vrpanel::ExpandedHeight) == vrpanel::None);
+    CHECK(vrpanel::HitElement(m, 292.f / vrpanel::Width, vOpt) == vrpanel::None);   // gap between Game and Head
+    CHECK(vrpanel::HitElement(m, 0.2f, 120.f / vrpanel::ExpandedHeight) == vrpanel::None);   // label row
     CHECK(vrpanel::Click(m, vrpanel::OptHead).aim == 1 && m.aimMode == 1);
     CHECK(vrpanel::Click(m, vrpanel::OptHead).aim == -1);
     CHECK(vrpanel::Click(m, vrpanel::OptGame).aim == 0);
     // Foveation row: no hits or clicks while unavailable; Off / Fixed / Eye tracked once available.
-    const float vFov = 387.f / vrpanel::ExpandedHeight;
-    CHECK(vrpanel::HitElement(m, 0.5f, vFov) == vrpanel::None);
+    CHECK(vrpanel::CentreOf(m, vrpanel::FovFixed, cu, cv) && vrpanel::HitElement(m, cu, cv) == vrpanel::None);
     CHECK(vrpanel::Click(m, vrpanel::FovFixed).fovea == -1 && m.foveaMode == 0);
     m.foveaAvailable = true;
-    CHECK(vrpanel::HitElement(m, 0.1f, vFov) == vrpanel::FovOff);
-    CHECK(vrpanel::HitElement(m, 0.5f, vFov) == vrpanel::FovFixed);
-    CHECK(vrpanel::HitElement(m, 0.9f, vFov) == vrpanel::FovEye);
+    CHECK(hitsItself(vrpanel::FovOff) && hitsItself(vrpanel::FovFixed) && hitsItself(vrpanel::FovEye));
     CHECK(vrpanel::Click(m, vrpanel::FovEye).fovea == 2 && m.foveaMode == 2);
     CHECK(vrpanel::Click(m, vrpanel::FovEye).fovea == -1);
     CHECK(vrpanel::Click(m, vrpanel::FovOff).fovea == 0);
+    // E042 rows: turn speed slider, screen size, recentre, reset.
+    for (int e = vrpanel::TurnFirst; e <= vrpanel::TurnLast; ++e) CHECK(hitsItself(e));
+    for (int e = vrpanel::SpeedFirst; e <= vrpanel::SpeedLast; ++e) CHECK(hitsItself(e));
+    for (int e = vrpanel::ScreenFirst; e <= vrpanel::ScreenLast; ++e) CHECK(hitsItself(e));
+    CHECK(hitsItself(vrpanel::Snap30) && hitsItself(vrpanel::Recentre) && hitsItself(vrpanel::Reset));
+    CHECK(vrpanel::TurnSpeedOf(vrpanel::TurnFirst) == 50 && vrpanel::TurnSpeedOf(vrpanel::TurnLast) == 200 && vrpanel::TurnSpeedOf(vrpanel::SpeedFirst) == -1);
+    CHECK(vrpanel::ScreenOf(vrpanel::ScreenFirst) == 30 && vrpanel::ScreenOf(vrpanel::ScreenLast) == 54 && vrpanel::ScreenOf(vrpanel::Reset) == -1);
+    vrpanel::ClickResult er = vrpanel::Click(m, vrpanel::TurnFirst + 3);
+    CHECK(er.turnSpeed == 80 && m.turnSpeed == 80 && er.Changed() && !er.reset && !er.recentre);
+    er = vrpanel::Click(m, vrpanel::ScreenFirst + 2);
+    CHECK(er.screen == 46 && m.screenDeg == 46);
+    er = vrpanel::Click(m, vrpanel::Recentre);
+    CHECK(er.recentre && !er.Changed());
+    er = vrpanel::Click(m, vrpanel::Reset);
+    CHECK(er.reset && !er.Changed());
     m.foveaMode = 1;
     m.foveaStatus = L"NVIDIA VRS – fixed";
+    m.saveStatus = L"Saved – kept after a restart.";
     // Footer: choice differs from the mode in effect (aim mechanism not available) -> still selected, footer drawn.
     m.aimMode = 1; m.active = 0;
     std::vector<std::uint8_t> rgba;
     m.hover = vrpanel::OptGame;
     CHECK(vrpanel::Render(m, rgba) && rgba.size() == size_t(vrpanel::Width) * vrpanel::ExpandedHeight * 4);
     CHECK(rgba[3] == 0);                                       // rounded corner transparent
-    const size_t mid = (size_t(40) * vrpanel::Width + 384) * 4;
+    const size_t mid = (size_t(40) * vrpanel::Width + vrpanel::Width / 2) * 4;
     CHECK(rgba[mid + 3] > 200);                                // header opaque
     CHECK(rgba[(size_t(260) * vrpanel::Width + 40) * 4 + 3] > 200);   // footer row inside the body box
+    CHECK(rgba[(size_t(650) * vrpanel::Width + 860) * 4 + 3] > 200);  // reset button drawn
     const std::filesystem::path scratch = argc > 1 ? argv[1] : ".";
     std::error_code error;
     std::filesystem::create_directories(scratch, error);
@@ -91,33 +112,32 @@ int main(int argc, char** argv)
     CHECK(rgba[(size_t(200) * vrpanel::Width + 384) * 4 + 3] == 0);   // body not drawn when collapsed
     CHECK(vrpanel::HitElement(collapsed, 0.5f, 0.9f) == vrpanel::Header);
     CHECK(vrpanel::HitElement(collapsed, 0.5f, 1.2f) == vrpanel::None);
+    CHECK(!vrpanel::CentreOf(collapsed, vrpanel::Reset, cu, cv));
 
     // D028 walk speed slider (cells of 10 % from 50 to 200) and snap turn buttons.
     vrpanel::Model loco;
     loco.expanded = true;
-    const float vBar = 577.f / vrpanel::ExpandedHeight, vSnap = 713.f / vrpanel::ExpandedHeight;
-    CHECK(vrpanel::HitElement(loco, 0.03f, vBar) == vrpanel::SpeedFirst);
-    CHECK(vrpanel::HitElement(loco, 0.97f, vBar) == vrpanel::SpeedLast);
+    CHECK(vrpanel::CentreOf(loco, vrpanel::SpeedFirst, cu, cv));
+    const float vBar = cv;
+    CHECK(vrpanel::HitElement(loco, 0.02f, vBar) == vrpanel::SpeedFirst);
+    CHECK(vrpanel::HitElement(loco, 0.48f, vBar) == vrpanel::SpeedLast);
     CHECK(vrpanel::WalkSpeedOf(vrpanel::SpeedFirst) == 50 && vrpanel::WalkSpeedOf(vrpanel::SpeedLast) == 200);
-    CHECK(vrpanel::WalkSpeedOf(vrpanel::HitElement(loco, 0.55f, vBar)) == 130);
     CHECK(vrpanel::WalkSpeedOf(vrpanel::Header) == -1);
-    vrpanel::ClickResult lr = vrpanel::Click(loco, vrpanel::HitElement(loco, 0.97f, vBar));
+    vrpanel::ClickResult lr = vrpanel::Click(loco, vrpanel::SpeedLast);
     CHECK(lr.walkSpeed == 200 && loco.walkSpeed == 200 && lr.aim == -1 && lr.fovea == -1 && lr.snap == -1);
     CHECK(vrpanel::Click(loco, vrpanel::SpeedLast).walkSpeed == -1);   // unchanged
-    CHECK(vrpanel::HitElement(loco, 0.1f, vSnap) == vrpanel::SnapOff);
-    CHECK(vrpanel::HitElement(loco, 0.37f, vSnap) == vrpanel::Snap30);
-    CHECK(vrpanel::HitElement(loco, 0.62f, vSnap) == vrpanel::Snap45);
-    CHECK(vrpanel::HitElement(loco, 0.9f, vSnap) == vrpanel::Snap60);
-    CHECK(vrpanel::HitElement(loco, 0.255f, vSnap) == vrpanel::None);   // gap between Off and 30
+    CHECK(vrpanel::CentreOf(loco, vrpanel::Snap30, cu, cv));
+    CHECK(vrpanel::HitElement(loco, 151.f / vrpanel::Width, cv) == vrpanel::None);   // gap between Off and 30
     lr = vrpanel::Click(loco, vrpanel::Snap45);
     CHECK(lr.snap == 45 && loco.snapDeg == 45 && lr.walkSpeed == -1);
     CHECK(vrpanel::Click(loco, vrpanel::SnapOff).snap == 0 && loco.snapDeg == 0);
     vrpanel::Model locoCollapsed;
     CHECK(vrpanel::Click(locoCollapsed, vrpanel::Snap60).snap == -1 && locoCollapsed.snapDeg == 0);   // collapsed: ignored
-    loco.walkSpeed = 140; loco.snapDeg = 30; loco.hover = vrpanel::SpeedFirst + 12;
+    loco.walkSpeed = 140; loco.snapDeg = 30; loco.hover = vrpanel::SpeedFirst + 12; loco.turnSpeed = 70; loco.screenDeg = 52;
     CHECK(vrpanel::Render(loco, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-locomotion.bmp").c_str()));
-    CHECK(rgba[(size_t(577) * vrpanel::Width + 40) * 4 + 3] > 200);    // slider drawn
-    CHECK(rgba[(size_t(713) * vrpanel::Width + 100) * 4 + 3] > 200);   // snap buttons drawn
+    CHECK(rgba[(size_t(381) * vrpanel::Width + 40) * 4 + 3] > 200);    // walk slider drawn
+    CHECK(rgba[(size_t(517) * vrpanel::Width + 80) * 4 + 3] > 200);    // snap buttons drawn
+    CHECK(rgba[(size_t(653) * vrpanel::Width + 40) * 4 + 3] > 200);    // turn slider drawn
     vrsettings::SetWalkSpeedPercent(400);
     CHECK(vrsettings::WalkSpeedPercent() == 200);
     vrsettings::SetWalkSpeedPercent(10);
@@ -157,6 +177,100 @@ int main(int argc, char** argv)
     CHECK(vrsettings::AimMode() == vrsettings::AimController);
     vrsettings::SetAimMode(-3);
     CHECK(vrsettings::AimMode() == vrsettings::AimGame);
+
+    // D032 persistence: strict parse over the INI values, serialise round trip, Load layering, save, reset.
+    {
+        vrsettings::Values base;   // aim 0, fovea 0, walk 100, snap 0, turn 100, screen 52
+        std::vector<std::string> rejected;
+        vrsettings::Values v = vrsettings::ParseOver(base, "[RaptureVR]\r\nVrAimMode=1\r\nVrWalkSpeed=150\r\n; comment\r\nVrSnapTurnDeg=45\r\n", &rejected);
+        CHECK(v.aim == 1 && v.walk == 150 && v.snap == 45 && v.turn == 100 && v.screen == 52 && rejected.empty());
+        rejected.clear();
+        v = vrsettings::ParseOver(base,
+                                  "VrAimMode=7\nVrWalkSpeed=155\nVrSnapTurnDeg=40\nVrTurnSpeed=abc\nXrScreenFovDegrees=12x\n"
+                                  "FoveatedRendering=\nUnknownKey=3\njunk line\nVrTurnSpeed=999999999\nXrScreenFovDegrees=95\n",
+                                  &rejected);
+        CHECK(v == base && rejected.size() == 10);                      // every malformed / out-of-range line ignored
+        v = vrsettings::ParseOver(base, "\xEF\xBB\xBF" "VrTurnSpeed = 80 \nXrScreenFovDegrees=38\nFoveatedRendering=2", &rejected);
+        CHECK(v.turn == 80 && v.screen == 38 && v.fovea == 2);           // BOM, spaces, no final newline
+        vrsettings::Values all{2, 1, 70, 60, 190, 46};
+        CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)) == all);
+        CHECK(vrsettings::Valid("VrTurnSpeed", 50) && !vrsettings::Valid("VrTurnSpeed", 40) && !vrsettings::Valid("VrTurnSpeed", 105));
+        CHECK(vrsettings::Valid("XrScreenFovDegrees", 20) && !vrsettings::Valid("XrScreenFovDegrees", 91) && !vrsettings::Valid("Nope", 1));
+
+        const std::filesystem::path dir = std::filesystem::path(argc > 1 ? argv[1] : ".") / L"persist";
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir, ec);
+        const std::filesystem::path ini = dir / L"RaptureVR.ini", user = dir / L"user" / L"settings.ini";
+        auto writeText = [](const std::filesystem::path& path, const char* text) {
+            FILE* f{};
+            if (_wfopen_s(&f, path.c_str(), L"wb") || !f) return false;
+            fputs(text, f);
+            fclose(f);
+            return true;
+        };
+        const std::string iniText = "[RaptureVR]\r\nVrAimMode=1\r\nVrWalkSpeed=120\r\nVrSnapTurnDeg=30\r\nXrScreenFovDegrees=38\r\nVrSettingsFile=" +
+                                    user.string() + "\r\n";
+        CHECK(writeText(ini, iniText.c_str()));
+        // No user file: INI values.
+        std::string log;
+        vrsettings::Load(ini, &log);
+        CHECK(vrsettings::AimChoice() == 1 && vrsettings::WalkSpeedPercent() == 120 && vrsettings::SnapTurnDeg() == 30 &&
+              vrsettings::TurnSpeedPercent() == 100 && vrsettings::ScreenFovDeg() == 38 && log.find("absent") != std::string::npos);
+        CHECK(vrsettings::UserFile() == user);
+        // Panel changes, saved, reloaded in a "new process" (Load again) -> kept over the INI.
+        vrsettings::SetAimChoice(0); vrsettings::SetAimMode(0);
+        vrsettings::SetWalkSpeedPercent(180); vrsettings::SetSnapTurnDeg(0); vrsettings::SetTurnSpeedPercent(60); vrsettings::SetScreenFovDeg(54);
+        std::string err;
+        CHECK(vrsettings::SaveUser(&err) && std::filesystem::exists(user) && !std::filesystem::exists(user.wstring() + L".tmp"));
+        vrsettings::SetWalkSpeedPercent(100);
+        vrsettings::Load(ini, &log);
+        CHECK(vrsettings::AimChoice() == 0 && vrsettings::AimMode() == 0 && vrsettings::WalkSpeedPercent() == 180 && vrsettings::SnapTurnDeg() == 0 &&
+              vrsettings::TurnSpeedPercent() == 60 && vrsettings::ScreenFovDeg() == 54 && log.find("loaded") != std::string::npos);
+        CHECK(vrsettings::Defaults().walk == 120 && vrsettings::Defaults().aim == 1);
+        // A damaged user file: the bad lines fall back to the INI, the good ones stay.
+        CHECK(writeText(user, "VrWalkSpeed=9000\nVrTurnSpeed=70\nVrAimMode=head\n"));
+        vrsettings::Load(ini, &log);
+        CHECK(vrsettings::WalkSpeedPercent() == 120 && vrsettings::TurnSpeedPercent() == 70 && vrsettings::AimChoice() == 1 &&
+              log.find("ignored 'VrWalkSpeed=9000'") != std::string::npos);
+        // Binary junk: INI values.
+        CHECK(writeText(user, "\x01\x02\xff\xfe=\x7f\n\n=5\n"));
+        vrsettings::Load(ini, &log);
+        CHECK(vrsettings::Choices() == vrsettings::Defaults());
+        // Reset: INI values and the file removed; a second reset with no file is fine.
+        vrsettings::SetTurnSpeedPercent(150);
+        CHECK(vrsettings::SaveUser(&err));
+        CHECK(vrsettings::ResetToDefaults(&err) && !std::filesystem::exists(user) && vrsettings::Choices() == vrsettings::Defaults());
+        CHECK(vrsettings::ResetToDefaults(&err));
+        // Unwritable path (a directory where the file should be): save fails, values unchanged.
+        std::filesystem::create_directories(user, ec);
+        vrsettings::SetTurnSpeedPercent(90);
+        CHECK(!vrsettings::SaveUser(&err) && vrsettings::TurnSpeedPercent() == 90);
+        vrsettings::SetForTest(vrsettings::Values{}, {});   // nothing below touches a settings file
+        std::filesystem::remove_all(dir, ec);
+    }
+
+    // E042 DirectInput mouse injection: pending laser movement becomes DIMOFS_X / DIMOFS_Y records after the real ones.
+    {
+        struct Rec { DWORD ofs, data, time, seq; UINT_PTR app; };
+        Rec buffer[4]{};
+        buffer[0] = {8, 0x80, 1, 41, 0};   // a real button record
+        DWORD count = 1;
+        dimouse::AddMove(5, -3);
+        dimouse::InjectForTest(buffer, sizeof(Rec), count, 4);
+        CHECK(count == 3 && buffer[1].ofs == 0 && static_cast<long>(buffer[1].data) == 5 && buffer[2].ofs == 4 &&
+              static_cast<long>(buffer[2].data) == -3 && buffer[0].ofs == 8);
+        count = 0;
+        dimouse::InjectForTest(buffer, sizeof(Rec), count, 4);
+        CHECK(count == 0);                                           // consumed once
+        dimouse::AddMove(500, 0);                                    // clamped, Y zero -> one record
+        dimouse::InjectForTest(buffer, sizeof(Rec), count, 4);
+        CHECK(count == 1 && static_cast<long>(buffer[0].data) == 64);
+        count = 4;
+        dimouse::AddMove(1, 1);
+        dimouse::InjectForTest(buffer, sizeof(Rec), count, 4);       // full buffer: nothing written past capacity
+        CHECK(count == 4);
+    }
 
     // Import slot check on this test's own import of user32!GetCursorPos.
     POINT p{};

@@ -13,6 +13,7 @@
 #include "xr_laser.h"
 #include "xr_icon.h"
 #include "foveation.h"
+#include "vr_settings.h"
 #include <atomic>
 #include <wrl/client.h>
 #include <array>
@@ -434,7 +435,8 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         layer.subImage.swapchain=state.chains[eye];
         layer.subImage.imageRect.extent={static_cast<int32_t>(state.width),static_cast<int32_t>(state.height)};
         layer.pose.orientation.w=1; layer.pose.position.z=-2;
-        layer.size.height=4.f*std::tan(state.screenFovDeg*0.5f*3.14159265f/180.f);
+        // E042: size from vr_settings (INI XrScreenFovDegrees, user file, VR panel); same clamp as screenFovDeg.
+        layer.size.height=4.f*std::tan(static_cast<float>(vrsettings::ScreenFovDeg())*0.5f*3.14159265f/180.f);
         layer.size.width=layer.size.height*state.width/state.height;
         headers[eye]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer);
     }

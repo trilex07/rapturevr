@@ -40,6 +40,8 @@ void SetPointerMode(bool on);
 bool PointerTrigger();
 // E031: true once after both thumbsticks were clicked together (L3+R3 = recentre).
 bool TakeRecentre();
+// E042: the VR panel's "Recentre view" button: the same recentre as L3+R3 on the next frame (any thread).
+void RequestRecentre();
 // D027 eye-tracked foveation: before Create, whether the instance enabled XR_EXT_eye_gaze_interaction.
 // Then a gaze pose action joins this action set (one attach per session).
 void EnableGaze(bool on);
