@@ -103,6 +103,7 @@ long viewCallerHits[4]{};
 // E027 A/B (VrAbHotkeys): live switches, main thread only. cullLive gates the view breakpoint's swap.
 bool cullLive{true};
 bool cullFovLive{};            // the requested cl_fov is in place (SetCullFov succeeded)
+std::atomic<bool> cullFovFailed{false};   // E041: SetCullFov refused; the cutscene rule then stays off
 float cullFovOriginal{};       // the game's cl_fov before the first SetCullFov
 void* cullFovVar{};            // the cl_fov ICVar
 std::uint8_t* cullFovStore{};  // float written by the direct store (null when Set itself applied it)
@@ -126,6 +127,19 @@ std::atomic<float> lastCentreFov{0.f};   // centre (culling) camera vertical FOV
 float recentViews[12][16]{};
 unsigned recentNext{};
 int diagReports{};
+
+// E041: scene frames and cutscene detection.
+std::atomic<unsigned> sceneFrames{0};   // main thread: +1 per frame in which the stereo scene function set both eye cameras
+unsigned sceneSeen{};                   // present thread: last value TakeSceneFrame saw
+std::atomic<bool> cutscene{false};      // a scripted camera owns the view: eye cameras are left to the engine
+std::atomic<bool> setCameraHooked{false};  // until the SetCamera hook is in, TakeSceneFrame reports a scene for every frame
+int cutCandidate{}, cutClear{};         // main thread: consecutive frames for / against the cutscene signal
+long cutFrames{}, cutEnters{}, cutLeaves{};
+float cutFovDeg{};                      // centre camera FOV of the last frame (degrees)
+// View-update breakpoint diagnostics (main thread): the view object in r15 (`mov rcx,[r15+0x18]` = its system).
+const void* activeView{};
+long viewSwitches{};
+int viewLogs{};
 
 vrm::Q ToQ(const XrQuaternionf& q) { return vrm::Normalize({q.w, q.x, q.y, q.z}); }
 vrm::V3 ToV(const XrVector3f& v) { return {v.x, v.y, v.z}; }
@@ -294,6 +308,38 @@ void PollAbKeys()
     }
 }
 
+// E041: the game's own camera FOV leaves the forced cl_fov (VrCullFovDegrees) only while a Track View
+// camera drives the view (intro: Camera1 60 deg, Camera_player_blend 52 deg; levels: 60/80 deg). Main thread,
+// once per scene frame (left eye). Enter after 3 frames, leave after 15 (hysteresis against single frames).
+void UpdateCutscene(float centreFovRad)
+{
+    cutFovDeg = centreFovRad * 57.29578f;
+    if (!options.cutsceneScreen) return;
+    if (options.cullFov <= 0 || cullFovFailed.load()) {   // no forced cl_fov: no signal, rule off
+        if (cutscene.load()) { cutscene.store(false); ++cutLeaves; Log("vrcam-cut: rule off (cl_fov not forced)\n"); }
+        return;
+    }
+    // Until cl_fov is forced, gameplay and a sequence cannot be told apart (the game's own 52 deg equals the intro's
+    // blend camera): the frames stay on the cinema screen (level load: the loading card over the first scene frames).
+    const bool candidate = !cullFovLive || std::fabs(cutFovDeg - options.cullFov) > 1.0f;
+    if (candidate) {
+        cutClear = 0;
+        if (!cutscene.load() && (++cutCandidate >= 3 || !cullFovLive)) {   // not forced yet: from the first scene frame
+            cutscene.store(true); ++cutEnters; cutCandidate = 0;
+            Log("vrcam-cut: ENTER cutscene (game camera FOV %.1f, cl_fov %.0f) view=%p tick=%llu: eye cameras left to the engine, cinema screen\n",
+                cutFovDeg, options.cullFov, activeView, GetTickCount64());
+        }
+    } else {
+        cutCandidate = 0;
+        if (cutscene.load() && ++cutClear >= 15) {
+            cutscene.store(false); ++cutLeaves; cutClear = 0;
+            Log("vrcam-cut: LEAVE cutscene (game camera FOV %.1f) view=%p tick=%llu: head-tracked eyes again\n",
+                cutFovDeg, activeView, GetTickCount64());
+        }
+    }
+    if (cutscene.load()) ++cutFrames;
+}
+
 void __fastcall HookSetCamera(void* renderer, void* camera)
 {
     const auto ret = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
@@ -312,6 +358,16 @@ void __fastcall HookSetCamera(void* renderer, void* camera)
         if (eye == 0) {
             PollAbKeys();
             if (viewPoseFresh) viewPoseFresh = false; else AcquirePose();
+            UpdateCutscene(F(centre, camFov));
+        } else {
+            sceneFrames.fetch_add(1);
+        }
+        if (cutscene.load()) {
+            // E041: the engine's own stereo eyes of the scripted camera; xr_screen shows them on the cinema screen.
+            if (eye == 1) gameCentreValid = false;
+            aimActive = false;
+            originalSetCamera(renderer, camera);
+            return;
         }
         if (eye == 0) {
             // VrAimMode (vr_aim.cpp): sees the game's own camera every frame; in aim modes it writes the
@@ -390,7 +446,28 @@ LONG CALLBACK ViewBreakpoint(EXCEPTION_POINTERS* info)
         info->ContextRecord->Rip != reinterpret_cast<DWORD64>(exe + rvaViewCallInsn)) return EXCEPTION_CONTINUE_SEARCH;
     CONTEXT* c = info->ContextRecord;
     viewCallers[0] = rvaViewCallInsn; ++viewCallerHits[0];
-    if (c->Rdx && cullLive && RotateViewCamera(reinterpret_cast<const void*>(c->Rdx))) c->Rdx = reinterpret_cast<DWORD64>(viewCopy);
+    const void* view = reinterpret_cast<const void*>(c->R15);
+    if (view != activeView) {
+        // E041 diagnostic: which view object the game updates (gameplay vs Track View camera).
+        ++viewSwitches;
+        if (viewLogs < 40) {
+            ++viewLogs;
+            std::uint32_t d[24]{};
+            float cam[13]{};
+            bool okView = true, okCam = true;
+            __try { std::memcpy(d, view, sizeof d); } __except (EXCEPTION_EXECUTE_HANDLER) { okView = false; }
+            __try { if (c->Rdx) std::memcpy(cam, reinterpret_cast<const void*>(c->Rdx), sizeof cam); else okCam = false; } __except (EXCEPTION_EXECUTE_HANDLER) { okCam = false; }
+            Log("vrcam-view: view object %p -> %p (switch %ld) tick=%llu camera fov=%.1f pos=(%.2f %.2f %.2f)%s dwords:",
+                activeView, view, viewSwitches, GetTickCount64(), okCam ? cam[12] * 57.29578f : 0.f, cam[3], cam[7], cam[11], okCam ? "" : " (camera unreadable)");
+            if (okView) for (int i = 0; i < 24; ++i) Log(" %08X", d[i]); else Log(" unreadable");
+            Log("\n");
+        }
+        activeView = view;
+    }
+    if (cutscene.load()) {   // E041: culling/streaming with the scripted camera itself
+        if (!viewPoseFresh) { AcquirePose(); viewPoseFresh = true; }
+        gameCentreValid = false;
+    } else if (c->Rdx && cullLive && RotateViewCamera(reinterpret_cast<const void*>(c->Rdx))) c->Rdx = reinterpret_cast<DWORD64>(viewCopy);
     c->Dr6 = 0;
     c->EFlags |= 0x10000;   // RF: execute the instruction without trapping again
     return EXCEPTION_CONTINUE_EXECUTION;
@@ -487,15 +564,15 @@ void SetCullFov()
     // order; Set(int) at +0x38 is seen in live code). Refuse unless GetFVal reads back the value.
     void* console{};
     std::memcpy(&console, exe + rvaConsoleGlobal, 8);
-    if (!console) { Log("vrcam: console missing; cl_fov unchanged\n"); return; }
+    if (!console) { Log("vrcam: console missing; cl_fov unchanged\n"); cullFovFailed = true; return; }
     using GetCVarFn = void*(__fastcall*)(void*, const char*);
     using GetFValFn = float(__fastcall*)(void*);
     using SetFloatFn = void(__fastcall*)(void*, float);
     void* var = (*reinterpret_cast<GetCVarFn**>(console))[0xB8 / 8](console, "cl_fov");
-    if (!var) { Log("vrcam: cl_fov not found\n"); return; }
+    if (!var) { Log("vrcam: cl_fov not found\n"); cullFovFailed = true; return; }
     void** table = *reinterpret_cast<void***>(var);
     const float before = reinterpret_cast<GetFValFn>(table[0x20 / 8])(var);
-    if (!(before > 10 && before < 170)) { Log("vrcam: cl_fov=%g unexpected; unchanged\n", before); return; }
+    if (!(before > 10 && before < 170)) { Log("vrcam: cl_fov=%g unexpected; unchanged\n", before); cullFovFailed = true; return; }
     if (cullFovOriginal == 0) cullFovOriginal = before;
     cullFovVar = var;
     reinterpret_cast<SetFloatFn>(table[0x40 / 8])(var, options.cullFov);
@@ -531,6 +608,7 @@ void SetCullFov()
     }
     if (!target || (count == 0 && pointerHits != 1)) {
         Log("vrcam: cl_fov direct store refused (%d fields, %d pointed-to floats)\n", count, pointerHits);
+        cullFovFailed = true;
         return;
     }
     const float requested = options.cullFov;
@@ -543,6 +621,7 @@ void SetCullFov()
     } else {
         std::memcpy(target, &after, 4);
         Log("vrcam: cl_fov direct store (%s var+0x%X) not read back (%g); restored %g\n", count ? "field" : "via pointer", found, check, after);
+        cullFovFailed = true;
     }
 }
 
@@ -572,6 +651,7 @@ DWORD WINAPI Install(LPVOID)
     if (!PatchSlot(table + slotSetCamera / 8, exe + rvaSetCamera, reinterpret_cast<void*>(&HookSetCamera))) {
         Log("vrcam: slot +0x178 not as expected; observer only\n"); return 0;
     }
+    setCameraHooked.store(true);
     Log("vrcam: armed rotation=%d runtimeFov=%d symmetricFov=%d position=%d worldScale=%.3f predictFrames=%d\n",
         options.rotation, options.runtimeFov, options.symmetricFov, options.position, options.worldScale, options.predictFrames);
     if (options.abHotkeys) Log("vrcam-ab: live A/B on (Ctrl+F1 fov mode, Ctrl+F2 6DoF, Ctrl+F3 culling follow, Ctrl+F4 cl_fov, Ctrl+F5 capture, Ctrl+F12 end)\n");
@@ -604,7 +684,8 @@ DWORD WINAPI Install(LPVOID)
         }
     }
 #endif
-    if (options.cullFov > 0) { Sleep(20000); SetCullFov(); }
+    // E041: with the cutscene rule the frames stay on the cinema screen until cl_fov is forced, so force it sooner.
+    if (options.cullFov > 0) { Sleep(options.cutsceneScreen ? 5000 : 20000); SetCullFov(); }
     return 0;
 }
 }
@@ -619,11 +700,21 @@ void Arm(const std::filesystem::path& log, const Options& o)
 
 #ifdef RAPTURE_OPENXR
 void RequestRecentre() { recentreRequest.store(true); }
+bool CutsceneActive() { return cutscene.load(); }
+bool TakeSceneFrame()
+{
+    if (!setCameraHooked.load()) return true;
+    const unsigned n = sceneFrames.load();
+    const bool scene = n != sceneSeen;
+    sceneSeen = n;
+    return scene;
+}
 
 bool TakeRenderedViews(XrPosef pose[2], XrFovf fov[2], bool ok[2])
 {
+    const bool cut = cutscene.load();   // E041: a stale ring entry must not bring the projection layer back
     for (int eye = 0; eye < 2; ++eye) {
-        ok[eye] = matchedThisFrame[eye];
+        ok[eye] = matchedThisFrame[eye] && !cut;
         if (ok[eye]) { pose[eye] = matched[eye].pose; fov[eye] = matched[eye].fov; }
         matchedThisFrame[eye] = false;
     }
@@ -667,6 +758,11 @@ bool TakeRenderedViews(XrPosef pose[2], XrFovf fov[2], bool ok[2])
             for (int k = 0; k < 4 && viewCallers[k]; ++k) { Log(" %X:%ld", viewCallers[k], viewCallerHits[k]); viewCallerHits[k] = 0; }
             Log("\n");
         }
+        if (options.cutsceneScreen || viewSwitches)
+            Log("vrcam-cut: active=%d frames=%ld enters=%ld leaves=%ld fovDeg=%.1f cl_fov=%.0f(%s) view=%p viewSwitches=%ld\n",
+                cutscene.load() ? 1 : 0, cutFrames, cutEnters, cutLeaves, cutFovDeg, options.cullFov, cullFovLive ? "live" : "not set",
+                activeView, viewSwitches);
+        cutFrames = 0;
         Log("vrcam: built=%ld centreMismatch=%ld noPose=%ld rtCalls=%ld matchedL=%ld matchedR=%ld framesBoth=%ld framesOne=%ld bestMiss=%.5f conventionCols=%ld conventionRows=%ld\n",
             stats.built, stats.centreMismatch, stats.noPose, stats.rtCalls, stats.rtMatched[0], stats.rtMatched[1],
             stats.submitted, stats.submittedPartial, stats.bestMiss, stats.convention[0], stats.convention[1]);
