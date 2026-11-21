@@ -24,7 +24,8 @@
 
 namespace pad {
 struct Options {
-    bool log{};
+    bool log{};      // arms the IAT pass-through hook (the name is historical)
+    bool report{true};  // E040: the 10 s "pad: polls=..." report (PadLog=1)
     bool noPitch{};
     bool steps{};
 };

@@ -6,6 +6,9 @@ namespace xrdiag {
 // this is not tracked world rendering or a finished VR mode.
 void Enable(const std::filesystem::path& log);
 void Present(IDXGISwapChain* chain);
+// E040/D030: the OpenXR runtime's recommended per-eye size (xrEnumerateViewConfigurationViews, PRIMARY_STEREO),
+// known once the instance/system exist (first stereo Present). Thread-safe; false until then.
+bool RecommendedEyeSize(unsigned& width, unsigned& height);
 }
 #ifdef RAPTURE_OPENXR
 #ifndef XR_NO_PROTOTYPES

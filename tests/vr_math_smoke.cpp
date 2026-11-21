@@ -1,5 +1,6 @@
 // L1 checks for src/vr_math.h: basis change, yaw split, matrix round trip, eye offsets.
 #include "vr_math.h"
+#include "render_size.h"
 #include <cstdio>
 
 using namespace vrm;
@@ -115,6 +116,21 @@ int main()
             std::printf("FAIL plausibility bounds\n");
             ++failures;
         }
+    }
+    // E040/D030: render size from the runtime recommendation: 16:9, equal pixel count x scale^2, multiples of 8.
+    {
+        const auto at = [&](unsigned w, unsigned h, double scale, int ew, int eh, const char* what) {
+            const rsize::Size s = rsize::FromRecommended(w, h, scale);
+            if (s.width != ew || s.height != eh) { std::printf("FAIL %s: %dx%d vs %dx%d\n", what, s.width, s.height, ew, eh); ++failures; }
+        };
+        at(2676, 2728, 1.0, 3600, 2024, "psvr2 100%");          // 7.30 Mpx -> 3598x2026 -> multiples of 8
+        at(1892, 1929, 1.0, 2544, 1432, "psvr2 ~50%");          // close to the tested 2560x1440
+        at(2676, 2728, 0.7, 2520, 1416, "render scale 0.7");
+        at(2676, 2728, 9.0, 3600, 2024, "scale out of range -> 1.0");
+        at(300, 300, 1.0, 968, 544, "minimum height 540 -> 544");
+        at(0, 2728, 1.0, 0, 0, "no recommendation");
+        if (rsize::ParseScale(L"0.75") != 0.75 || rsize::ParseScale(L"abc") != 1.0 || rsize::ParseScale(L"5") != 1.0 ||
+            rsize::ParseScale(L"") != 1.0) { std::printf("FAIL RenderScale parsing\n"); ++failures; }
     }
     std::printf(failures ? "vr_math: %d failures\n" : "vr_math: all checks passed\n", failures);
     return failures ? 1 : 0;

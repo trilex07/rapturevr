@@ -17,3 +17,18 @@ ctest --test-dir build -C Release --output-on-failure
 Candidate: `build/Release/dinput8.dll`. Smoke test creates a real system DirectInput interface and releases it. This proves forwarding in a separate host, not in-game acceptance.
 
 Do not install KCD1VR binaries or camera hooks into Rapture. `config/stereo-probe.cfg` is an isolated, untested experiment; do not merge it into stock configuration. See stage-0 playtest for deployment/restore requirements. Game folder remains untouched at this checkpoint.
+
+## Install / uninstall (E040, D030)
+Build with OpenXR (`-DRAPTURE_XR_TOOLS=ON -DOPENXR_SDK=<sdk>`), close the game, start the game once without the mod if `Saved Games\Rapture\game.cfg` does not exist yet, then:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/install.ps1
+```
+
+After that, start the game from Steam as usual (SteamVR running, headset on): it starts in VR with `config/RaptureVR.vr-camera.ini` as `Bin64\RaptureVR.ini`. The eye size follows the SteamVR resolution slider (16:9 at the recommended pixel count, `RenderScale` in the INI, `ForceRenderWidth/Height` to pin a size); a slider change applies at the next start. Undo, hash-verified:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/uninstall.ps1
+```
+
+`tools/install.ps1 -Status` shows the state. Lab runs (`tools/run-trace.ps1`, `tools/deploy.ps1`) refuse while the mod is installed.

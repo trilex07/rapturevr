@@ -1,4 +1,5 @@
 #include "window_size.h"
+#include "render_size.h"
 #include <windows.h>
 #include <atomic>
 #include <cstdarg>
@@ -12,6 +13,9 @@ namespace {
 constexpr std::uintptr_t rvaConsoleGlobal = 0x1EBCDA8;
 std::filesystem::path logPath;
 int wantW{}, wantH{};
+// E040/D030: size from the OpenXR runtime's recommendation (query set) instead of fixed INI values.
+bool (*runtimeQuery)(unsigned&, unsigned&){};
+double runtimeScale{1.0};
 HWND window{};
 WNDPROC originalProc{};
 std::atomic<long> minMaxCalls{0}, sizeMessages{0};
@@ -90,6 +94,18 @@ DWORD WINAPI Watch(LPVOID)
     for (int i = 0; i < 600 && !f.best; ++i) { Sleep(500); EnumWindows(EnumProc, reinterpret_cast<LPARAM>(&f)); }
     if (!f.best) { Log("winsize: game window never appeared\n"); return 0; }
     window = f.best;
+    if (runtimeQuery) {
+        // The XR instance/system exist only after the first stereo Present (xr_screen), i.e. after the engine has
+        // created its renderer at the game.cfg size; the size is therefore applied as a resize (D030).
+        unsigned recW{}, recH{};
+        const DWORD start = GetTickCount();
+        while (!runtimeQuery(recW, recH) && GetTickCount() - start < 180000) Sleep(250);
+        if (!recW || !recH) { Log("render-size: runtime recommendation not available after 180 s; keeping the game's size\n"); return 0; }
+        const rsize::Size size = rsize::FromRecommended(recW, recH, runtimeScale);
+        wantW = size.width; wantH = size.height;
+        Log("render-size: source=runtime recommended %ux%u per eye, RenderScale=%.2f -> %dx%d (16:9, same pixel count x scale^2) after %lu ms\n",
+            recW, recH, runtimeScale, wantW, wantH, GetTickCount() - start);
+    }
     originalProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Proc)));
     RECT rc{};
     GetClientRect(window, &rc);
@@ -107,7 +123,8 @@ DWORD WINAPI Watch(LPVOID)
                 cw, ch, w, h, sizeMessages.load(), lastSizeW.load(), lastSizeH.load(), minMaxCalls.load());
             lastCw = cw; lastCh = ch; lastVw = w; lastVh = h;
         }
-        const bool small = cw < wantW || ch < wantH || (w > 0 && w < wantW) || (h > 0 && h < wantH);
+        // Any difference (also larger: a lower SteamVR slider than the size game.cfg kept from the last run).
+        const bool small = cw != wantW || ch != wantH || (w > 0 && w != wantW) || (h > 0 && h != wantH);
         if (small && vw && vh && attempts < 3 && GetTickCount() - lastAttempt > 8000) {
             ++attempts; lastAttempt = GetTickCount();
             int ow, oh;
@@ -128,6 +145,16 @@ void Arm(const std::filesystem::path& log, int width, int height)
     logPath = log;
     wantW = width; wantH = height;
     if (width < 64 || height < 64) return;
+    Log("render-size: source=ini ForceRenderWidth/ForceRenderHeight %dx%d (explicit override)\n", width, height);
+    if (HANDLE thread = CreateThread(nullptr, 0, Watch, nullptr, 0, nullptr)) CloseHandle(thread);
+}
+
+void ArmFromRuntime(const std::filesystem::path& log, double scale, bool (*query)(unsigned&, unsigned&))
+{
+    logPath = log;
+    if (!query) return;
+    runtimeQuery = query;
+    runtimeScale = scale;
     if (HANDLE thread = CreateThread(nullptr, 0, Watch, nullptr, 0, nullptr)) CloseHandle(thread);
 }
 }

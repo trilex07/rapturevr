@@ -26,6 +26,7 @@
 #include "vr_settings.h"
 #include "foveation.h"
 #include "window_size.h"
+#include "render_size.h"
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -694,6 +695,17 @@ void Diagnose()
                 const int forceW = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"ForceRenderWidth", 0, ini.c_str()));
                 const int forceH = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"ForceRenderHeight", 0, ini.c_str()));
                 if (forceW > 0 && forceH > 0) { winsize::Arm(logPath, forceW, forceH); fprintf(file, "winsize: requested %dx%d\n", forceW, forceH); }
+#ifdef RAPTURE_OPENXR
+                // E040/D030: no explicit size -> derive it from the OpenXR runtime's recommended eye size (SteamVR
+                // resolution slider), 16:9 at equal pixel count x RenderScale^2, applied as a resize once XR is up.
+                else if (xrScreen && GetPrivateProfileIntW(L"RaptureVR", L"RenderSizeFromRuntime", 0, ini.c_str())) {
+                    wchar_t scaleText[32]{};
+                    GetPrivateProfileStringW(L"RaptureVR", L"RenderScale", L"1.0", scaleText, 32, ini.c_str());
+                    const double scale = rsize::ParseScale(scaleText);
+                    winsize::ArmFromRuntime(logPath, scale, &xrdiag::RecommendedEyeSize);
+                    fprintf(file, "winsize: size from the OpenXR runtime requested (RenderScale=%.2f); applied after XR init\n", scale);
+                }
+#endif
             }
 #ifdef RAPTURE_OPENXR
             // E036: the game's interaction prompt at the draw level (diagnostic trace / own-icon signal / hiding).
@@ -750,7 +762,12 @@ void Diagnose()
             // E029: gamepad pass-through log / pitch lock / synthetic steps (IAT, verified), and HUD console variables held.
             if (!safeMode) {
                 pad::Options padOptions;
-                padOptions.log = GetPrivateProfileIntW(L"RaptureVR", L"PadLog", 0, ini.c_str()) != 0;
+                // E040: the pad hook is armed by PadLog (diagnostic report every 10 s) or by the features that need it
+                // (XrPad, PadNoPitch), so the shipped profile can leave the report off.
+                padOptions.report = GetPrivateProfileIntW(L"RaptureVR", L"PadLog", 0, ini.c_str()) != 0;
+                padOptions.log = padOptions.report ||
+                                 GetPrivateProfileIntW(L"RaptureVR", L"XrPad", 0, ini.c_str()) != 0 ||
+                                 GetPrivateProfileIntW(L"RaptureVR", L"PadNoPitch", 0, ini.c_str()) != 0;
                 padOptions.noPitch = GetPrivateProfileIntW(L"RaptureVR", L"PadNoPitch", 0, ini.c_str()) != 0;
                 padOptions.steps = GetPrivateProfileIntW(L"RaptureVR", L"PadSteps", 0, ini.c_str()) != 0;
                 if (padOptions.log) { fflush(file); pad::Arm(logPath, padOptions); }
