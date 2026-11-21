@@ -49,6 +49,44 @@ DWORD lastNudge{};
 bool nudgeSign{};
 long nudges{};
 std::atomic<DWORD> nudgeUntil{0};
+// E042 (e42-hover2/3): single movement events through the DirectInput mouse moved the selection in some cases only
+// (the first move never; in e42-hover3 not the second either). After each laser move the menu now gets movement for
+// 300 ms: +-2 px of alternating sign at most every 20 ms (net zero; the position comes from the hooked GetCursorPos).
+std::atomic<ULONGLONG> burstUntil{0}, lastBurst{0};
+std::atomic<bool> burstSign{false};
+std::atomic<long> bursts{0};
+// e42-hover4: with the burst, every laser move moved the selection except the first one after taking the menu (the
+// menu seems to switch from pad to mouse there and re-evaluate hover only on a later position change). 100 ms after
+// taking the menu the hooked position moves 1 px right, 100 ms later back (with movement), once per take.
+std::atomic<ULONGLONG> takeTick{0};
+std::atomic<int> jiggleStage{2};
+std::atomic<long> jiggleDx{0};   // the 1-px offset currently applied to clientX (Point compares without it)
+void Post(UINT message);
+void Jiggle()
+{
+    const int stage = jiggleStage.load();
+    if (stage >= 2) return;
+    const ULONGLONG since = GetTickCount64() - takeTick.load();
+    if (since < static_cast<ULONGLONG>(100 * (stage + 1))) return;
+    jiggleStage.store(stage + 1);
+    const long d = stage == 0 ? 1 : -1;
+    jiggleDx.fetch_sub(d);
+    clientX.fetch_add(d);
+    Post(WM_MOUSEMOVE);
+    dimouse::AddMove(d, 0);
+    if (stage == 1) Log("menu-pointer: 1-px position jiggle after taking the menu done (%llu ms)\n", since);
+}
+void Burst(bool moved)
+{
+    const ULONGLONG now = GetTickCount64();
+    if (moved) { burstUntil.store(now + 300); lastBurst.store(now); return; }   // the move itself was just queued
+    if (now >= burstUntil.load() || now - lastBurst.load() < 20) return;
+    lastBurst.store(now);
+    const bool sign = !burstSign.load();
+    burstSign.store(sign);
+    dimouse::AddMove(sign ? 2 : -2, 0);
+    bursts.fetch_add(1);
+}
 void Nudge(bool moved)
 {
     // e31-laser8: a single 1-px move per laser move was not enough; e31-laser7 (10 x 2 px over 300 ms) was.
@@ -139,17 +177,22 @@ void Point(float u, float v)
     const long x = static_cast<long>(cu * (client.right - 1) + 0.5f), y = static_cast<long>(cv * (client.bottom - 1) + 0.5f);
     const bool was = active.exchange(true);
     const bool di = dimouse::Hooked();   // E042: movement through the game's own DirectInput mouse instead of SendInput
-    if (was && x == clientX.load() && y == clientY.load()) { if (!di) Nudge(false); return; }
+    if (was && x == clientX.load() + jiggleDx.load() && y == clientY.load()) {
+        if (di) { Burst(false); Jiggle(); }
+        else Nudge(false);
+        return;
+    }
     const long dx = x - clientX.load(), dy = y - clientY.load();
     clientX.store(x);
     clientY.store(y);
+    jiggleDx.store(0);
     Post(WM_MOUSEMOVE);
     // The position is stored first, so the game's next mouse read (which then reads the hooked GetCursorPos) sees
     // the movement and the new position together. Real laser direction; at least one pixel.
-    if (di) dimouse::AddMove(dx ? dx : 1, dy);
+    if (di) { dimouse::AddMove(dx ? dx : 1, dy); Burst(true); }
     else Nudge(true);
-    if (!was) hud::SuspendCursorHide(true);
-    if (!was) Log("menu-pointer: laser takes the menu mouse at (%ld,%ld) tick=%llu\n", x, y, GetTickCount64());
+    if (!was) { hud::SuspendCursorHide(true); takeTick.store(GetTickCount64()); jiggleStage.store(0); jiggleDx.store(0); }
+    if (!was) Log("menu-pointer: laser takes the menu mouse at (%ld,%ld) via %s tick=%llu\n", x, y, di ? "DirectInput mouse" : "SendInput nudges", GetTickCount64());
     ++moves;
 }
 
@@ -166,7 +209,7 @@ void Release()
 {
     if (down.load()) Button(false);
     if (active.load()) hud::SuspendCursorHide(false);
-    if (active.exchange(false)) Log("menu-pointer: mouse handed back (moves=%ld clicks=%ld nudges=%ld) tick=%llu\n", moves, clicks, nudges, GetTickCount64());
+    if (active.exchange(false)) Log("menu-pointer: mouse handed back (moves=%ld clicks=%ld nudges=%ld bursts=%ld) tick=%llu\n", moves, clicks, nudges, bursts.load(), GetTickCount64());
 }
 
 bool Active() { return active.load(); }
