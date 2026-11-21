@@ -4,7 +4,7 @@
 
 ### Update 16:40 (2026-11-21) — play2 fixes: panel on a worker thread, eye size kept after Options, L2 on the left trigger (E047)
 - Panel render ~0.5 s -> ~20 ms and off the render thread; eye-size watcher for the whole session (3 attempts per mismatch); RenderScale 0.85; left trigger = L2 only (interact on the right trigger). ctest 17/17.
-- Second TDR (16:04:31) after the game's Options menu, same crash offset as play1; L3 reproduction attempt `e47-resize1` (repeated r_Width/r_Height flips with foveation) — result in the next update.
+- Second TDR (16:04:31) after the game's Options menu, same crash offset as play1; L3 `e47-resize1` (6 r_Width/r_Height flips with foveation 2, headset on but not worn): every flip restored to 2592x1456 by the watcher (13 re-requests), no TDR, no driver event — not reproduced at L3 (XR not composited). Installed build A47EB380 for the user's headset test.
 
 ### Update 14:10 (2026-11-21) — RaptureVR prepared for the TrilexModInstaller (E046)
 - Mod side: `GameCfgPreset=1` (mod edits game.cfg itself, original kept in %LOCALAPPDATA%\RaptureVR\gamecfg), static CRT, `plain-launch-check.ps1 -FilesOnly`. L3 `e46-files1` passed (preset applied, resize, XR up, game.cfg restored).
