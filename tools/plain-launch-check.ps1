@@ -52,7 +52,9 @@ function Focus-Game {
 }
 function Press-Enter {
     Focus-Game
-    [void][PlainLaunchInput]::SetCursorPos(0, 0); Start-Sleep -Milliseconds 200
+    # E056: no SetCursorPos(0,0) any more: the window is larger than the monitor (client origin off-screen), so (0,0) lies
+    # inside the game's menu; a manual Enter without moving the cursor started the level, the runner's 8 did not.
+    Start-Sleep -Milliseconds 200
     try { [PlainLaunchInput]::keybd_event(0x0D, 0x1C, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 400 }
     finally { [PlainLaunchInput]::keybd_event(0x0D, 0x1C, 2, [UIntPtr]::Zero) }
 }
@@ -81,16 +83,16 @@ try {
     "game pid=$ownedPid started $(Get-Date -Format T) commandLine=$cmd" | Tee-Object -FilePath (Join-Path $output 'launch.txt')
     Start-Sleep -Seconds 37
     $gameLog = Join-Path $gameRoot 'Game.log'
-    for ($a = 0; $a -lt 4; ++$a) {
-        if ((Get-Item $gameLog).LastWriteTime -gt $launched -and (Select-String $gameLog -Pattern 'Loading level' -Quiet)) { break }
+    for ($a = 0; $a -lt 8; ++$a) {
+        if ((Get-Item $gameLog).LastWriteTime -gt $launched -and (Select-String $gameLog -Pattern 'Loading level|Registering TPS Extensions|Serializing scenic route manager' -Quiet)) { break }
         Press-Enter; "START attempt=$a $(Get-Date -Format T)"; Start-Sleep -Seconds 8
     }
-    if (-not (Select-String $gameLog -Pattern 'Loading level' -Quiet)) { throw 'Level loading not confirmed.' }
+    if (-not (Select-String $gameLog -Pattern 'Loading level|Registering TPS Extensions|Serializing scenic route manager' -Quiet)) { throw 'Level loading not confirmed.' }
     $deadline = (Get-Date).AddSeconds(240 + $SceneSeconds); $stable = $null; $lastResume = (Get-Date).AddSeconds(-60)
     while ((Get-Date) -lt $deadline) {
         if (-not (Get-Process -Id $ownedPid -ErrorAction SilentlyContinue)) { throw 'Game exited before the scene window completed.' }
         $text = Get-Content $gameLog -Raw
-        $mmrm = $text.LastIndexOf('MMRM: done')
+        $mmrm = [Math]::Max($text.LastIndexOf('MMRM: done'), $text.LastIndexOf('Serializing scenic route manager'))   # E056: a save loads through Continue, no MMRM line
         $last = [regex]::Matches($text, 'e_Render = ([01])') | Select-Object -Last 1
         if ($mmrm -ge 0 -and $last -and $last.Groups[1].Value -eq '1') {
             if (-not $stable) { $stable = Get-Date; "running scene from $(Get-Date -Format T)" }

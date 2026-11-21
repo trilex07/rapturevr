@@ -1296,22 +1296,53 @@ struct ReadbackSlot {
     UINT rowPitch{}, depthPitch{};
     bool valid{}, served{};
     int staleStreak{};   // E054: consecutive frames served from the copy
+    UINT rows{128};      // E056: 128 (occlusion depth) or 32 (small RGBA8 readback)
+    int maxStale{2};     // E054: 2 for occlusion depth; E056: 8 for the small RGBA8 readback
+    bool tiny{};
 };
 struct ReadbackState {
-    bool enabled{};
-    ReadbackSlot slots[4];
+    bool enabled{}, tinyEnabled{};
+    ReadbackSlot slots[8];
     long fresh{}, stale{}, blocked{}, forced{};
+    long tinyFresh{}, tinyStale{}, tinyForced{};
+    // E056 ReadbackDepthMode: 0 = E054 (max 2 stale, then wait), 1 = never wait (D017 as first built), 2 = never wait and
+    // hand the engine a constant depth (ReadbackDepthFar) = nothing occluded by this readback.
+    int depthMode{};
+    float farValue{1.f};
+    float winMin{1e30f}, winMax{-1e30f};
+    float top{}, bottom{};   // last fresh sample at the top row (sky outdoors) and the bottom row (ground)
 } readback;
 
-bool IsOcclusionReadback(ID3D11Resource* resource)
+void NoteDepth(ReadbackSlot* slot)
+{
+    if (slot->tiny) return;
+    const size_t floatsPerRow = slot->rowPitch / 4;
+    for (UINT y = 0; y < slot->rows; ++y) {
+        const float* row = reinterpret_cast<const float*>(slot->copy.data()) + y * floatsPerRow;
+        for (UINT x = 0; x < 256; ++x) { const float v = row[x]; if (v < readback.winMin) readback.winMin = v; if (v > readback.winMax) readback.winMax = v; }
+    }
+    readback.top = reinterpret_cast<const float*>(slot->copy.data())[2 * floatsPerRow + 128];
+    readback.bottom = reinterpret_cast<const float*>(slot->copy.data())[(slot->rows - 3) * floatsPerRow + 128];
+    if (readback.depthMode == 2)
+        for (UINT y = 0; y < slot->rows; ++y) {
+            float* row = reinterpret_cast<float*>(slot->copy.data()) + y * floatsPerRow;
+            for (UINT x = 0; x < 256; ++x) row[x] = readback.farValue;
+        }
+}
+
+// 1 = the engine's 256x128 R32F occlusion depth readback; 2 = (E056, ReadbackNoWaitSmall) the two alternating 32x32
+// RGBA8 staging textures (E022: unidentified, 6-10 ms blocking per map in L4 play6 at 2672x2728); 0 = other.
+int ReadbackKind(ID3D11Resource* resource)
 {
     D3D11_RESOURCE_DIMENSION dimension{};
     resource->GetType(&dimension);
-    if (dimension != D3D11_RESOURCE_DIMENSION_TEXTURE2D) return false;
+    if (dimension != D3D11_RESOURCE_DIMENSION_TEXTURE2D) return 0;
     D3D11_TEXTURE2D_DESC d{};
     static_cast<ID3D11Texture2D*>(resource)->GetDesc(&d);
-    return d.Width == 256 && d.Height == 128 && d.Format == DXGI_FORMAT_R32_FLOAT && d.Usage == D3D11_USAGE_STAGING &&
-           d.MipLevels == 1 && d.ArraySize == 1;
+    if (d.Usage != D3D11_USAGE_STAGING || d.MipLevels != 1 || d.ArraySize != 1) return 0;
+    if (d.Width == 256 && d.Height == 128 && d.Format == DXGI_FORMAT_R32_FLOAT) return 1;
+    if (readback.tinyEnabled && d.Width == 32 && d.Height == 32 && d.Format == DXGI_FORMAT_R8G8B8A8_UNORM) return 2;
+    return 0;
 }
 
 struct MapStats {
@@ -1341,32 +1372,41 @@ HRESULT STDMETHODCALLTYPE LightMap(ID3D11DeviceContext* self, ID3D11Resource* re
     if (readback.enabled && type == D3D11_MAP_READ && flags == 0 && subresource == 0 && resource && mapped) {
         ReadbackSlot* slot{};
         for (auto& entry : readback.slots) if (entry.resource == resource) { slot = &entry; break; }
-        if (!slot && IsOcclusionReadback(resource))
-            for (auto& entry : readback.slots) if (!entry.resource) { slot = &entry; slot->resource = resource; break; }
+        if (!slot)
+            if (const int kind = ReadbackKind(resource))
+                for (auto& entry : readback.slots)
+                    if (!entry.resource) {
+                        slot = &entry; slot->resource = resource;
+                        slot->tiny = kind == 2; slot->rows = kind == 2 ? 32 : 128;
+                slot->maxStale = kind == 2 ? 8 : readback.depthMode == 0 ? 2 : 1 << 30;
+                        break;
+                    }
         if (slot) {
             result = real(self, resource, subresource, type, D3D11_MAP_FLAG_DO_NOT_WAIT, mapped);
             if (SUCCEEDED(result) && mapped->pData) {
-                const size_t bytes = static_cast<size_t>(mapped->RowPitch) * 128;
+                const size_t bytes = static_cast<size_t>(mapped->RowPitch) * slot->rows;
                 if (slot->copy.size() != bytes) slot->copy.resize(bytes);
                 memcpy(slot->copy.data(), mapped->pData, bytes);
                 slot->rowPitch = mapped->RowPitch;
                 slot->depthPitch = mapped->DepthPitch;
                 slot->valid = true;
                 slot->staleStreak = 0;
-                ++readback.fresh;
+                NoteDepth(slot);
+                if (!slot->tiny && readback.depthMode == 2) { mapped->pData = slot->copy.data(); }   // the engine reads the constant
+                ++(slot->tiny ? readback.tinyFresh : readback.fresh);
                 handled = true;
-            } else if (result == DXGI_ERROR_WAS_STILL_DRAWING && slot->valid && slot->staleStreak >= 2) {
+            } else if (result == DXGI_ERROR_WAS_STILL_DRAWING && slot->valid && slot->staleStreak >= slot->maxStale) {
                 // E054: at most two frames from the copy. L4 play5 (115 % resolution): 85 % of the maps were stale and objects
                 // disappeared also in the centre (the occlusion test used depth many frames old). Wait for this one.
                 result = real(self, resource, subresource, type, 0, mapped);
                 if (SUCCEEDED(result) && mapped->pData) {
-                    const size_t bytes = static_cast<size_t>(mapped->RowPitch) * 128;
+                    const size_t bytes = static_cast<size_t>(mapped->RowPitch) * slot->rows;
                     if (slot->copy.size() != bytes) slot->copy.resize(bytes);
                     memcpy(slot->copy.data(), mapped->pData, bytes);
                     slot->rowPitch = mapped->RowPitch; slot->depthPitch = mapped->DepthPitch;
                 }
                 slot->staleStreak = 0;
-                ++readback.forced;
+                ++(slot->tiny ? readback.tinyForced : readback.forced);
                 handled = true;
             } else if (result == DXGI_ERROR_WAS_STILL_DRAWING && slot->valid) {
                 mapped->pData = slot->copy.data();
@@ -1374,7 +1414,7 @@ HRESULT STDMETHODCALLTYPE LightMap(ID3D11DeviceContext* self, ID3D11Resource* re
                 mapped->DepthPitch = slot->depthPitch;
                 slot->served = true;
                 ++slot->staleStreak;
-                ++readback.stale;
+                ++(slot->tiny ? readback.tinyStale : readback.stale);
                 result = S_OK;
                 handled = true;
             } else {
@@ -1452,7 +1492,13 @@ void MapStatsReport()
     }
     if (readback.enabled) {
         Log("readback: fresh=%ld stale=%ld blocked=%ld forced=%ld (no-wait occlusion readback, max 2 stale in a row)\n", readback.fresh, readback.stale, readback.blocked, readback.forced);
+        if (readback.tinyEnabled)
+            Log("readback-small: fresh=%ld stale=%ld forced=%ld (32x32 RGBA8 no-wait, max 8 stale in a row, E056)\n", readback.tinyFresh, readback.tinyStale, readback.tinyForced);
+        if (readback.winMax >= readback.winMin)
+            Log("readback-depth: mode=%d fresh min=%g max=%g top=%g bottom=%g (served far=%g in mode 2)\n", readback.depthMode, readback.winMin, readback.winMax, readback.top, readback.bottom, readback.farValue);
+        readback.winMin = 1e30f; readback.winMax = -1e30f;
         readback.fresh = readback.stale = readback.blocked = readback.forced = 0;
+        readback.tinyFresh = readback.tinyStale = readback.tinyForced = 0;
     }
     mapStats.calls = mapStats.slowCalls = 0;
     mapStats.totalMs = mapStats.maxMs = 0;
@@ -1872,7 +1918,8 @@ void EnableStereoDecalFix()
     decalLight.enabled = true;
 }
 
-void EnableReadbackNoWait() { readback.enabled = true; }
+void EnableReadbackNoWait(bool tiny) { readback.enabled = true; readback.tinyEnabled = tiny; }
+void SetReadbackDepthMode(int mode, float farValue) { readback.depthMode = mode < 0 || mode > 2 ? 0 : mode; readback.farValue = farValue; }
 void EnableDrawClient(const DrawClient& client)
 {
     if (census.enabled) return;   // the census path has no client hooks

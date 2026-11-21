@@ -750,8 +750,16 @@ void Diagnose()
             if (decalLight) {
                 gfx::EnableStereoDecalFix();
                 if (GetPrivateProfileIntW(L"RaptureVR", L"ReadbackNoWait", 0, ini.c_str())) {
-                    gfx::EnableReadbackNoWait();
-                    fputs("readback: no-wait occlusion readback requested (D017)\n", file);
+                    const bool tinyReadback = GetPrivateProfileIntW(L"RaptureVR", L"ReadbackNoWaitSmall", 0, ini.c_str()) != 0;
+                    gfx::EnableReadbackNoWait(tinyReadback);
+                    {
+                        wchar_t farText[32]{};
+                        GetPrivateProfileStringW(L"RaptureVR", L"ReadbackDepthFar", L"1.0", farText, 32, ini.c_str());
+                        gfx::SetReadbackDepthMode(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"ReadbackDepthMode", 0, ini.c_str())),
+                                                  static_cast<float>(_wtof(farText)));
+                    }
+                    fputs(tinyReadback ? "readback: no-wait occlusion readback requested (D017) + 32x32 RGBA8 readback (E056)\n"
+                                : "readback: no-wait occlusion readback requested (D017)\n", file);
                 }
                 fputs("decalfix: light path requested (no census); hooks install at the first Present\n", file);
             }
@@ -797,6 +805,13 @@ void Diagnose()
                 if (padOptions.log) { fflush(file); pad::Arm(logPath, padOptions); }
                 wchar_t hudList[512]{};
                 GetPrivateProfileStringW(L"RaptureVR", L"HudCvars", L"", hudList, 512, ini.c_str());
+                // E056: VrHoldCvars uses the same verified hold thread for engine variables (coverage-buffer reprojection).
+                wchar_t holdList[512]{};
+                GetPrivateProfileStringW(L"RaptureVR", L"VrHoldCvars", L"", holdList, 512, ini.c_str());
+                if (holdList[0]) {
+                    if (hudList[0] && wcslen(hudList) + 1 < 511) wcscat_s(hudList, L";");
+                    if (wcslen(hudList) + wcslen(holdList) < 511) wcscat_s(hudList, holdList);
+                }
                 if (hudList[0]) { fflush(file); hud::Arm(logPath, hudList); }
                 if (GetPrivateProfileIntW(L"RaptureVR", L"HudCursorProbe", 0, ini.c_str())) { fflush(file); hud::ArmCursorProbe(logPath); }
                 if (GetPrivateProfileIntW(L"RaptureVR", L"HideHardwareCursor", 0, ini.c_str())) { fflush(file); hud::ArmHideCursor(logPath); }

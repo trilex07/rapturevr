@@ -82,6 +82,10 @@ void SetRenderScalePercent(int percent); // 0 (Auto) or clamped to 25..200
 // ---- D032 persistence ----
 struct Values {
     int aim{0}, fovea{0}, walk{100}, snap{0}, turn{100}, screen{52}, sharpen{-1}, vignette{0}, tilt{0}, scale{100}, aa{0};
+    // E056: settings profile of the file (INI VrSettingsProfile). A file from an older profile keeps every choice except
+    // VrRenderScale, which falls back to the INI default (a new performance default reaches users with a saved file).
+    // Not part of operator==.
+    int profile{0};
     bool operator==(const Values& o) const
     {
         return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale && aa == o.aa;

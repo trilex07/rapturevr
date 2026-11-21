@@ -90,6 +90,8 @@ struct State {
     // E041: what each XR frame showed. 0 projection layer (head-tracked eyes), 1 cinema screen with an engine stereo
     // scene (no head-tracked eyes: cutscene, not tracking yet), 2 cinema screen without a 3D scene this frame (menu,
     // splash, loading card, video), 3 no eye textures.
+    bool mirrorLeft{};            // E056 XrMirrorLeftEye=1: the desktop window shows the left eye instead of the SBS frame
+    bool mirrorRefused{};
     bool flatMono{};              // XrScreenFlatMono=1: class-2 frames show the left eye image in both eyes
     int frameClass{-1};
     unsigned classFrames[4]{}, classStreak{};
@@ -609,6 +611,7 @@ void Enable(const std::filesystem::path& log) {
     state.anchorScreen=GetPrivateProfileIntW(L"RaptureVR",L"XrScreenAnchored",0,ini.c_str())!=0;
     state.relearn=GetPrivateProfileIntW(L"RaptureVR",L"XrFollowCompositor",0,ini.c_str())!=0;
     state.flatMono=GetPrivateProfileIntW(L"RaptureVR",L"XrScreenFlatMono",0,ini.c_str())!=0;
+    state.mirrorLeft=GetPrivateProfileIntW(L"RaptureVR",L"XrMirrorLeftEye",0,ini.c_str())!=0;
 }
 void Present(IDXGISwapChain* chain)
 {
@@ -723,6 +726,50 @@ void Present(IDXGISwapChain* chain)
         }
     }
     Submit(context.Get(),{eyes[0].Get(),eyes[1].Get()});
+    // E056 (HANDOFF item 5): the desktop window gets a 1:1 copy of the left eye over the engine's side-by-side frame.
+    // The back buffer has the eye's size (r_Width/r_Height = eye size), so the copy fills the window with square pixels.
+    if (state.mirrorLeft && !state.mirrorRefused) {
+        auto family=[](DXGI_FORMAT f) {
+            return f==DXGI_FORMAT_R8G8B8A8_UNORM || f==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || f==DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        };
+        if (family(backDesc.Format) && backDesc.SampleDesc.Count==1 && backDesc.ArraySize==1) {
+            // The window is as large as the eye (2672x2728 at SteamVR 100 %), usually larger than the monitor: the part of
+            // the client area that lies on the monitor shows the whole left eye, scaled with its proportions kept.
+            static ULONGLONG lastRect{};
+            static RECT visible{};
+            const ULONGLONG now=GetTickCount64();
+            if (now-lastRect>1000) {
+                lastRect=now;
+                visible={0,0,static_cast<LONG>(desc[0].Width),static_cast<LONG>(desc[0].Height)};
+                DXGI_SWAP_CHAIN_DESC cd{};
+                if (SUCCEEDED(chain->GetDesc(&cd)) && cd.OutputWindow) {
+                    MONITORINFO mi{sizeof mi};
+                    POINT origin{0,0};
+                    if (ClientToScreen(cd.OutputWindow,&origin) && GetMonitorInfoW(MonitorFromWindow(cd.OutputWindow,MONITOR_DEFAULTTONEAREST),&mi)) {
+                        RECT r{mi.rcMonitor.left-origin.x,mi.rcMonitor.top-origin.y,mi.rcMonitor.right-origin.x,mi.rcMonitor.bottom-origin.y};
+                        RECT clipped{};
+                        if (IntersectRect(&clipped,&r,&visible)) visible=clipped;
+                    }
+                }
+            }
+            const UINT vw=static_cast<UINT>(visible.right-visible.left), vh=static_cast<UINT>(visible.bottom-visible.top);
+            // Whole eye scaled into the visible part, aspect kept (black bars); 1:1 centre crop only if the pass is unavailable.
+            const float scale=(std::min)(static_cast<float>(vw)/desc[0].Width,static_cast<float>(vh)/desc[0].Height);
+            const float dw=desc[0].Width*scale, dh=desc[0].Height*scale;
+            const D3D11_VIEWPORT fit{visible.left+(vw-dw)*0.5f,visible.top+(vh-dh)*0.5f,dw,dh,0.f,1.f};
+            const bool scaled=eyeaa::Blit(context.Get(),eyes[0].Get(),back.Get(),fit);
+            if (!scaled) {
+                const UINT sx=(desc[0].Width-vw)/2, sy=(desc[0].Height-vh)/2;
+                const D3D11_BOX box{sx,sy,0,sx+vw,sy+vh,1};
+                context->CopySubresourceRegion(back.Get(),0,static_cast<UINT>(visible.left),static_cast<UINT>(visible.top),0,eyes[0].Get(),0,&box);
+            }
+            static bool logged{};
+            if (!logged) { logged=true; Log("xr-screen: desktop mirror = left eye %ux%u %s into visible %ux%u at %ld,%ld (XrMirrorLeftEye, E056)\n",desc[0].Width,desc[0].Height,scaled?"scaled":"1:1 centre crop",vw,vh,visible.left,visible.top); }
+        } else {
+            state.mirrorRefused=true;
+            Log("xr-screen: desktop mirror refused (back buffer fmt=%d samples=%u); side-by-side frame kept\n",static_cast<int>(backDesc.Format),backDesc.SampleDesc.Count);
+        }
+    }
 }
 }
 

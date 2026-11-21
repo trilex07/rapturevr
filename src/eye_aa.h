@@ -13,4 +13,7 @@ void Configure(const std::filesystem::path& log);
 // Render thread. Draws src (eye image) into dst (acquired XR swapchain image of the same size). False = not done (caller
 // copies instead).
 bool Apply(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Texture2D* dst);
+// E056 desktop mirror: clears dst (the back buffer) to black and draws all of src scaled into rect (bilinear), same
+// isolated context state. False = not done.
+bool Blit(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Texture2D* dst, const D3D11_VIEWPORT& rect);
 }

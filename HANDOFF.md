@@ -2,6 +2,11 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 20:30 (2026-11-21) — play6 fixes installed (E056): occlusion readback never waits / occludes nothing, left-eye monitor, L2 hand tilt without yaw
+- Cause of play6's low fps: E054's forced occlusion readback waits (17–28 ms each, 3–4 s of every 10 s); never waiting = 89–90 fps at L3 (2560x1440). Vanishing objects: occlusion against the eye-rendered depth readback (not the coverage buffer; three variables tested at L3). Default now `ReadbackDepthMode=2` (no wait + constant far depth = nothing occluded by it; L3 83–89 fps), `ReadbackNoWaitSmall=1`, `XrMirrorLeftEye=1` (whole left eye scaled on the monitor), `VrSettingsProfile=1` (the user's saved 115 % resolution returns once to Auto), L2 hand tilt: hand pitch only (no turning).
+- Fallbacks (`Bin64\RaptureVR.ini`): `ReadbackDepthMode=1` (faster, vanishing possible) / `0` (E054); `ReadbackNoWaitSmall=0`; `XrMirrorLeftEye=0`; `VrCameraCanted=0` + `VrCullFovDegrees=120`; panel Resolution 70/85/100.
+- Unattended START repaired in the scripts (save → KONTYNUUJ, no `Loading level`); L3 `e56-plain5`: patched plain-launch-check reached the scene at the first START; installed build dinput8 ea86b9a7…, no crash event. Headset check: walk the village and turn the head fast — objects must not vanish; 90 fps with Auto; the monitor shows the left eye; L2 + left hand tilts without turning.
+
 ### Update 20:00 (2026-11-21) — canted eyes + bounded occlusion staleness installed (E054, E055)
 - VrCameraCanted=1 (eyes turned ~9 deg outward, symmetric frustum = lens width; 2672x2728 at SteamVR 100 %), cl_fov 135, ReadbackNoWait max 2 stale frames. Installed; fusion/comfort of the turned eyes needs the headset. Fallback: VrCameraCanted=0 (+ VrCullFovDegrees=120).
 

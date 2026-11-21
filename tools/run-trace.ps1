@@ -404,20 +404,20 @@ try {
     Focus-Game
     Start-Sleep -Seconds 9
     $gameLog = Join-Path $gameRoot 'Game.log'
-    for ($attempt = 0; $attempt -lt 3; ++$attempt) {
-        if (Select-String $gameLog -Pattern 'Loading level' -Quiet) { break }
+    for ($attempt = 0; $attempt -lt 6; ++$attempt) {
+        if (Select-String $gameLog -Pattern 'Loading level|Registering TPS Extensions|Serializing scenic route manager' -Quiet) { break }
         Press-Enter
         "START attempt=$attempt $(Get-Date -Format T)"
         Start-Sleep -Seconds 8
     }
-    if (-not (Select-String $gameLog -Pattern 'Loading level' -Quiet)) { throw 'Level loading not confirmed.' }
+    if (-not (Select-String $gameLog -Pattern 'Loading level|Registering TPS Extensions|Serializing scenic route manager' -Quiet)) { throw 'Level loading not confirmed.' }
     # Attended scene trace: the person presses F9 in the game once the view is in place.
     $deadline = (Get-Date).AddSeconds($(if ($TraceScene -or $VrAbHotkeys) { 600 } else { 290 }))
     $lastResume = (Get-Date).AddSeconds(-60)
     while ((Get-Date) -lt $deadline) {
         if (-not (Get-Process Rapture_Release -ErrorAction SilentlyContinue)) { throw 'Game exited before trace completion.' }
         $text = Get-Content $gameLog -Raw
-        $mmrm = $text.LastIndexOf('MMRM: done')
+        $mmrm = [Math]::Max($text.LastIndexOf('MMRM: done'), $text.LastIndexOf('Serializing scenic route manager'))   # E056: a save loads through Continue, no MMRM line
         $lastRender = [regex]::Matches($text, 'e_Render = ([01])') | Select-Object -Last 1
         $pauseCount = [regex]::Matches($text, 'e_Render = 0').Count
         if ($performanceRun -and $seenPauseCount -ge 0 -and $pauseCount -ne $seenPauseCount) {

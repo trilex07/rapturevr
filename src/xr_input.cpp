@@ -329,7 +329,9 @@ void Sync()
                     const float pitch = std::atan2(2.f * (w * x + y * z), 1.f - 2.f * (x * x + y * y));
                     const float roll = std::atan2(2.f * (w * z + x * y), 1.f - 2.f * (y * y + z * z));
                     auto axis = [](float rad) { float v = rad / (30.f / 57.29578f); v = v < -1 ? -1 : v > 1 ? 1 : v; return static_cast<short>(std::lround(v * 32767)); };
-                    out.rx = axis(-roll);
+                    // E056 (user, L4): hand roll went to right-stick X = the game turns the character/camera (yaw).
+                    // Only the hand's pitch drives the tilt axis (Y); X keeps the real right stick, so turning stays on it.
+                    (void)roll;
                     out.ry = axis(pitch);
                 }
             } else tiltRef = false;

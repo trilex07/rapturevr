@@ -15,6 +15,7 @@
 namespace vrsettings {
 namespace {
 std::atomic<int> aimMode{AimGame};
+std::atomic<int> profileCurrent{0};   // E056: VrSettingsProfile written with every save
 std::atomic<int> aimChoice{AimGame};
 int Clamp(int v) { return v < AimGame ? AimGame : v > AimController ? AimController : v; }
 std::atomic<int> foveationMode{FoveaOff};
@@ -84,7 +85,7 @@ bool ReadText(const std::filesystem::path& path, std::string& text)
 
 struct Key { const char* name; int Values::*field; };
 const Key kKeys[] = {{"VrAimMode", &Values::aim}, {"FoveatedRendering", &Values::fovea}, {"VrWalkSpeed", &Values::walk},
-                     {"VrSnapTurnDeg", &Values::snap}, {"VrTurnSpeed", &Values::turn}, {"XrScreenFovDegrees", &Values::screen}, {"VrSharpening", &Values::sharpen}, {"VrVignette", &Values::vignette}, {"VrTiltMode", &Values::tilt}, {"VrRenderScale", &Values::scale}, {"VrAntiAliasing", &Values::aa}};
+                     {"VrSnapTurnDeg", &Values::snap}, {"VrTurnSpeed", &Values::turn}, {"XrScreenFovDegrees", &Values::screen}, {"VrSharpening", &Values::sharpen}, {"VrVignette", &Values::vignette}, {"VrTiltMode", &Values::tilt}, {"VrRenderScale", &Values::scale}, {"VrAntiAliasing", &Values::aa}, {"VrSettingsProfile", &Values::profile}};
 
 std::string Trim(const std::string& s)
 {
@@ -121,6 +122,7 @@ bool Valid(const char* key, int v)
     if (!std::strcmp(key, "VrTiltMode")) return v == 0 || v == 1;
     if (!std::strcmp(key, "VrRenderScale")) return v == 0 || (v >= 25 && v <= 200);
     if (!std::strcmp(key, "VrAntiAliasing")) return v == 0 || v == 1;
+    if (!std::strcmp(key, "VrSettingsProfile")) return v >= 0 && v <= 1000;
     return false;
 }
 
@@ -156,8 +158,8 @@ std::string Serialize(const Values& v)
               "; RaptureVR settings chosen in the in-headset VR panel. Loaded at start over RaptureVR.ini.\r\n"
               "; Delete this file (or use \"Reset to defaults\" in the panel) to go back to the INI values.\r\n"
               "[RaptureVR]\r\nVrAimMode=%d\r\nFoveatedRendering=%d\r\nVrWalkSpeed=%d\r\nVrSnapTurnDeg=%d\r\nVrTurnSpeed=%d\r\n"
-              "XrScreenFovDegrees=%d\r\nVrVignette=%d\r\nVrTiltMode=%d\r\nVrRenderScale=%d\r\nVrAntiAliasing=%d\r\n%s",
-              v.aim, v.fovea, v.walk, v.snap, v.turn, v.screen, v.vignette, v.tilt, v.scale, v.aa,
+              "XrScreenFovDegrees=%d\r\nVrVignette=%d\r\nVrTiltMode=%d\r\nVrRenderScale=%d\r\nVrAntiAliasing=%d\r\nVrSettingsProfile=%d\r\n%s",
+              v.aim, v.fovea, v.walk, v.snap, v.turn, v.screen, v.vignette, v.tilt, v.scale, v.aa, v.profile,
               v.sharpen >= 0 ? ("VrSharpening=" + std::to_string(v.sharpen) + "\r\n").c_str() : "");
     return text;
 }
@@ -184,6 +186,7 @@ void Load(const std::filesystem::path& ini, std::string* log)
     d.tilt = GetPrivateProfileIntW(L"RaptureVR", L"VrTiltMode", 0, ini.c_str()) == 1 ? 1 : 0;
     d.vignette = ClampVignette(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrVignette", 0, ini.c_str())));
     d.sharpen = ClampSharpen(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrSharpening", -1, ini.c_str())));
+    d.profile = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrSettingsProfile", 0, ini.c_str()));
     wchar_t custom[MAX_PATH]{};
     GetPrivateProfileStringW(L"RaptureVR", L"VrSettingsFile", L"", custom, MAX_PATH, ini.c_str());
     std::lock_guard<std::mutex> guard(fileLock);
@@ -192,7 +195,18 @@ void Load(const std::filesystem::path& ini, std::string* log)
     std::string text;
     std::vector<std::string> rejected;
     const bool found = !userFile.empty() && ReadText(userFile, text);
-    const Values v = found ? ParseOver(d, text, &rejected) : d;
+    Values base = d;
+    base.profile = 0;   // E056: a file without VrSettingsProfile is profile 0 (older than any INI profile)
+    Values v = found ? ParseOver(base, text, &rejected) : d;
+    std::string profileNote;
+    if (found && v.profile < d.profile) {
+        // E056: the default resolution changed (Auto for 90 fps); an older file's resolution choice is not carried over.
+        profileNote = "vr-settings: file profile " + std::to_string(v.profile) + " < INI profile " + std::to_string(d.profile) +
+                      ": VrRenderScale " + std::to_string(v.scale) + " -> INI " + std::to_string(d.scale) + " (other choices kept)\n";
+        v.scale = d.scale;
+    }
+    v.profile = d.profile;
+    profileCurrent = d.profile;
     Apply(v);
     if (log) {
         char line[1024];
@@ -201,6 +215,7 @@ void Load(const std::filesystem::path& ini, std::string* log)
                   d.walk, d.snap, d.turn, d.screen, rejected.empty() ? "" : "; rejected:");
         *log = line;
         for (const std::string& r : rejected) *log += "vr-settings:   ignored '" + r + "' (INI value kept)\n";
+        *log += profileNote;
     }
 }
 
@@ -237,6 +252,7 @@ Values Choices()
     Values v;
     v.aim = aimChoice.load(); v.fovea = foveationMode.load(); v.walk = walkSpeed.load(); v.snap = snapTurn.load();
     v.turn = turnSpeed.load(); v.screen = screenFov.load(); v.sharpen = sharpen.load(); v.vignette = vignette.load(); v.tilt = tiltMode.load(); v.scale = renderScale.load(); v.aa = antiAliasing.load();
+    v.profile = profileCurrent.load();
     return v;
 }
 std::filesystem::path UserFile() { std::lock_guard<std::mutex> guard(fileLock); return userFile; }

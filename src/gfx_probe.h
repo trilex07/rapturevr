@@ -101,7 +101,9 @@ void RequestTrace();
 // EnableCensus ran (that path carries the repair when CensusOptions::stereoDecalFix is set).
 void EnableStereoDecalFix();
 // D017: non-blocking occlusion readback; only acts on the light hook path (needs EnableStereoDecalFix, no census).
-void EnableReadbackNoWait();
+void EnableReadbackNoWait(bool tiny = false);   // E056: tiny = also the 32x32 RGBA8 staging readback
+// E056: ReadbackDepthMode 0 = max 2 stale then wait (E054), 1 = never wait, 2 = never wait + constant depth farValue.
+void SetReadbackDepthMode(int mode, float farValue);
 // D027 (foveated rendering): a client of the light hook path. Arms the light path (also without the
 // decal repair) and, on install, adds RSSetViewports to its shadow table. Callbacks run on the thread
 // that owns the immediate context: install once when the light hooks go in; targets/viewports after the
