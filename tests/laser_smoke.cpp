@@ -148,7 +148,7 @@ int main(int argc, char** argv)
     lr = vrpanel::Click(loco, vrpanel::SharpFirst + 3);
     CHECK(lr.sharpen == 75 && loco.sharpen == 75);
     CHECK(vrpanel::Click(loco, vrpanel::Controls).Changed() == false && loco.controls);
-    CHECK(vrpanel::CentreOf(loco, vrpanel::VigOff, cu, cv) && vrpanel::HitElement(loco, cu, cv) == vrpanel::None);   // page: settings hidden
+    CHECK(vrpanel::CentreOf(loco, vrpanel::SharpFirst, cu, cv) && vrpanel::HitElement(loco, cu, cv) == vrpanel::None);   // page: settings hidden
     CHECK(vrpanel::Click(loco, vrpanel::VigOff).vignette == -1 && loco.vignette == 1);
     CHECK(vrpanel::Render(loco, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-controls.bmp").c_str()));
     vrpanel::Click(loco, vrpanel::Controls);

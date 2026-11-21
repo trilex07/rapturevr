@@ -35,6 +35,8 @@ void OnProfileChanged();
 void Sync();
 // E031 menu laser (XrLaser=1): right-hand aim pose in `base` at `time` (focused session, tracked); false otherwise.
 bool LocateRightAim(XrSpace base, XrTime time, XrPosef& pose);
+// E049: left-hand aim pose (tilt by hand).
+bool LocateLeftAim(XrSpace base, XrTime time, XrPosef& pose);
 // While on, the right trigger is the laser's click and is not sent to the game as A (interact / ui_click).
 void SetPointerMode(bool on);
 bool PointerTrigger();

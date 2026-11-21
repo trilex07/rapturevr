@@ -1,5 +1,7 @@
 // See xr_input.h.
 #include <iterator>
+#include "vr_settings.h"
+#include "xr_screen.h"
 #include "xr_input.h"
 #ifdef RAPTURE_OPENXR
 #include <Windows.h>
@@ -19,6 +21,8 @@ XrActionSet set{XR_NULL_HANDLE};
 XrAction aMove{}, aTurn{}, aUse{}, aBack{}, aTilt{}, aFaster{}, aMenu{}, aX{}, aAim{}, aStickL{}, aStickR{};
 std::atomic<bool> recentreEdge{false};   // E031 L3+R3 pressed together
 XrSpace aimSpace{XR_NULL_HANDLE};   // E031 right-hand aim pose (laser)
+XrAction aAimL{};                   // E049 left-hand aim pose (tilt by hand)
+XrSpace aimLSpace{XR_NULL_HANDLE};
 bool gazeEnabled{};                 // D027: XR_EXT_eye_gaze_interaction enabled on the instance
 XrAction aGaze{};
 XrSpace gazeSpace{XR_NULL_HANDLE};
@@ -136,23 +140,24 @@ bool Create(PFN_xrGetInstanceProcAddr get, XrInstance inst, XrSession sess, cons
         !MakeAction(aMenu, "menu", "Menu", XR_ACTION_TYPE_BOOLEAN_INPUT, false) ||
         !MakeAction(aX, "button_x", "Button X", XR_ACTION_TYPE_BOOLEAN_INPUT, false) ||
         !MakeAction(aAim, "aim", "Menu laser (right hand aim)", XR_ACTION_TYPE_POSE_INPUT, false) ||
+        !MakeAction(aAimL, "aim_left", "Tilt by hand (left hand aim)", XR_ACTION_TYPE_POSE_INPUT, false) ||
         !MakeAction(aStickL, "stick_left_click", "Recentre (L3, with R3)", XR_ACTION_TYPE_BOOLEAN_INPUT, false) ||
         !MakeAction(aStickR, "stick_right_click", "Recentre (R3, with L3)", XR_ACTION_TYPE_BOOLEAN_INPUT, false)) return false;
     const Binding touch[] = {
         {&aMove, "/user/hand/left/input/thumbstick"}, {&aTurn, "/user/hand/right/input/thumbstick"},
-        {&aUse, "/user/hand/right/input/trigger/value"}, {&aFaster, "/user/hand/right/input/a/click"},
+        {&aUse, "/user/hand/right/input/trigger/value"}, {&aUse, "/user/hand/right/input/a/click"},   // E049: Cross = interact
         {&aBack, "/user/hand/right/input/b/click"}, {&aTilt, "/user/hand/left/input/trigger/value"},
         {&aMenu, "/user/hand/left/input/y/click"}, {&aMenu, "/user/hand/left/input/menu/click"},
-        {&aX, "/user/hand/left/input/x/click"}, {&aAim, "/user/hand/right/input/aim/pose"},
+        {&aX, "/user/hand/left/input/x/click"}, {&aAim, "/user/hand/right/input/aim/pose"}, {&aAimL, "/user/hand/left/input/aim/pose"},
         // E047 (user, play2): the left trigger is L2 only (tilt / resonance with the right stick); interacting through
         // it as well (e31-hmd1) sent A together with L2. Interact = right trigger.
         {&aStickL, "/user/hand/left/input/thumbstick/click"}, {&aStickR, "/user/hand/right/input/thumbstick/click"}};
     const Binding index[] = {
         {&aMove, "/user/hand/left/input/thumbstick"}, {&aTurn, "/user/hand/right/input/thumbstick"},
-        {&aUse, "/user/hand/right/input/trigger/value"}, {&aFaster, "/user/hand/right/input/a/click"},
+        {&aUse, "/user/hand/right/input/trigger/value"}, {&aUse, "/user/hand/right/input/a/click"},   // E049: Cross = interact
         {&aBack, "/user/hand/right/input/b/click"}, {&aTilt, "/user/hand/left/input/trigger/value"},
         {&aMenu, "/user/hand/left/input/b/click"},
-        {&aX, "/user/hand/left/input/a/click"}, {&aAim, "/user/hand/right/input/aim/pose"},
+        {&aX, "/user/hand/left/input/a/click"}, {&aAim, "/user/hand/right/input/aim/pose"}, {&aAimL, "/user/hand/left/input/aim/pose"},
         {&aStickL, "/user/hand/left/input/thumbstick/click"}, {&aStickR, "/user/hand/right/input/thumbstick/click"}};
     const Binding simple[] = {{&aUse, "/user/hand/right/input/select/click"}, {&aMenu, "/user/hand/left/input/menu/click"},
                               {&aAim, "/user/hand/right/input/aim/pose"}};
@@ -177,6 +182,8 @@ bool Create(PFN_xrGetInstanceProcAddr get, XrInstance inst, XrSession sess, cons
     spaceInfo.action = aAim;
     spaceInfo.poseInActionSpace.orientation.w = 1;
     if (XR_FAILED(CreateActionSpace(session, &spaceInfo, &aimSpace))) { Log("xr-input: aim space failed; no laser\n"); aimSpace = XR_NULL_HANDLE; }
+    spaceInfo.action = aAimL;
+    if (XR_FAILED(CreateActionSpace(session, &spaceInfo, &aimLSpace))) { Log("xr-input: left aim space failed; no tilt by hand\n"); aimLSpace = XR_NULL_HANDLE; }
     if (gazeSuggested) {
         XrActionSpaceCreateInfo gazeInfo{XR_TYPE_ACTION_SPACE_CREATE_INFO};
         gazeInfo.action = aGaze;
@@ -197,6 +204,19 @@ void OnSessionState(XrSessionState state)
 }
 void OnProfileChanged() { profileDirty.store(true); }
 
+bool LocateLeftAim(XrSpace base, XrTime time, XrPosef& pose)
+{
+    if (!ready || !aimLSpace || sessionState.load() != XR_SESSION_STATE_FOCUSED) return false;
+    XrActionStatePose state{XR_TYPE_ACTION_STATE_POSE};
+    XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
+    info.action = aAimL;
+    if (XR_FAILED(GetPose(session, &info, &state)) || !state.isActive) return false;
+    XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+    if (XR_FAILED(LocateSpace(aimLSpace, base, time, &location))) return false;
+    if (!(location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) return false;
+    pose = location.pose;
+    return true;
+}
 bool LocateRightAim(XrSpace base, XrTime time, XrPosef& pose)
 {
     if (!ready || !aimSpace || sessionState.load() != XR_SESSION_STATE_FOCUSED) return false;
@@ -271,9 +291,48 @@ void Sync()
             };
             vec(aMove, out.lx, out.ly);
             vec(aTurn, out.rx, out.ry);
-            const float tilt = flt(aTilt), faster = flt(aFaster);
-            out.lt = static_cast<unsigned char>(std::lround((tilt < 0 ? 0 : tilt > 1 ? 1 : tilt) * 255));
-            out.rt = static_cast<unsigned char>(std::lround((faster < 0 ? 0 : faster > 1 ? 1 : faster) * 255));
+            // E049: dead zone on L2 (play3: after the tilt tutorial the right stick no longer turned until snap was used;
+            // a resting trigger that never reads exactly 0 keeps the game's tilt mode on). Below 0.12 = released.
+            float tilt = flt(aTilt);
+            tilt = tilt < 0.12f ? 0.f : tilt > 0.9f ? 1.f : (tilt - 0.12f) / 0.78f;
+            out.lt = static_cast<unsigned char>(std::lround(tilt * 255));
+            static bool ltWas{};
+            if ((out.lt > 0) != ltWas) { ltWas = out.lt > 0; Log("xr-input: L2 %s tick=%llu\n", ltWas ? "down" : "up", GetTickCount64()); }
+            // E049 sprint: L3 toggles the game's walk-faster (R2) on; it turns off after 1 s with the left stick at rest.
+            // Not when L3 is part of the L3+R3 recentre chord.
+            static bool sprint{}, l3Was{}, chord{};
+            static ULONGLONG restSince{};
+            const bool l3 = btn(aStickL), r3 = btn(aStickR);
+            if (l3 && r3) chord = true;
+            if (!l3 && l3Was) { if (!chord) { sprint = !sprint; Log("xr-input: sprint %s (L3)\n", sprint ? "on" : "off"); } chord = false; }
+            l3Was = l3;
+            const bool moving = out.lx < -6000 || out.lx > 6000 || out.ly < -6000 || out.ly > 6000;
+            const ULONGLONG nowMs = GetTickCount64();
+            if (moving) restSince = 0; else if (!restSince) restSince = nowMs;
+            if (sprint && restSince && nowMs - restSince > 1000) { sprint = false; Log("xr-input: sprint off (stopped)\n"); }
+            out.rt = sprint ? 255 : 0;
+            // E049 tilt by hand: with VrTiltMode 1, while L2 is held the left controller's tilt relative to the moment
+            // L2 went down drives the right stick (30 deg = full). The game's tilt still needs L2 held.
+            static bool tiltRef{};
+            static XrQuaternionf ref{};
+            if (vrsettings::TiltMode() == 1 && out.lt > 0 && aimLSpace) {
+                XrSpace local{}; XrTime time{};
+                XrPosef pose{};
+                if (xrdiag::AheadTime(0, &local, &time) && LocateLeftAim(local, time, pose)) {
+                    if (!tiltRef) { ref = pose.orientation; tiltRef = true; }
+                    // relative rotation q = inverse(ref) * now, then pitch (about X) and roll (about Z) in the controller frame
+                    const XrQuaternionf a2{-ref.x, -ref.y, -ref.z, ref.w}, b2 = pose.orientation;
+                    const float w = a2.w * b2.w - a2.x * b2.x - a2.y * b2.y - a2.z * b2.z;
+                    const float x = a2.w * b2.x + a2.x * b2.w + a2.y * b2.z - a2.z * b2.y;
+                    const float y = a2.w * b2.y - a2.x * b2.z + a2.y * b2.w + a2.z * b2.x;
+                    const float z = a2.w * b2.z + a2.x * b2.y - a2.y * b2.x + a2.z * b2.w;
+                    const float pitch = std::atan2(2.f * (w * x + y * z), 1.f - 2.f * (x * x + y * y));
+                    const float roll = std::atan2(2.f * (w * z + x * y), 1.f - 2.f * (y * y + z * z));
+                    auto axis = [](float rad) { float v = rad / (30.f / 57.29578f); v = v < -1 ? -1 : v > 1 ? 1 : v; return static_cast<short>(std::lround(v * 32767)); };
+                    out.rx = axis(-roll);
+                    out.ry = axis(pitch);
+                }
+            } else tiltRef = false;
             const bool use = btn(aUse);
             pointerTrigger.store(use);
             // E031: while the laser points at the menu the trigger clicks there and never reaches the game as A

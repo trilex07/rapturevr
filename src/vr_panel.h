@@ -27,7 +27,9 @@ enum Element : int { None = 0, Header = 1, OptHead = 2, OptController = 3, OptGa
                      // E043 sharpening: vrsettings::SharpenChoices[0..4] (Off / 25 / 50 / 75 / 100 %).
                      SharpFirst = 80, SharpLast = 84,
                      // E044 comfort vignette Off / Low / High; Controls page toggle (also "Back" on that page).
-                     VigOff = 85, VigLow = 86, VigHigh = 87, Controls = 90 };
+                     VigOff = 85, VigLow = 86, VigHigh = 87, Controls = 90,
+                     // E049 tilt input on the Controls page: L2 + right stick / L2 + left hand.
+                     TiltStick = 91, TiltHand = 92 };
 
 struct Model {
     bool expanded{};
@@ -48,6 +50,7 @@ struct Model {
     int sharpen{-1};         // E043: percent (-1 = game value, no button selected)
     int vignette{0};         // E044: 0 off / 1 low / 2 high
     bool controls{};         // E044: the body shows the controller layout instead of the settings
+    int tilt{0};             // E049: 0 right stick, 1 left hand
     bool recentred{};        // shows "Recentred" for a moment after the button
     // D032: save state line (static strings, compared by pointer).
     const wchar_t* saveStatus{L""};
@@ -55,7 +58,7 @@ struct Model {
     {
         return expanded == o.expanded && hover == o.hover && aimMode == o.aimMode && active == o.active &&
                foveaMode == o.foveaMode && foveaAvailable == o.foveaAvailable && foveaStatus == o.foveaStatus &&
-               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg && sharpen == o.sharpen && vignette == o.vignette && controls == o.controls &&
+               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg && sharpen == o.sharpen && vignette == o.vignette && controls == o.controls && tilt == o.tilt &&
                recentred == o.recentred && saveStatus == o.saveStatus;
     }
 };
@@ -64,9 +67,9 @@ inline int Height(const Model& m) { return m.expanded ? ExpandedHeight : HeaderH
 int HitElement(const Model& m, float u, float v);
 // Applies a click; returns what to set (-1 each when unchanged) and the one-shot actions.
 struct ClickResult {
-    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1}; int sharpen{-1}; int vignette{-1};
+    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1}; int sharpen{-1}; int vignette{-1}; int tilt{-1};
     bool recentre{}; bool reset{};
-    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0 || sharpen >= 0 || vignette >= 0; }
+    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0 || sharpen >= 0 || vignette >= 0 || tilt >= 0; }
 };
 ClickResult Click(Model& m, int element);
 int AimModeOf(int element);   // -1 for non-option elements

@@ -182,7 +182,7 @@ void ControlsPage(Graphics& g)
     Txt(g, L"Controls", RectF(72, 116, 1008, 48), 40, true, kGold, StringAlignmentNear, true);   // inside the frame (user)
     if (Bitmap* c = skin.controllers.get()) {
         static std::unique_ptr<Bitmap> scaled;   // E047: scaled once
-        const int h = 280, w = static_cast<int>(h * c->GetWidth() / c->GetHeight());
+        const int h = 220, w = static_cast<int>(h * c->GetWidth() / c->GetHeight());
         if (!scaled) {
             scaled = std::make_unique<Bitmap>(w, h, PixelFormat32bppPARGB);
             Graphics sg(scaled.get());
@@ -191,15 +191,15 @@ void ControlsPage(Graphics& g)
             sg.SetPixelOffsetMode(PixelOffsetModeHighQuality);
             sg.DrawImage(c, RectF(0, 0, static_cast<REAL>(w), static_cast<REAL>(h)));
         }
-        g.DrawImage(scaled.get(), (Width - w) / 2, 164, w, h);
+        g.DrawImage(scaled.get(), (Width - w) / 2, 150, w, h);
     }
     struct Row { const wchar_t* input; const wchar_t* action; };
     const Row rows[] = {
         {L"Left stick", L"Walk (direction: Walk direction setting)"},
         {L"Right stick", L"Turn (smooth, or steps when Snap turn is on)"},
-        {L"Right trigger", L"Interact"},
+        {L"Cross / right trigger", L"Interact"},
         {L"Left trigger (L2) + right stick", L"Tilt (resonance)"},
-        {L"Cross  [A]", L"Walk faster"},
+        {L"L3 (press left stick)", L"Sprint on / off"},
         {L"Circle  [B]", L"Back"},
         {L"Triangle  [Y]", L"Pause menu (this panel sits under it)"},
         {L"L3 + R3 (press both sticks)", L"Recentre the view"},
@@ -207,7 +207,7 @@ void ControlsPage(Graphics& g)
         {L"", L""},
     };
     for (int i = 0; i < 10; ++i) {
-        const float x = i < 5 ? 48.f : 600.f, y = 458.f + (i % 5) * 74.f;
+        const float x = i < 5 ? 48.f : 600.f, y = 384.f + (i % 5) * 68.f;
         Txt(g, rows[i].input, RectF(x, y, 520, 34), 26, true, kGold, StringAlignmentNear);
         Txt(g, rows[i].action, RectF(x, y + 32, 520, 34), 24, false, kTextC, StringAlignmentNear);
     }
@@ -256,6 +256,9 @@ bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
             if (m.controls) {
                 ControlsPage(g);
                 Accent(g, kControlsBox, L"Back to settings", m.hover == Controls);
+                Txt(g, L"Tilt (L2):", RF(kTiltLabel), 30, true, kGold, StringAlignmentNear, true);
+                Btn(g, kTilt[0].r, L"Right stick", m.tilt == 0, m.hover == TiltStick, 30);
+                Btn(g, kTilt[1].r, L"Left hand", m.tilt == 1, m.hover == TiltHand, 30);
             } else {
                 wchar_t value[96];
                 Label(g, kAimLabel, L"Walk direction (left stick):", IWalk, kTextC);

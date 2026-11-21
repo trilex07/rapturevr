@@ -380,6 +380,32 @@ void NoteOtherHud(ID3D11DeviceContext* context, const gfx::DrawCall& call)
         sc.left, sc.top, sc.right, sc.bottom, frameAllDraws, GetTickCount());
 }
 
+// E049 (L4 play3 at 3056x1720): only 5 of the 10 prompt draws per frame went into the tracked pair, so the dots stayed in
+// one eye. Any eye-sized 16:9 8-bit target now counts (cached per render-target resource).
+std::unordered_map<ID3D11Resource*, bool> eyeSized;
+bool EyeSizedTarget(ID3D11DeviceContext* context)
+{
+    if (!targetRes) return false;
+    auto it = eyeSized.find(targetRes);
+    if (it != eyeSized.end()) return it->second;
+    bool ok = false;
+    ID3D11RenderTargetView* rtv{}; context->OMGetRenderTargets(1, &rtv, nullptr);
+    if (rtv) {
+        ID3D11Resource* r{}; rtv->GetResource(&r); Release(rtv);
+        ID3D11Texture2D* t{};
+        if (r && SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) {
+            D3D11_TEXTURE2D_DESC d{}; t->GetDesc(&d);
+            const double aspect = d.Height ? static_cast<double>(d.Width) / d.Height : 0;
+            ok = d.Width >= 1280 && aspect > 1.70 && aspect < 1.86 && d.SampleDesc.Count == 1 &&
+                 (d.Format == DXGI_FORMAT_R8G8B8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || d.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS);
+        }
+        Release(t); Release(r);
+    }
+    if (eyeSized.size() > 4096) eyeSized.clear();
+    eyeSized[targetRes] = ok;
+    return ok;
+}
+
 bool OnDraw(ID3D11DeviceContext* context, const gfx::DrawCall& call)
 {
     ++frameAllDraws;
@@ -387,7 +413,7 @@ bool OnDraw(ID3D11DeviceContext* context, const gfx::DrawCall& call)
     if (options.censusEveryMs) Census(context, call);
     if (options.signal) {
         if (call.kind == 1 && call.count == 4) LearnCompositor();
-        if (call.kind == 0 && slot0Fill && targetRes && (targetRes == eyeInputs[0] || targetRes == eyeInputs[1]) &&
+        if (call.kind == 0 && slot0Fill && targetRes && (targetRes == eyeInputs[0] || targetRes == eyeInputs[1] || EyeSizedTarget(context)) &&
             frameAllDraws >= minSceneDraws) {
             ++framePromptDraws;
             if (tracing && frameLogged < maxLogged) {
@@ -463,7 +489,13 @@ void OnAfter(ID3D11DeviceContext* context, const gfx::DrawCall& call)
 void SignalAtPresent()
 {
     ++statFrames;
-    if (framePromptDraws) { ++statPromptFrames; missingFrames = 0; ++presentFrames; }
+    if (framePromptDraws) {
+        ++statPromptFrames; missingFrames = 0; ++presentFrames;
+        // E049: the four-dot prompt is 5 draws per eye; the pad-picture tutorial was 194 per frame (play3).
+        const int kind = framePromptDraws > 20 ? 2 : 1;
+        static int lastKind{};
+        if (kind != lastKind) { lastKind = kind; xricon::SetPromptKind(kind); Log("prompt-draw: kind %s (%ld draws this frame)\n", kind == 2 ? "tutorial" : "interaction", framePromptDraws); }
+    }
     else { if (missingFrames < (1 << 20)) ++missingFrames; presentFrames = 0; }
     // Shown after 2 consecutive frames with the prompt (e36-pd4: one isolated matching frame at the scene start),
     // cleared after clearFrames frames without it.

@@ -65,13 +65,16 @@ void SetSharpenPercent(int percent);     // clamped to -1..100
 // E044 comfort vignette (src/xr_vignette.cpp): 0 off / 1 low / 2 high; INI/file `VrVignette`, default 0.
 int VignetteMode();
 void SetVignetteMode(int mode);          // clamped to 0..2
+// E049 tilt (resonance) input: 0 = L2 + right stick (the game's own), 1 = L2 + tilting the left controller. INI/file `VrTiltMode`.
+int TiltMode();
+void SetTiltMode(int mode);              // clamped to 0..1
 
 // ---- D032 persistence ----
 struct Values {
-    int aim{0}, fovea{0}, walk{100}, snap{0}, turn{100}, screen{52}, sharpen{-1}, vignette{0};
+    int aim{0}, fovea{0}, walk{100}, snap{0}, turn{100}, screen{52}, sharpen{-1}, vignette{0}, tilt{0};
     bool operator==(const Values& o) const
     {
-        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette;
+        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt;
     }
 };
 // Pure helpers (no files, no globals; tests/laser_smoke.cpp covers them at L1).

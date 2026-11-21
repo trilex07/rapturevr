@@ -32,5 +32,7 @@ int Frame(ID3D11DeviceContext* context, XrSpace view, bool tracked, XrCompositio
 namespace xricon {
 // Any thread: the game shows / clears its interaction prompt; the interact action is held.
 void SetPrompt(bool shown);
+// E049: what the game shows: 1 = interaction prompt (hand), 2 = pad-picture tutorial (own hint "L2 + right stick").
+void SetPromptKind(int kind);
 void SetActive(bool held);
 }

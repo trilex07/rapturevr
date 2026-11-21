@@ -62,20 +62,20 @@ void ControlsPage(HDC dc)
     const Row rows[] = {
         {L"Left stick", L"Walk (direction: Walk direction setting)"},
         {L"Right stick", L"Turn (smooth, or steps when Snap turn is on)"},
-        {L"Right trigger", L"Interact"},
+        {L"Cross / right trigger", L"Interact"},
         {L"Left trigger (L2) + right stick", L"Tilt (resonance)"},
-        {L"Cross  [A]", L"Walk faster"},
+        {L"L3 (press left stick)", L"Sprint on / off"},
         {L"Circle  [B]", L"Back"},
         {L"Triangle  [Y]", L"Pause menu (this panel sits under it)"},
         {L"L3 + R3 (press both sticks)", L"Recentre the view"},
         {L"Right controller in menus", L"Point the laser, right trigger clicks"},
     };
     Text(dc, L"Controls", RECT{40, 92, 1112, 140}, 38, true, kAccentEdge, kLeft);
-    int y = 150;
+    int y = 146;
     for (const Row& row : rows) {
         Text(dc, row.input, RECT{40, y, 470, y + 70}, 30, true, kText, kLeft | DT_END_ELLIPSIS);
         Text(dc, row.action, RECT{480, y, 1120, y + 70}, 30, false, kInfo, kLeft | DT_END_ELLIPSIS);
-        y += 74;
+        y += 64;
     }
 }
 
@@ -147,6 +147,7 @@ bool RectOf(int element, RECT& r)
     for (const Box& b : kScreen) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kSharp) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kVig) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kTilt) if (b.element == element) { r = b.r; return true; }
     if (element == Controls) { r = kControlsBox; return true; }
     if (element == Recentre) { r = kRecentreBox; return true; }
     if (element == Reset) { r = kResetBox; return true; }
@@ -172,7 +173,7 @@ int HitElement(const Model& m, float u, float v)
     if (Inside(kHeader, x, y)) return Header;
     if (!m.expanded) return None;
     if (Inside(kControlsBox, x, y)) return Controls;
-    if (m.controls) return None;   // E044: the controls page has only the header and "Back"
+    if (m.controls) { for (const Box& b : kTilt) if (Inside(b.r, x, y)) return b.element; return None; }   // E044/E049: header, tilt, "Back"
     for (const Box& b : kOptions) if (Inside(b.r, x, y)) return b.element;
     if (m.foveaAvailable) for (const Box& b : kFovea) if (Inside(b.r, x, y)) return b.element;
     for (int i = 0; i < kSliderCells; ++i) if (Inside(Cell(kSpeedBar, i), x, y)) return SpeedFirst + i;
@@ -192,7 +193,11 @@ ClickResult Click(Model& m, int element)
     if (element == Header) { m.expanded = !m.expanded; return r; }
     if (!m.expanded) return r;
     if (element == Controls) { m.controls = !m.controls; return r; }
-    if (m.controls) return r;
+    if (m.controls) {
+        const int t = element == TiltStick ? 0 : element == TiltHand ? 1 : -1;
+        if (t >= 0 && t != m.tilt) { m.tilt = t; r.tilt = t; }
+        return r;
+    }
     const int aim = AimModeOf(element);
     if (aim >= 0 && aim != m.aimMode) { m.aimMode = aim; r.aim = aim; }
     const int fovea = FoveaOf(element);
@@ -242,6 +247,9 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         FillRound(dc, kBody, kPanel, kEdge, 28);
         ControlsPage(dc);
         AccentButton(dc, kControlsBox, L"Back to settings", m.hover == Controls);
+        Text(dc, L"Tilt (L2):", kTiltLabel, 30, true, kText, kLeft);
+        Button(dc, kTilt[0].r, L"Right stick", m.tilt == 0, m.hover == TiltStick, 30);
+        Button(dc, kTilt[1].r, L"Left hand", m.tilt == 1, m.hover == TiltHand, 30);
     } else if (m.expanded) {
         FillRound(dc, kBody, kPanel, kEdge, 28);
         // ---- left column: locomotion ----

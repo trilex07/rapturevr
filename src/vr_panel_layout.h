@@ -33,6 +33,9 @@ inline const Box kSharp[5] = {{SharpFirst, {16, 752, 120, 826}}, {SharpFirst + 1
 inline const RECT kVigLabel{596, 698, 1124, 746};
 inline const Box kVig[3] = {{VigOff, {584, 752, 762, 826}}, {VigLow, {774, 752, 952, 826}}, {VigHigh, {964, 752, 1136, 826}}};
 inline const RECT kControlsBox{16, 838, 1136, 912};
+// E049 Controls page: tilt input row.
+inline const RECT kTiltLabel{40, 742, 560, 790};
+inline const Box kTilt[2] = {{TiltStick, {584, 734, 852, 800}}, {TiltHand, {868, 734, 1136, 800}}};
 inline constexpr int kSliderCells = SpeedLast - SpeedFirst + 1;   // 50..200 % in 10 % cells (walk and turn)
 static_assert(TurnLast - TurnFirst + 1 == kSliderCells, "turn slider cells");
 inline RECT Cell(const RECT& bar, int i)

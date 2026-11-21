@@ -2,6 +2,10 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 18:20 (2026-11-21) — play3 fixes installed (E049)
+- Dots hidden in both eyes, tutorial -> own L2 hint, hand lower, Cross = interact, L3 = sprint toggle, L2 dead zone, tilt by left hand option (Controls page), RenderScale 1.0. Installed build 19B9A8E2; plain Steam start reaches the scene with the installed profile (no crash). Not tried in the headset.
+- Next candidate: square-pixel eye aspect instead of 16:9 for sharpness (needs projection/culling work, D019).
+
 ### Update 17:30 (2026-11-21) — hand icon back (four dots hidden again), hint renderer ready, tutorial prompts to identify (E048)
 - L3 `e48-door5`: prompt detected at the gatehouse door, dots hidden. Installed build 660C12EB for the user's headset test; `hud-other:` lines in `Bin64\RaptureVR.log` will name the game's pad-picture tutorials (send the log after play).
 
