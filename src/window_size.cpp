@@ -168,7 +168,18 @@ DWORD WINAPI Watch(LPVOID)
     for (;;) {
         Sleep(500);
         // E050: the VR panel changes the resolution live (vrsettings::RenderScalePercent).
-        if (liveRecW && vrsettings::RenderScalePercent() != liveScale) {
+        // E053: a panel change is applied only in gameplay (projection frames running). L4 play5: resized in the pause
+        // menu, the engine did not rebuild its eye targets there and XR got no eyes (black) after 115 -> 100 %.
+        static unsigned long long gateFrames{};
+        static ULONGLONG gateTick{};
+        bool inGameplay = true;
+        if (framesQuery) {
+            const ULONGLONG t = GetTickCount64();
+            const unsigned long long fr = framesQuery();
+            if (!gateTick || t - gateTick >= 1000) { inGameplay = fr - gateFrames >= 30; gateFrames = fr; gateTick = t; }
+            else inGameplay = false;
+        }
+        if (liveRecW && vrsettings::RenderScalePercent() != liveScale && inGameplay) {
             liveScale = vrsettings::RenderScalePercent();
             const int pct = liveScale == 0 ? autoScale : liveScale;
             const rsize::Size size = rsize::FromRecommended(liveRecW, liveRecH, pct / 100.0, liveAspect);

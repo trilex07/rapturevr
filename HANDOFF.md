@@ -2,6 +2,9 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 19:30 (2026-11-21) — play5 fixes installed (E053)
+- cl_fov 120 for the FOV-aspect eyes (edge pop), panel resolution applied only in gameplay (black after a change in pause), FXAA cache cleared on resize. Installed; not seen in the headset.
+
 ### Update 19:10 (2026-11-21) — Auto resolution + own FXAA installed (E051, E052)
 - VR panel: Resolution Auto/70–130 %, Anti-aliasing Off/FXAA. Installed; the user's settings file still holds VrRenderScale=115 (pick Auto in the panel). Not seen in the headset.
 

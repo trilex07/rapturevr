@@ -122,6 +122,10 @@ bool Apply(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Texture2D* 
     D3D11_TEXTURE2D_DESC sdsc{}, ddsc{};
     src->GetDesc(&sdsc); dst->GetDesc(&ddsc);
     if (sdsc.Width != ddsc.Width || sdsc.Height != ddsc.Height || sdsc.SampleDesc.Count != 1) return false;
+    // E053: views keep their textures alive; after a resolution change drop them all (old eye images and swapchain
+    // images would otherwise stay allocated for the whole process).
+    static UINT lastW{}, lastH{};
+    if (sdsc.Width != lastW || sdsc.Height != lastH) { srvs.clear(); rtvs.clear(); refused.clear(); lastW = sdsc.Width; lastH = sdsc.Height; }
     if (refused.count(dst)) return false;
     auto& rtv = rtvs[dst];
     if (!rtv) {
