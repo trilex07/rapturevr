@@ -31,9 +31,12 @@ const RECT kViewLabel{596, 426, 1124, 474};
 const RECT kRecentreBox{584, 480, 1136, 554};
 const RECT kSaveStatus{596, 564, 1124, 612};
 const RECT kResetBox{584, 618, 1136, 688};
-const RECT kSharpLabel{28, 698, 1124, 746};
-const Box kSharp[5] = {{SharpFirst, {16, 752, 230, 826}}, {SharpFirst + 1, {242, 752, 456, 826}}, {SharpFirst + 2, {468, 752, 682, 826}},
-                       {SharpFirst + 3, {694, 752, 908, 826}}, {SharpLast, {920, 752, 1136, 826}}};
+const RECT kSharpLabel{28, 698, 556, 746};
+const Box kSharp[5] = {{SharpFirst, {16, 752, 120, 826}}, {SharpFirst + 1, {128, 752, 232, 826}}, {SharpFirst + 2, {240, 752, 344, 826}},
+                       {SharpFirst + 3, {352, 752, 456, 826}}, {SharpLast, {464, 752, 568, 826}}};
+const RECT kVigLabel{596, 698, 1124, 746};
+const Box kVig[3] = {{VigOff, {584, 752, 762, 826}}, {VigLow, {774, 752, 952, 826}}, {VigHigh, {964, 752, 1136, 826}}};
+const RECT kControlsBox{16, 838, 1136, 912};
 constexpr int kSliderCells = SpeedLast - SpeedFirst + 1;   // 50..200 % in 10 % cells (walk and turn)
 static_assert(TurnLast - TurnFirst + 1 == kSliderCells, "turn slider cells");
 RECT Cell(const RECT& bar, int i)
@@ -80,6 +83,38 @@ void Button(HDC dc, const RECT& r, const wchar_t* name, bool selected, bool hove
     Text(dc, name, r, size, selected, kText, kCentre);
 }
 
+// E044: the Controls button has its own style (warm accent), so it reads as a page switch, not a setting.
+const COLORREF kAccentFill = RGB(92, 64, 30), kAccentHover = RGB(130, 90, 40), kAccentEdge = RGB(240, 190, 110);
+void AccentButton(HDC dc, const RECT& r, const wchar_t* name, bool hovered)
+{
+    FillRound(dc, r, hovered ? kAccentHover : kAccentFill, kAccentEdge, 22);
+    Text(dc, name, r, 34, true, RGB(255, 240, 215), kCentre);
+}
+
+// E044 controller layout page (bindings of src/xr_input.cpp; PSVR2 Sense names, Touch-style names in brackets).
+void ControlsPage(HDC dc)
+{
+    struct Row { const wchar_t* input; const wchar_t* action; };
+    const Row rows[] = {
+        {L"Left stick", L"Walk (direction: Walk direction setting)"},
+        {L"Right stick", L"Turn (smooth, or steps when Snap turn is on)"},
+        {L"Right / left trigger", L"Interact"},
+        {L"Left trigger + right stick", L"Tilt (resonance)"},
+        {L"Cross  [A]", L"Walk faster"},
+        {L"Circle  [B]", L"Back"},
+        {L"Triangle  [Y]", L"Pause menu (this panel sits under it)"},
+        {L"L3 + R3 (press both sticks)", L"Recentre the view"},
+        {L"Right controller in menus", L"Point the laser, right trigger clicks"},
+    };
+    Text(dc, L"Controls", RECT{40, 92, 1112, 140}, 38, true, kAccentEdge, kLeft);
+    int y = 150;
+    for (const Row& row : rows) {
+        Text(dc, row.input, RECT{40, y, 470, y + 70}, 30, true, kText, kLeft | DT_END_ELLIPSIS);
+        Text(dc, row.action, RECT{480, y, 1120, y + 70}, 30, false, kInfo, kLeft | DT_END_ELLIPSIS);
+        y += 74;
+    }
+}
+
 // Slider of 10 % cells from 50 to 200 %, filled up to `value`; a mark at the game's own value (100 %).
 void Slider(HDC dc, const RECT& bar, int value, int hover, int first)
 {
@@ -124,6 +159,7 @@ int FoveaOf(int element)
 int WalkSpeedOf(int element) { return element >= SpeedFirst && element <= SpeedLast ? 50 + 10 * (element - SpeedFirst) : -1; }
 int TurnSpeedOf(int element) { return element >= TurnFirst && element <= TurnLast ? 50 + 10 * (element - TurnFirst) : -1; }
 int ScreenOf(int element) { return element >= ScreenFirst && element <= ScreenLast ? vrsettings::ScreenChoices[element - ScreenFirst] : -1; }
+int VignetteOf(int element) { return element >= VigOff && element <= VigHigh ? element - VigOff : -1; }
 int SharpenOf(int element) { return element >= SharpFirst && element <= SharpLast ? vrsettings::SharpenChoices[element - SharpFirst] : -1; }
 
 int SnapOf(int element)
@@ -146,6 +182,8 @@ bool RectOf(int element, RECT& r)
     for (const Box& b : kSnap) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kScreen) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kSharp) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kVig) if (b.element == element) { r = b.r; return true; }
+    if (element == Controls) { r = kControlsBox; return true; }
     if (element == Recentre) { r = kRecentreBox; return true; }
     if (element == Reset) { r = kResetBox; return true; }
     if (WalkSpeedOf(element) >= 0) { r = Cell(kSpeedBar, element - SpeedFirst); return true; }
@@ -169,6 +207,8 @@ int HitElement(const Model& m, float u, float v)
     const int x = static_cast<int>(u * Width), y = static_cast<int>(v * Height(m));
     if (Inside(kHeader, x, y)) return Header;
     if (!m.expanded) return None;
+    if (Inside(kControlsBox, x, y)) return Controls;
+    if (m.controls) return None;   // E044: the controls page has only the header and "Back"
     for (const Box& b : kOptions) if (Inside(b.r, x, y)) return b.element;
     if (m.foveaAvailable) for (const Box& b : kFovea) if (Inside(b.r, x, y)) return b.element;
     for (int i = 0; i < kSliderCells; ++i) if (Inside(Cell(kSpeedBar, i), x, y)) return SpeedFirst + i;
@@ -176,6 +216,7 @@ int HitElement(const Model& m, float u, float v)
     for (const Box& b : kSnap) if (Inside(b.r, x, y)) return b.element;
     for (const Box& b : kScreen) if (Inside(b.r, x, y)) return b.element;
     for (const Box& b : kSharp) if (Inside(b.r, x, y)) return b.element;
+    for (const Box& b : kVig) if (Inside(b.r, x, y)) return b.element;
     if (Inside(kRecentreBox, x, y)) return Recentre;
     if (Inside(kResetBox, x, y)) return Reset;
     return None;
@@ -186,6 +227,8 @@ ClickResult Click(Model& m, int element)
     ClickResult r;
     if (element == Header) { m.expanded = !m.expanded; return r; }
     if (!m.expanded) return r;
+    if (element == Controls) { m.controls = !m.controls; return r; }
+    if (m.controls) return r;
     const int aim = AimModeOf(element);
     if (aim >= 0 && aim != m.aimMode) { m.aimMode = aim; r.aim = aim; }
     const int fovea = FoveaOf(element);
@@ -200,6 +243,8 @@ ClickResult Click(Model& m, int element)
     if (screen >= 0 && screen != m.screenDeg) { m.screenDeg = screen; r.screen = screen; }
     const int sharp = SharpenOf(element);
     if (sharp >= 0 && sharp != m.sharpen) { m.sharpen = sharp; r.sharpen = sharp; }
+    const int vig = VignetteOf(element);
+    if (vig >= 0 && vig != m.vignette) { m.vignette = vig; r.vignette = vig; }
     r.recentre = element == Recentre;
     r.reset = element == Reset;
     return r;
@@ -228,7 +273,11 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
 
     FillRound(dc, kHeader, m.hover == Header ? kHoverFill : kPanel, m.hover == Header ? kSelEdge : kEdge, 28);
     Text(dc, m.expanded ? L"VR Settings   ▲" : L"VR Settings   ▼", kHeader, 40, true, kText, kCentre);
-    if (m.expanded) {
+    if (m.expanded && m.controls) {
+        FillRound(dc, kBody, kPanel, kEdge, 28);
+        ControlsPage(dc);
+        AccentButton(dc, kControlsBox, L"Back to settings", m.hover == Controls);
+    } else if (m.expanded) {
         FillRound(dc, kBody, kPanel, kEdge, 28);
         // ---- left column: locomotion ----
         Text(dc, L"Walk direction (left stick):", kAimLabel, 32, false, kText, kLeft);
@@ -285,9 +334,14 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         else swprintf_s(value, L"Sharpening: game value");
         Text(dc, value, kSharpLabel, 32, false, kText, kLeft);
         for (int i = 0; i < 5; ++i) {
-            if (i == 0) swprintf_s(value, L"Off"); else swprintf_s(value, L"%d %%", vrsettings::SharpenChoices[i]);
-            Button(dc, kSharp[i].r, value, SharpenOf(kSharp[i].element) == m.sharpen, m.hover == kSharp[i].element);
+            if (i == 0) swprintf_s(value, L"Off"); else swprintf_s(value, L"%d", vrsettings::SharpenChoices[i]);
+            Button(dc, kSharp[i].r, value, SharpenOf(kSharp[i].element) == m.sharpen, m.hover == kSharp[i].element, 30);
         }
+        // E044: comfort vignette while moving / turning.
+        Text(dc, L"Comfort vignette (when moving):", kVigLabel, 32, false, kText, kLeft);
+        const wchar_t* vnames[3] = {L"Off", L"Low", L"High"};
+        for (int i = 0; i < 3; ++i) Button(dc, kVig[i].r, vnames[i], VignetteOf(kVig[i].element) == m.vignette, m.hover == kVig[i].element);
+        AccentButton(dc, kControlsBox, L"Controls", m.hover == Controls);
     }
     GdiFlush();
     const int rows = Height(m);

@@ -173,6 +173,9 @@ void ApplyWalkSpeed(DWORD now)
     turnCvar.Apply(vrsettings::TurnSpeedPercent(), now);
 }
 
+// E044 comfort vignette input.
+std::atomic<float> motionAmount{0.f};
+std::atomic<ULONGLONG> motionTick{0}, snapPulseUntil{0};
 // ---- D028 snap turn (slot 0, main thread) ----
 snap::State snapState;
 void SnapTurn(XINPUT_GAMEPAD& g)
@@ -203,6 +206,7 @@ void SnapTurn(XINPUT_GAMEPAD& g)
     }
     if (r.turnDeg) {
         ++stats.snaps;
+        snapPulseUntil.store(GetTickCount64() + 300);
         const bool queued = vraim::RequestSnap(r.turnDeg);
         float yaw{};
         if (!queued && vraim::Mode() == 0 && cameraYaw(&yaw)) {
@@ -228,6 +232,20 @@ void Report(DWORD now)
 }
 
 std::atomic<void (*)(unsigned short)> buttonObserver{nullptr};
+
+float StickPart(short v)
+{
+    float a = (v < 0 ? -static_cast<float>(v) : static_cast<float>(v)) / 32767.f;
+    a = (a - 0.25f) / 0.75f;
+    return a < 0 ? 0.f : a > 1 ? 1.f : a;
+}
+void NoteMotion(const XINPUT_GAMEPAD& g)
+{
+    const float walk = (std::max)(StickPart(g.sThumbLX), StickPart(g.sThumbLY));
+    const float turn = g.bLeftTrigger < 64 ? StickPart(g.sThumbRX) : 0.f;
+    motionAmount.store((std::max)(walk, turn));
+    motionTick.store(GetTickCount64());
+}
 
 DWORD WINAPI HookGetState(DWORD index, XINPUT_STATE* state)
 {
@@ -294,6 +312,7 @@ DWORD WINAPI HookGetState(DWORD index, XINPUT_STATE* state)
             if (g.bLeftTrigger > stats.maxLt) stats.maxLt = g.bLeftTrigger;
             if (g.bRightTrigger > stats.maxRt) stats.maxRt = g.bRightTrigger;
             stats.buttons |= g.wButtons;
+            if (index == 0) NoteMotion(g);
         }
         if (index == 0) if (auto observer = buttonObserver.load()) observer(connected && state ? state->Gamepad.wButtons : 0);
     }
@@ -436,6 +455,12 @@ void SetExternal(bool active, const External& state)
     external = active ? state : External{};
 }
 
+float LocomotionAmount()
+{
+    const ULONGLONG now = GetTickCount64();
+    if (now < snapPulseUntil.load()) return 1.f;
+    return now - motionTick.load() > 300 ? 0.f : motionAmount.load();
+}
 void SetButtonObserver(void (*observer)(unsigned short buttons)) { buttonObserver.store(observer); }
 
 void Arm(const std::filesystem::path& log, const Options& requested)

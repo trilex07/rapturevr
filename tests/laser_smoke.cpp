@@ -12,6 +12,7 @@
 #include "snap_turn.h"
 #include "vr_panel.h"
 #include "vr_settings.h"
+#include "xr_vignette.h"
 
 static int failures = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
@@ -138,6 +139,22 @@ int main(int argc, char** argv)
     CHECK(rgba[(size_t(381) * vrpanel::Width + 40) * 4 + 3] > 200);    // walk slider drawn
     CHECK(rgba[(size_t(517) * vrpanel::Width + 80) * 4 + 3] > 200);    // snap buttons drawn
     CHECK(rgba[(size_t(653) * vrpanel::Width + 40) * 4 + 3] > 200);    // turn slider drawn
+    // E043/E044: sharpening + vignette row, Controls button and page.
+    auto centreHits = [&](const vrpanel::Model& mm, int element) { return vrpanel::CentreOf(mm, element, cu, cv) && vrpanel::HitElement(mm, cu, cv) == element; };
+    CHECK(centreHits(loco, vrpanel::SharpFirst + 2) && centreHits(loco, vrpanel::VigHigh) && centreHits(loco, vrpanel::Controls));
+    lr = vrpanel::Click(loco, vrpanel::VigLow);
+    CHECK(lr.vignette == 1 && loco.vignette == 1);
+    lr = vrpanel::Click(loco, vrpanel::SharpFirst + 3);
+    CHECK(lr.sharpen == 75 && loco.sharpen == 75);
+    CHECK(vrpanel::Click(loco, vrpanel::Controls).Changed() == false && loco.controls);
+    CHECK(vrpanel::CentreOf(loco, vrpanel::VigOff, cu, cv) && vrpanel::HitElement(loco, cu, cv) == vrpanel::None);   // page: settings hidden
+    CHECK(vrpanel::Click(loco, vrpanel::VigOff).vignette == -1 && loco.vignette == 1);
+    CHECK(vrpanel::Render(loco, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-controls.bmp").c_str()));
+    vrpanel::Click(loco, vrpanel::Controls);
+    CHECK(!loco.controls);
+    CHECK(vrpanel::Render(loco, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-comfort.bmp").c_str()));
+    CHECK(xrvignette::AlphaAt(0, 2.f, 2.f) == 0 && xrvignette::AlphaAt(1, 0.f, 0.f) == 0 && xrvignette::AlphaAt(2, 0.3f, 0.f) == 0);
+    CHECK(xrvignette::AlphaAt(1, 1.8f, 0.f) > 150 && xrvignette::AlphaAt(2, 1.8f, 0.f) > xrvignette::AlphaAt(1, 1.8f, 0.f));
     vrsettings::SetWalkSpeedPercent(400);
     CHECK(vrsettings::WalkSpeedPercent() == 200);
     vrsettings::SetWalkSpeedPercent(10);

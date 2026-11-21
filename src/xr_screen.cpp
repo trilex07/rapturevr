@@ -12,6 +12,7 @@
 #include "xr_input.h"
 #include "xr_laser.h"
 #include "xr_icon.h"
+#include "xr_vignette.h"
 #include "foveation.h"
 #include "vr_settings.h"
 #include <atomic>
@@ -264,6 +265,8 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     if (xrlaser::Enabled()) xrlaser::Create(state.get, state.instance, state.session, device, state.format);
     // E034 own interaction icon (InteractionIcon=1).
     xricon::Configure(state.log);
+    xrvignette::Configure(state.log);
+    xrvignette::Create(state.get, state.instance, state.session, device, state.format);
     if (xricon::Enabled()) xricon::Create(state.get, state.instance, state.session, device, state.format);
     Log("xr-screen: ready %ux%u per eye; TWO NATIVE EYE SCREEN layers, head-locked, NO game camera tracking\n",width,height);
     return true;
@@ -493,7 +496,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
     if (projectionHeader) { end.layerCount=1; end.layers=&projectionHeader; }
     // E031: laser ray/dot and the VR panel only while the anchored cinema screen is shown (no projection layer).
     std::array<XrCompositionLayerQuad,3> extra{};
-    std::array<const XrCompositionLayerBaseHeader*,5> all{};
+    std::array<const XrCompositionLayerBaseHeader*,6> all{};
     if (xrlaser::Enabled()) {
         const bool screenShown=copied && !projectionHeader && state.anchored;
         const int room=static_cast<int>(state.maxLayers>end.layerCount?state.maxLayers-end.layerCount:0);
@@ -504,6 +507,13 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             for (int i=0;i<n;++i) all[end.layerCount+i]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&extra[i]);
             end.layerCount+=static_cast<uint32_t>(n); end.layers=all.data();
         }
+    }
+    // E044: comfort vignette (head-locked, tracked gameplay frames only), under the icon.
+    XrCompositionLayerQuad vignetteLayer{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    if (end.layerCount<state.maxLayers && end.layerCount<all.size() &&
+        xrvignette::Frame(context,state.viewSpace,projectionHeader!=nullptr,&vignetteLayer)) {
+        if (end.layers!=all.data()) { for (uint32_t i=0;i<end.layerCount;++i) all[i]=end.layers[i]; end.layers=all.data(); }
+        all[end.layerCount++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&vignetteLayer);
     }
     // E034: own interaction icon, head-locked, only in tracked gameplay frames.
     XrCompositionLayerQuad iconLayer{XR_TYPE_COMPOSITION_LAYER_QUAD};
