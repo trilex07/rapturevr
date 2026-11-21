@@ -2,6 +2,12 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 00:50 — black headset image after changing graphics: antialiasing; held at 0 + XR follows the compositor (E038, D029; L1 + L3, headset not worn)
+- Cause (L3 `gfxopt1–3`, live `-CvarSteps`): `r_AntialiasingMode` ≠ 0 → the engine's stereo eye textures turn black (mean ~1/255), and back at AA 0 they return. Also, after one AA switch the final compositor (same shader, same eye inputs) writes an intermediate target instead of the back buffer for the rest of the process → xr_screen's back-buffer check rejected every frame (`notBackBuffer=899`). `sys_spec_shadows/objectdetail/texture` = 2 alone: no effect.
+- Fix, opt-in, now in `config/RaptureVR.vr-camera.ini`: `VrHoldAntialiasingOff=1` (`cvar_ab.cpp` thread holds AA at 0 through the console, logs `aa-hold:`) and `XrFollowCompositor=1` (`xr_screen.cpp` takes the eyes from the learned compositor's inputs whatever it writes; logs `last draw writes …`, counters `xr-screen: noEyes … offBackAccepted=`). Runner: `-XrFollowCompositor -VrHoldAntialiasingOff`. Fallback: remove the keys.
+- L3 `gfxopt4`: AA 1 + the three sys_spec 2 (the user's `e35-hmd2` change), then AA 3 → overridden within 0.5 s, live L≠R eyes, 89–90 fps, 0 rejected frames. ctest 16/16. Nothing committed.
+- Headset check (ask the user first): the usual VR command plus `-XrFollowCompositor -VrHoldAntialiasingOff`; in the pause menu Options switch AA on and textures/shadows/detail to high, resume → the image must stay. The game's menu may still show AA as on (overridden). Log: `aa-hold: game set r_AntialiasingMode=…`, `xr-projection: projected≈900`.
+
 **Overnight queue N1–N4 is finished (update 05:55 below); no session is working. Next steps need the user.** Workspace `D:\projekty\rapturevr`. All changes remain uncommitted, including prior agents' work. Preserve the working tree.
 
 ### Update 00:20 — L4 `e36-hmd1`: hand icon drawn in the headset, run ended in a driver crash

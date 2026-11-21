@@ -61,7 +61,7 @@ In `xr-screen-5k/` the engine did create 2560x2610 eye textures and back buffer;
 
 Then repeat the perf pair at 2560x2610 and read *f* directly.
 
-**C. Tune against the measured number.** Per-eye scale first (setting), then individual low-profile items. Raising quality above the low profile is a separate problem: higher profiles currently break stereo output (E011/E012, responsible setting not isolated).
+**C. Tune against the measured number.** Per-eye scale first (setting), then individual low-profile items. Raising quality above the low profile is a separate problem: higher profiles currently break stereo output (E011/E012). E038 isolated the setting: `r_AntialiasingMode` ≠ 0 blacks out the eye textures; `sys_spec_shadows/objectdetail/texture` = 2 are fine in stereo. AA is held at 0 on the VR path (D029).
 
 **D. Measure more than the start view.** Every number here is one static outdoor view. Heavier places (villages, interiors, light effects) are unmeasured and need walking, so an attended session.
 
