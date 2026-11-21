@@ -37,6 +37,8 @@ void* GetCVar(const char* name)
 }
 float GetF(void* var) { using Fn = float(__fastcall*)(void*); return reinterpret_cast<Fn>((*reinterpret_cast<void***>(var))[0x20 / 8])(var); }
 void SetI(void* var, int v) { using Fn = void(__fastcall*)(void*, int); reinterpret_cast<Fn>((*reinterpret_cast<void***>(var))[0x38 / 8])(var, v); }
+// ICVar::Set(float) at +0x40, confirmed by read-back on cl_fov (E023 e23-vr6).
+void SetF(void* var, float v) { using Fn = void(__fastcall*)(void*, float); reinterpret_cast<Fn>((*reinterpret_cast<void***>(var))[0x40 / 8])(var, v); }
 
 DWORD WINAPI Poll(LPVOID)
 {
@@ -82,13 +84,54 @@ DWORD WINAPI Poll(LPVOID)
 }
 }
 
+int maxSpec = 0;   // E043: 0 = no cap; else sys_spec_* above it are held at it
+int sharpenPercent = -1;   // E043: < 0 = leave r_Sharpening alone; else held at percent/100
+
+// E043: L4 play1 ended in an NVIDIA TDR (nvlddmkm 153, DXGI_ERROR_DEVICE_HUNG) ~40 s after the user raised
+// sys_spec_Shadows/ObjectDetail/Texture to 4 at 3600x2024 per eye; stereo was verified only up to 2 (E038 gfxopt4).
+// The cap is not proven to prevent the hang; it keeps the VR path inside the measured range.
+const char* const specNames[] = {"sys_spec", "sys_spec_Shadows", "sys_spec_ObjectDetail", "sys_spec_Texture", "sys_spec_Shading",
+                                 "sys_spec_PostProcessing", "sys_spec_GameEffects", "sys_spec_Particles", "sys_spec_Water"};
+
+void CapSpecs(unsigned& overrides)
+{
+    if (maxSpec <= 0) return;
+    for (const char* name : specNames) {
+        void* var = GetCVar(name);
+        if (!var) continue;
+        const float before = GetF(var);
+        if (before <= static_cast<float>(maxSpec)) continue;
+        SetI(var, maxSpec);
+        ++overrides;
+        Log("spec-cap: game set %s=%g -> held at %g (VrMaxGraphicsSpec=%d, E043) overrides=%u tick=%llu\n", name, before, GetF(var),
+            maxSpec, overrides, GetTickCount64());
+    }
+}
+
+void HoldSharpening(unsigned& overrides)
+{
+    if (sharpenPercent < 0) return;
+    void* var = GetCVar("r_Sharpening");
+    if (!var) return;
+    const float want = sharpenPercent / 100.f;
+    const float before = GetF(var);
+    if (before > want - 0.005f && before < want + 0.005f) return;
+    SetF(var, want);
+    ++overrides;
+    Log("sharpen: r_Sharpening %g -> %g (VrSharpening=%d, E043) overrides=%u tick=%llu\n", before, GetF(var), sharpenPercent, overrides,
+        GetTickCount64());
+}
+
 DWORD WINAPI HoldAa(LPVOID)
 {
     Sleep(5000);
-    unsigned overrides = 0;
-    bool seen = false;
+    unsigned overrides = 0, specOverrides = 0, sharpenOverrides = 0;
+    bool seen = false, aaGaveUp = false;
     for (;;) {
         Sleep(500);
+        if (specOverrides < 200) CapSpecs(specOverrides);
+        if (sharpenOverrides < 200) HoldSharpening(sharpenOverrides);
+        if (aaGaveUp) continue;
         void* var = GetCVar("r_AntialiasingMode");
         if (!var) continue;
         if (!seen) { seen = true; Log("aa-hold: r_AntialiasingMode found, value %g tick=%llu\n", GetF(var), GetTickCount64()); }
@@ -99,16 +142,18 @@ DWORD WINAPI HoldAa(LPVOID)
         ++overrides;
         Log("aa-hold: game set r_AntialiasingMode=%g -> held at %g (engine stereo eyes are black with AA, E038)%s overrides=%u tick=%llu\n",
             before, after, after == 0.f ? "" : " NOT applied", overrides, GetTickCount64());
-        if (after != 0.f && overrides > 20) { Log("aa-hold: giving up, value does not stay at 0\n"); return 0; }
+        if (after != 0.f && overrides > 20) { Log("aa-hold: giving up, value does not stay at 0\n"); aaGaveUp = true; }
     }
 }
 
-void HoldAntialiasingOff(const std::filesystem::path& log)
+void HoldAntialiasingOff(const std::filesystem::path& log, int maxGraphicsSpec, int sharpeningPercent)
 {
     if (logPath.empty()) logPath = log;
+    maxSpec = maxGraphicsSpec;
+    sharpenPercent = sharpeningPercent > 100 ? 100 : sharpeningPercent;
     if (HANDLE thread = CreateThread(nullptr, 0, HoldAa, nullptr, 0, nullptr)) {
         CloseHandle(thread);
-        Log("aa-hold: armed; r_AntialiasingMode is held at 0 on the VR camera path\n");
+        Log("aa-hold: armed; r_AntialiasingMode is held at 0 on the VR camera path; sys_spec cap %d (0 = none); sharpening %d %% (-1 = game value)\n", maxSpec, sharpenPercent);
     }
 }
 

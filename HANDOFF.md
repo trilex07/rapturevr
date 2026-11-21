@@ -2,6 +2,11 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 12:05 (2026-11-21) — first plain-Steam play (L4 `play1`): fixes for GPU hang risk, fps, icon, foveation ring; engine sharpening (E043, D033)
+- User played the installed build: DEVICE_HUNG crash (NVIDIA TDR 11:46:05, ~40 s after sys_spec_Shadows/ObjectDetail/Texture were set to 4), lower fps (SteamVR 100 % → 3600x2024, render-bound 73–87 fps), no hand icon (prompt detector alternated with a 0.4-scale pass → fixed), foveation ring visible (widened to 26/42° eye, 45/60° fixed). User also asked for sharpening → engine `r_Sharpening` held at 0.5 (`VrSharpening=50`).
+- Shipped profile: `RenderScale=0.72`, `VrMaxGraphicsSpec=2`, `VrSharpening=50`. L3 `e43-sharp1`, `e43-fix1` (headset on, not worn); ctest 16/16. Reinstalled (dinput8 25F8FFB0…). Cause of the TDR not proven.
+- Open: vraim did not locate in `play1` (mode 0, walking follows the game camera); L4 re-check of everything above; sharpening strength and foveation look are user judgements.
+
 ### Update 11:50 (2026-11-21) — three branches merged into master; one combined headset check
 - Merged on the user's yes: `claude/steam-launch-9e3956` (E040/D030), `claude/cutscene-screen-0d8fba` (E041/D031), `claude/vr-panel-fd677b` (E042/D032). Code merged without conflicts; docs and `config/RaptureVR.vr-camera.ini` conflicts were additive (all entries kept). Release build clean, ctest 16/16 (L1). Merged build not run in game yet. Branches not pushed.
 - User verdict (L4): the VR panel walk-speed slider works in the headset (E037). Snap turn not reported yet.

@@ -28,8 +28,8 @@ struct ID3D11Texture2D;
 
 namespace fovea {
 struct Options {
-    float fixedInnerDeg{40}, fixedOuterDeg{55};   // fixed: full rate inside inner, 2x2 to outer, 4x4 beyond (e35: 30/45 too coarse at 61 deg FOV)
-    float eyeInnerDeg{20}, eyeOuterDeg{35};       // eye tracked: rings around the gaze
+    float fixedInnerDeg{45}, fixedOuterDeg{60};   // fixed: full rate inside inner, 2x2 to outer, 4x4 beyond (e35: 30/45 too coarse at 61 deg FOV)
+    float eyeInnerDeg{26}, eyeOuterDeg{42};       // eye tracked: rings around the gaze (E043: 20/35 ring visible at L4)
     bool gpuTiming{};          // FoveationGpuTiming: timestamp queries from the first scene target to Present, per mode
     unsigned abSeconds{};      // FoveationAbSeconds: L3 A/B, alternate the start mode with off every N s (0 = no)
     bool gazeMarker{};         // FoveationGazeMarker: draw the gaze point + full-rate zone into both eye images (eye tracked)

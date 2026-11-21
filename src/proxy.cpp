@@ -772,7 +772,8 @@ void Diagnose()
             if (!safeMode && GetPrivateProfileIntW(L"RaptureVR", L"CvarAb", 0, ini.c_str())) { fflush(file); cvarab::Arm(logPath); }
             // E038/D029: engine stereo eyes are black with r_AntialiasingMode != 0; hold it at 0 on the VR camera path.
             if (!safeMode && GetPrivateProfileIntW(L"RaptureVR", L"VrCamera", 0, ini.c_str()) &&
-                GetPrivateProfileIntW(L"RaptureVR", L"VrHoldAntialiasingOff", 0, ini.c_str())) { fflush(file); cvarab::HoldAntialiasingOff(logPath); }
+                GetPrivateProfileIntW(L"RaptureVR", L"VrHoldAntialiasingOff", 0, ini.c_str())) { fflush(file); cvarab::HoldAntialiasingOff(logPath, GetPrivateProfileIntW(L"RaptureVR", L"VrMaxGraphicsSpec", 0, ini.c_str()),
+                                         static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrSharpening", -1, ini.c_str()))); }
             // E029: gamepad pass-through log / pitch lock / synthetic steps (IAT, verified), and HUD console variables held.
             if (!safeMode) {
                 pad::Options padOptions;

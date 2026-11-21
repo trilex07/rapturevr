@@ -99,31 +99,56 @@ ID3D11Resource* TargetResource(ID3D11RenderTargetView* view)
 // Draw(4) with PS slots 0 and 1 holding two different 16:9 textures of identical size and format (e36-pd1:
 // 2560x1440 R8G8B8A8_UNORM_SRGB). Only the tonemap and the HUD write into those (e36-pd1 trace).
 ID3D11Resource* eyeInputs[2]{};
-ID3D11ShaderResourceView* learnedFrom[2]{};
+// E043: at eye sizes above ~3200 px a post-process pass at 0.4 scale (1440x809 R16G16B16A16 at 3600x2024) also passes
+// the size test and alternated with the real compositor every frame, so the eye inputs were wrong half the frame and no
+// prompt was ever seen (L4 play1: promptFrames=0, 14k "compositor eye inputs" lines). Now the largest qualifying pair
+// of the frame wins and is committed at Present; the pair in use during a frame is the previous frame's.
+ID3D11Resource* frameBest[2]{};
+D3D11_TEXTURE2D_DESC frameBestDesc{};
+unsigned long long frameBestArea{};
+ID3D11ShaderResourceView* candFrom[2]{};
+bool candOk{};
+ID3D11Resource* candRes[2]{};
+D3D11_TEXTURE2D_DESC candDesc{};
 void LearnCompositor()
 {
     if (!curSrv[0] || !curSrv[1] || curSrv[0] == curSrv[1]) return;
-    if (curSrv[0] == learnedFrom[0] && curSrv[1] == learnedFrom[1]) return;
-    ID3D11Resource* r[2]{};
-    D3D11_TEXTURE2D_DESC d[2]{};
-    bool ok = true;
-    for (int i = 0; i < 2; ++i) {
-        curSrv[i]->GetResource(&r[i]);
-        ID3D11Texture2D* t{};
-        if (r[i] && SUCCEEDED(r[i]->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) t->GetDesc(&d[i]);
-        else ok = false;
-        Release(t);
+    if (curSrv[0] != candFrom[0] || curSrv[1] != candFrom[1]) {
+        ID3D11Resource* r[2]{};
+        D3D11_TEXTURE2D_DESC d[2]{};
+        bool ok = true;
+        for (int i = 0; i < 2; ++i) {
+            curSrv[i]->GetResource(&r[i]);
+            ID3D11Texture2D* t{};
+            if (r[i] && SUCCEEDED(r[i]->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) t->GetDesc(&d[i]);
+            else ok = false;
+            Release(t);
+        }
+        const double aspect = d[0].Height ? static_cast<double>(d[0].Width) / d[0].Height : 0;
+        ok = ok && r[0] != r[1] && d[0].Width == d[1].Width && d[0].Height == d[1].Height && d[0].Format == d[1].Format &&
+             d[0].Width >= 1280 && aspect > 1.70 && aspect < 1.86 && d[0].SampleDesc.Count == 1 && d[0].MipLevels == 1;
+        candFrom[0] = curSrv[0]; candFrom[1] = curSrv[1];
+        candOk = ok; candRes[0] = r[0]; candRes[1] = r[1]; candDesc = d[0];
+        Release(r[0]); Release(r[1]);   // identities only
     }
-    const double aspect = d[0].Height ? static_cast<double>(d[0].Width) / d[0].Height : 0;
-    ok = ok && r[0] != r[1] && d[0].Width == d[1].Width && d[0].Height == d[1].Height && d[0].Format == d[1].Format &&
-         d[0].Width >= 1280 && aspect > 1.70 && aspect < 1.86 && d[0].SampleDesc.Count == 1 && d[0].MipLevels == 1;
-    if (ok && (r[0] != eyeInputs[0] || r[1] != eyeInputs[1])) {
-        eyeInputs[0] = r[0]; eyeInputs[1] = r[1];
-        Log("prompt-draw: compositor eye inputs %p / %p (%ux%u f%d)\n", static_cast<void*>(r[0]), static_cast<void*>(r[1]),
-            d[0].Width, d[0].Height, static_cast<int>(d[0].Format));
+    if (!candOk) return;
+    const unsigned long long area = static_cast<unsigned long long>(candDesc.Width) * candDesc.Height;
+    if (area > frameBestArea) {
+        frameBestArea = area;
+        frameBest[0] = candRes[0]; frameBest[1] = candRes[1];
+        frameBestDesc = candDesc;
     }
-    if (ok) { learnedFrom[0] = curSrv[0]; learnedFrom[1] = curSrv[1]; }
-    Release(r[0]); Release(r[1]);
+}
+void CommitCompositorAtPresent()
+{
+    if (frameBestArea && (frameBest[0] != eyeInputs[0] || frameBest[1] != eyeInputs[1])) {
+        eyeInputs[0] = frameBest[0]; eyeInputs[1] = frameBest[1];
+        Log("prompt-draw: compositor eye inputs %p / %p (%ux%u f%d)\n", static_cast<void*>(eyeInputs[0]), static_cast<void*>(eyeInputs[1]),
+            frameBestDesc.Width, frameBestDesc.Height, static_cast<int>(frameBestDesc.Format));
+    }
+    frameBestArea = 0;
+    frameBest[0] = frameBest[1] = nullptr;
+    candFrom[0] = candFrom[1] = nullptr;   // views may be recycled between frames
 }
 
 unsigned BitsPerPixel(DXGI_FORMAT f)
@@ -361,7 +386,7 @@ void SignalAtPresent()
 
 void OnPresent(IDXGISwapChain*)
 {
-    if (options.signal) SignalAtPresent();
+    if (options.signal) { SignalAtPresent(); CommitCompositorAtPresent(); }
     framePromptDraws = 0;
     frameAllDraws = 0;
     if (tracing) {

@@ -47,6 +47,8 @@ param([ValidateSet('trace-stereo','trace-mono','perf-stereo','perf-mono','xr-scr
       [ValidateRange(0,250)][int]$WalkSpeed = 0,
       [ValidateSet(-1,0,30,45,60)][int]$SnapTurn = -1,
       [ValidateRange(0,200)][int]$TurnSpeed = 0,
+      [ValidateRange(0,100)][int]$SharpenPercent = -1,
+      [ValidateRange(0,4)][int]$MaxSpec = 0,
       [string]$VrSettingsFile = '',
       [switch]$NoLaserMouseInject,
       [ValidateRange(-1,2)][int]$Foveation = -1,
@@ -312,6 +314,9 @@ try {
     if ($WalkSpeed) { Set-ProbeSetting 'VrWalkSpeed' $WalkSpeed }
     if ($SnapTurn -ge 0) { Set-ProbeSetting 'VrSnapTurnDeg' $SnapTurn }
     # E042 smooth turn speed in % of the game's controller sensitivity (panel 50..200).
+    # E043: engine sharpening (INI VrSharpening = percent, r_Sharpening = percent/100), held by the AA-hold thread (needs -VrHoldAntialiasingOff).
+    if ($MaxSpec) { if (-not $VrHoldAntialiasingOff) { throw "MaxSpec needs -VrHoldAntialiasingOff." }; Set-ProbeSetting "VrMaxGraphicsSpec" $MaxSpec }
+    if ($SharpenPercent -ge 0) { if (-not $VrHoldAntialiasingOff) { throw "SharpenPercent needs -VrHoldAntialiasingOff." }; Set-ProbeSetting "VrSharpening" $SharpenPercent }
     if ($TurnSpeed) { if ($TurnSpeed -lt 50) { throw 'TurnSpeed is 50..200.' }; Set-ProbeSetting 'VrTurnSpeed' $TurnSpeed }
     # D032: the VR panel saves its choices to %USERPROFILE%\Saved Games\Rapture\RaptureVR\settings.ini and loads them over the INI.
     # Lab runs that change panel values should name their own file here so the user's real choices stay untouched.
