@@ -143,8 +143,8 @@ bool Create(PFN_xrGetInstanceProcAddr get, XrInstance inst, XrSession sess, cons
         {&aBack, "/user/hand/right/input/b/click"}, {&aTilt, "/user/hand/left/input/trigger/value"},
         {&aMenu, "/user/hand/left/input/y/click"}, {&aMenu, "/user/hand/left/input/menu/click"},
         {&aX, "/user/hand/left/input/x/click"}, {&aAim, "/user/hand/right/input/aim/pose"},
-        // user (e31-hmd1): interact on both triggers; the left trigger keeps tilt (LT) as well
-        {&aUse, "/user/hand/left/input/trigger/value"},
+        // E047 (user, play2): the left trigger is L2 only (tilt / resonance with the right stick); interacting through
+        // it as well (e31-hmd1) sent A together with L2. Interact = right trigger.
         {&aStickL, "/user/hand/left/input/thumbstick/click"}, {&aStickR, "/user/hand/right/input/thumbstick/click"}};
     const Binding index[] = {
         {&aMove, "/user/hand/left/input/thumbstick"}, {&aTurn, "/user/hand/right/input/thumbstick"},
@@ -152,7 +152,6 @@ bool Create(PFN_xrGetInstanceProcAddr get, XrInstance inst, XrSession sess, cons
         {&aBack, "/user/hand/right/input/b/click"}, {&aTilt, "/user/hand/left/input/trigger/value"},
         {&aMenu, "/user/hand/left/input/b/click"},
         {&aX, "/user/hand/left/input/a/click"}, {&aAim, "/user/hand/right/input/aim/pose"},
-        {&aUse, "/user/hand/left/input/trigger/value"},
         {&aStickL, "/user/hand/left/input/thumbstick/click"}, {&aStickR, "/user/hand/right/input/thumbstick/click"}};
     const Binding simple[] = {{&aUse, "/user/hand/right/input/select/click"}, {&aMenu, "/user/hand/left/input/menu/click"},
                               {&aAim, "/user/hand/right/input/aim/pose"}};

@@ -158,6 +158,18 @@ int main(int argc, char** argv)
         const std::filesystem::path art = std::filesystem::path(__FILE__).parent_path().parent_path() / L"assets" / L"ui";
         CHECK(vrpanel::LoadSkin(art.wstring()) && vrpanel::SkinLoaded());
         CHECK(vrpanel::Render(loco, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-skin-settings.bmp").c_str()));
+        // E047: render time after the first (cached) draw; play2 showed ~0.5 s per render on the render thread.
+        {
+            LARGE_INTEGER f{}, t0{}, t1{};
+            QueryPerformanceFrequency(&f);
+            QueryPerformanceCounter(&t0);
+            for (int i = 0; i < 10; ++i) { loco.hover = vrpanel::SnapOff + (i % 4); vrpanel::Render(loco, rgba); }
+            QueryPerformanceCounter(&t1);
+            const double ms = (t1.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart / 10;
+            std::printf("skinned panel render: %.1f ms per draw (cached)\n", ms);
+            CHECK(ms < 60);
+            loco.hover = vrpanel::None;
+        }
         CHECK(rgba[(size_t(381) * vrpanel::Width + 40) * 4 + 3] > 200);
         loco.controls = true;
         CHECK(vrpanel::Render(loco, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-skin-controls.bmp").c_str()));

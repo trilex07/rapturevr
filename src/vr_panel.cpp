@@ -62,8 +62,8 @@ void ControlsPage(HDC dc)
     const Row rows[] = {
         {L"Left stick", L"Walk (direction: Walk direction setting)"},
         {L"Right stick", L"Turn (smooth, or steps when Snap turn is on)"},
-        {L"Right / left trigger", L"Interact"},
-        {L"Left trigger + right stick", L"Tilt (resonance)"},
+        {L"Right trigger", L"Interact"},
+        {L"Left trigger (L2) + right stick", L"Tilt (resonance)"},
         {L"Cross  [A]", L"Walk faster"},
         {L"Circle  [B]", L"Back"},
         {L"Triangle  [Y]", L"Pause menu (this panel sits under it)"},

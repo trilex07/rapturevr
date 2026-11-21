@@ -8,7 +8,10 @@
 #include <Windows.h>
 #include <algorithm>
 #include <cstdio>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <tuple>
 #include <string>
 namespace Gdiplus { using std::min; using std::max; }
 #include <objidl.h>
@@ -42,16 +45,23 @@ const Color kDimC(255, 140, 134, 118), kShadow(170, 0, 0, 0);
 RectF RF(const RECT& r) { return RectF(static_cast<REAL>(r.left), static_cast<REAL>(r.top), static_cast<REAL>(r.right - r.left), static_cast<REAL>(r.bottom - r.top)); }
 
 // 9-slice: the corners keep their shape (scaled by `corner` / source corner), the edges and centre stretch.
-void Nine(Graphics& g, Bitmap* b, const RECT& r, float srcCorner, float corner, float alpha = 1.f)
+// E047: L4 play2 showed ~0.5 s per panel render (endFrame max 530-566 ms on every hover change) because the large
+// plates were bicubic-scaled on every draw. Each (image, size, corner, alpha) is now built once into a bitmap of the
+// exact size and then blitted 1:1.
+struct NineKey {
+    Bitmap* b; int w, h, srcCorner, corner, alpha;
+    bool operator<(const NineKey& o) const { return std::tie(b, w, h, srcCorner, corner, alpha) < std::tie(o.b, o.w, o.h, o.srcCorner, o.corner, o.alpha); }
+};
+std::map<NineKey, std::unique_ptr<Bitmap>>& NineCache() { static auto* c = new std::map<NineKey, std::unique_ptr<Bitmap>>; return *c; }
+
+void NineInto(Graphics& g, Bitmap* b, float x0, float y0, float dw, float dh, float srcCorner, float corner, float alpha)
 {
-    if (!b) return;
     const float sw = static_cast<float>(b->GetWidth()), sh = static_cast<float>(b->GetHeight());
-    const float dw = static_cast<float>(r.right - r.left), dh = static_cast<float>(r.bottom - r.top);
     corner = std::min({corner, dw / 2, dh / 2});
     srcCorner = std::min({srcCorner, sw / 2, sh / 2});
     const float sx[4] = {0, srcCorner, sw - srcCorner, sw}, sy[4] = {0, srcCorner, sh - srcCorner, sh};
-    const float dx[4] = {static_cast<float>(r.left), r.left + corner, r.right - corner, static_cast<float>(r.right)};
-    const float dy[4] = {static_cast<float>(r.top), r.top + corner, r.bottom - corner, static_cast<float>(r.bottom)};
+    const float dx[4] = {x0, x0 + corner, x0 + dw - corner, x0 + dw};
+    const float dy[4] = {y0, y0 + corner, y0 + dh - corner, y0 + dh};
     ImageAttributes ia;
     ia.SetWrapMode(WrapModeTileFlipXY);
     if (alpha < 1.f) {
@@ -63,6 +73,28 @@ void Nine(Graphics& g, Bitmap* b, const RECT& r, float srcCorner, float corner, 
             if (dx[i + 1] <= dx[i] || dy[j + 1] <= dy[j]) continue;
             g.DrawImage(b, RectF(dx[i], dy[j], dx[i + 1] - dx[i], dy[j + 1] - dy[j]), sx[i], sy[j], sx[i + 1] - sx[i], sy[j + 1] - sy[j], UnitPixel, &ia);
         }
+}
+
+void Nine(Graphics& g, Bitmap* b, const RECT& r, float srcCorner, float corner, float alpha = 1.f)
+{
+    if (!b) return;
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    if (w <= 0 || h <= 0) return;
+    const NineKey key{b, w, h, static_cast<int>(srcCorner), static_cast<int>(corner), static_cast<int>(alpha * 100 + 0.5f)};
+    auto& cache = NineCache();
+    auto it = cache.find(key);
+    if (it == cache.end()) {
+        auto built = std::make_unique<Bitmap>(w, h, PixelFormat32bppPARGB);
+        {
+            Graphics bg(built.get());
+            bg.Clear(Color(0, 0, 0, 0));
+            bg.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            bg.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+            NineInto(bg, b, 0, 0, static_cast<float>(w), static_cast<float>(h), srcCorner, corner, alpha);
+        }
+        it = cache.emplace(key, std::move(built)).first;
+    }
+    g.DrawImage(it->second.get(), static_cast<INT>(r.left), static_cast<INT>(r.top), w, h);
 }
 
 void Txt(Graphics& g, const wchar_t* text, const RectF& r, float size, bool bold, const Color& c, StringAlignment align, bool serif = false)
@@ -128,19 +160,45 @@ void Slide(Graphics& g, const RECT& bar, int value, int hover, int first)
     g.FillRectangle(&mb, RectF((mark.left + mark.right) / 2.f - 2, mark.top + 4.f, 4, 8));
 }
 
+// E047: the body background (scaled once, with the 22 % readability dim baked in).
+Bitmap* BodyBackground()
+{
+    static std::unique_ptr<Bitmap> cached;
+    if (!cached) {
+        const int w = kBody.right - kBody.left, h = kBody.bottom - kBody.top;
+        cached = std::make_unique<Bitmap>(w, h, PixelFormat32bppPARGB);
+        Graphics g(cached.get());
+        g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+        g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+        g.DrawImage(skin.bg.get(), RectF(0, 0, static_cast<REAL>(w), static_cast<REAL>(h)));
+        SolidBrush dim(Color(56, 0, 0, 0));
+        g.FillRectangle(&dim, 0, 0, w, h);
+    }
+    return cached.get();
+}
+
 void ControlsPage(Graphics& g)
 {
     Txt(g, L"Controls", RectF(72, 116, 1008, 48), 40, true, kGold, StringAlignmentNear, true);   // inside the frame (user)
     if (Bitmap* c = skin.controllers.get()) {
-        const float h = 280, w = h * c->GetWidth() / c->GetHeight();
-        g.DrawImage(c, RectF((Width - w) / 2, 164, w, h));
+        static std::unique_ptr<Bitmap> scaled;   // E047: scaled once
+        const int h = 280, w = static_cast<int>(h * c->GetWidth() / c->GetHeight());
+        if (!scaled) {
+            scaled = std::make_unique<Bitmap>(w, h, PixelFormat32bppPARGB);
+            Graphics sg(scaled.get());
+            sg.Clear(Color(0, 0, 0, 0));
+            sg.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            sg.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+            sg.DrawImage(c, RectF(0, 0, static_cast<REAL>(w), static_cast<REAL>(h)));
+        }
+        g.DrawImage(scaled.get(), (Width - w) / 2, 164, w, h);
     }
     struct Row { const wchar_t* input; const wchar_t* action; };
     const Row rows[] = {
         {L"Left stick", L"Walk (direction: Walk direction setting)"},
         {L"Right stick", L"Turn (smooth, or steps when Snap turn is on)"},
-        {L"Right / left trigger", L"Interact"},
-        {L"Left trigger + right stick", L"Tilt (resonance)"},
+        {L"Right trigger", L"Interact"},
+        {L"Left trigger (L2) + right stick", L"Tilt (resonance)"},
         {L"Cross  [A]", L"Walk faster"},
         {L"Circle  [B]", L"Back"},
         {L"Triangle  [Y]", L"Pause menu (this panel sits under it)"},
@@ -179,6 +237,8 @@ bool SkinLoaded() { return skin.ok; }
 bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
 {
     if (!skin.ok) return false;
+    static std::mutex renderLock;   // GDI+ objects and caches are not for concurrent use (render worker + lab steps)
+    std::lock_guard<std::mutex> guard(renderLock);
     Bitmap canvas(Width, ExpandedHeight, PixelFormat32bppPARGB);
     {
         Graphics g(&canvas);
@@ -192,8 +252,7 @@ bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
         Txt(g, m.expanded ? L"VR Settings   \x25B2" : L"VR Settings   \x25BC", RF(kHeader), 38, true, m.hover == Header ? Color(255, 255, 236, 190) : kGold,
             StringAlignmentCenter, true);
         if (m.expanded) {
-            g.DrawImage(skin.bg.get(), RF(kBody));
-            { SolidBrush dim(Color(56, 0, 0, 0)); g.FillRectangle(&dim, RF(kBody)); }   // readability over the bright sky
+            g.DrawImage(BodyBackground(), static_cast<INT>(kBody.left), static_cast<INT>(kBody.top), static_cast<INT>(kBody.right - kBody.left), static_cast<INT>(kBody.bottom - kBody.top));
             if (m.controls) {
                 ControlsPage(g);
                 Accent(g, kControlsBox, L"Back to settings", m.hover == Controls);

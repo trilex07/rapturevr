@@ -11,6 +11,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <condition_variable>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -52,8 +53,36 @@ struct State {
     int target{};                    // 0 none, 1 screen, 2 panel (for logging)
     DWORD lastReport{};
     long framesShown{}, framesTracked{}, screenHits{}, panelHits{}, panelClicks{};
+    // E047: the panel is rendered on a worker thread (GDI+ skin ~20 ms; play2 stalled the render thread ~0.5 s per
+    // hover change). The render thread posts the model it wants and uploads the finished image when it is ready.
+    std::mutex jobLock;
+    std::condition_variable jobWake;
+    bool jobPending{}, jobDone{}, workerStarted{};
+    vrpanel::Model jobModel, jobResultModel;
+    std::vector<std::uint8_t> jobResult;
+    vrpanel::Model requested;
+    bool requestedValid{};
 };
 State& s = *new State;   // process lifetime
+
+DWORD WINAPI PanelWorker(LPVOID)
+{
+    for (;;) {
+        vrpanel::Model want;
+        {
+            std::unique_lock<std::mutex> guard(s.jobLock);
+            s.jobWake.wait(guard, [] { return s.jobPending; });
+            want = s.jobModel;
+            s.jobPending = false;
+        }
+        std::vector<std::uint8_t> rgba;
+        if (!vrpanel::Render(want, rgba)) continue;
+        std::lock_guard<std::mutex> guard(s.jobLock);
+        s.jobResult.swap(rgba);
+        s.jobResultModel = want;
+        s.jobDone = true;
+    }
+}
 
 void Log(const char* format, ...)
 {
@@ -424,12 +453,25 @@ int Frame(ID3D11DeviceContext* context, XrSpace local, XrTime time, bool screenS
         return q;
     };
     if (s.panelOn && count < max) {
-        if (!s.drawnValid || !(s.drawn == s.model)) {
-            std::vector<std::uint8_t> rgba;
-            if (vrpanel::Render(s.model, rgba) && Upload(context, Panel, rgba)) {
-                if (!s.drawnValid) SavePanel(rgba, "first draw");
-                s.drawn = s.model; s.drawnValid = true;
-            }
+        if (!s.workerStarted) {
+            s.workerStarted = true;
+            if (HANDLE worker = CreateThread(nullptr, 0, PanelWorker, nullptr, 0, nullptr)) CloseHandle(worker);
+        }
+        if ((!s.drawnValid || !(s.drawn == s.model)) && (!s.requestedValid || !(s.requested == s.model))) {
+            std::lock_guard<std::mutex> jobGuard(s.jobLock);
+            s.jobModel = s.model; s.jobPending = true;
+            s.requested = s.model; s.requestedValid = true;
+            s.jobWake.notify_one();
+        }
+        std::vector<std::uint8_t> ready;
+        vrpanel::Model readyModel;
+        {
+            std::lock_guard<std::mutex> jobGuard(s.jobLock);
+            if (s.jobDone) { ready.swap(s.jobResult); readyModel = s.jobResultModel; s.jobDone = false; }
+        }
+        if (!ready.empty() && Upload(context, Panel, ready)) {
+            if (!s.drawnValid) SavePanel(ready, "first draw");
+            s.drawn = readyModel; s.drawnValid = true;
         }
         if (s.uploaded[Panel]) quad(Panel, ToXr(pnl), pw, ph, vrpanel::Height(s.drawn));
     }

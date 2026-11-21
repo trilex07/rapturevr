@@ -112,7 +112,9 @@ DWORD WINAPI Watch(LPVOID)
     Log("winsize: window %p client %ldx%ld; allowing %dx%d (subclassed=%d)\n", window, rc.right, rc.bottom, wantW, wantH, originalProc != nullptr);
     int lastCw = -1, lastCh = -1, lastVw = -1, lastVh = -1, attempts = 0;
     DWORD lastAttempt = GetTickCount();
-    for (int tick = 0; tick < 2400; ++tick) {   // 20 minutes at 0.5 s
+    // E047: for the whole process (L4 play2: the old 20-minute loop and 3 attempts per process left the eyes at the
+    // game's 1920x1080 after the second visit to the Options menu, which re-applies its own resolution).
+    for (;;) {
         Sleep(500);
         GetClientRect(window, &rc);
         void* vw = CVar("r_Width");
@@ -125,7 +127,8 @@ DWORD WINAPI Watch(LPVOID)
         }
         // Any difference (also larger: a lower SteamVR slider than the size game.cfg kept from the last run).
         const bool small = cw != wantW || ch != wantH || (w > 0 && w != wantW) || (h > 0 && h != wantH);
-        if (small && vw && vh && attempts < 3 && GetTickCount() - lastAttempt > 8000) {
+        if (!small) attempts = 0;   // reached: the next mismatch (Options applied) gets fresh attempts
+        if (small && vw && vh && attempts < 3 && GetTickCount() - lastAttempt > 3000) {
             ++attempts; lastAttempt = GetTickCount();
             int ow, oh;
             OuterFor(wantW, wantH, ow, oh);
@@ -136,7 +139,6 @@ DWORD WINAPI Watch(LPVOID)
                 attempts, ow, oh, rc.right, rc.bottom, GetI(vw), GetI(vh));
         }
     }
-    return 0;
 }
 }
 
