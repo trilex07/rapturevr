@@ -310,6 +310,8 @@ bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
                 Label(g, kVigLabel, L"Comfort vignette (when moving):", IVignette, kTextC);
                 const wchar_t* vnames[3] = {L"Off", L"Low", L"High"};
                 for (int i = 0; i < 3; ++i) Btn(g, kVig[i].r, vnames[i], VignetteOf(kVig[i].element) == m.vignette, m.hover == kVig[i].element);
+                Label(g, kResLabel, L"Resolution:", IScreen, kTextC);
+                for (int i = 0; i < 5; ++i) { swprintf_s(value, L"%d %%", vrsettings::RenderScaleChoices[i]); Btn(g, kRes[i].r, value, vrsettings::RenderScaleChoices[i] == m.scale, m.hover == kRes[i].element, 28); }
                 Accent(g, kControlsBox, L"Controls", m.hover == Controls);
                 if (skin.icon[IControls]) IconAt(g, IControls, kControlsBox.left + 360.f, kControlsBox.top + 13.f, 48);
             }

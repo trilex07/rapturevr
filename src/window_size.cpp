@@ -1,3 +1,4 @@
+#include "vr_settings.h"
 #include "window_size.h"
 #include "render_size.h"
 #include <windows.h>
@@ -15,6 +16,10 @@ std::filesystem::path logPath;
 int wantW{}, wantH{};
 // E040/D030: size from the OpenXR runtime's recommendation (query set) instead of fixed INI values.
 bool (*runtimeQuery)(unsigned&, unsigned&){};
+bool (*aspectQuery)(double&){};   // E050: rendered FOV aspect (null = 16:9)
+unsigned liveRecW{}, liveRecH{};
+double liveAspect{16.0 / 9.0};
+int liveScale{100};
 double runtimeScale{1.0};
 HWND window{};
 WNDPROC originalProc{};
@@ -101,10 +106,20 @@ DWORD WINAPI Watch(LPVOID)
         const DWORD start = GetTickCount();
         while (!runtimeQuery(recW, recH) && GetTickCount() - start < 180000) Sleep(250);
         if (!recW || !recH) { Log("render-size: runtime recommendation not available after 180 s; keeping the game's size\n"); return 0; }
-        const rsize::Size size = rsize::FromRecommended(recW, recH, runtimeScale);
+        double aspect = 16.0 / 9.0;
+        bool fovAspect = false;
+        if (aspectQuery) {
+            const DWORD a0 = GetTickCount();
+            while (!(fovAspect = aspectQuery(aspect)) && GetTickCount() - a0 < 20000) Sleep(250);
+            if (!fovAspect) { aspect = 16.0 / 9.0; Log("render-size: FOV aspect not available after 20 s; 16:9\n"); }
+        }
+        liveRecW = recW; liveRecH = recH; liveAspect = aspect;
+        liveScale = vrsettings::RenderScalePercent();
+        runtimeScale = liveScale / 100.0;
+        const rsize::Size size = rsize::FromRecommended(recW, recH, runtimeScale, aspect);
         wantW = size.width; wantH = size.height;
-        Log("render-size: source=runtime recommended %ux%u per eye, RenderScale=%.2f -> %dx%d (16:9, same pixel count x scale^2) after %lu ms\n",
-            recW, recH, runtimeScale, wantW, wantH, GetTickCount() - start);
+        Log("render-size: source=runtime recommended %ux%u per eye, RenderScale=%.2f, aspect %.3f (%s) -> %dx%d (same pixel count x scale^2) after %lu ms\n",
+            recW, recH, runtimeScale, aspect, fovAspect ? "rendered FOV, square pixels" : "16:9", wantW, wantH, GetTickCount() - start);
     }
     originalProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Proc)));
     RECT rc{};
@@ -116,6 +131,13 @@ DWORD WINAPI Watch(LPVOID)
     // game's 1920x1080 after the second visit to the Options menu, which re-applies its own resolution).
     for (;;) {
         Sleep(500);
+        // E050: the VR panel changes the resolution live (vrsettings::RenderScalePercent).
+        if (liveRecW && vrsettings::RenderScalePercent() != liveScale) {
+            liveScale = vrsettings::RenderScalePercent();
+            const rsize::Size size = rsize::FromRecommended(liveRecW, liveRecH, liveScale / 100.0, liveAspect);
+            wantW = size.width; wantH = size.height; attempts = 0; lastAttempt = 0;
+            Log("render-size: VR panel resolution %d %% -> %dx%d\n", liveScale, wantW, wantH);
+        }
         GetClientRect(window, &rc);
         void* vw = CVar("r_Width");
         void* vh = CVar("r_Height");
@@ -151,11 +173,12 @@ void Arm(const std::filesystem::path& log, int width, int height)
     if (HANDLE thread = CreateThread(nullptr, 0, Watch, nullptr, 0, nullptr)) CloseHandle(thread);
 }
 
-void ArmFromRuntime(const std::filesystem::path& log, double scale, bool (*query)(unsigned&, unsigned&))
+void ArmFromRuntime(const std::filesystem::path& log, double scale, bool (*query)(unsigned&, unsigned&), bool (*aspect)(double&))
 {
     logPath = log;
     if (!query) return;
     runtimeQuery = query;
+    aspectQuery = aspect;
     runtimeScale = scale;
     if (HANDLE thread = CreateThread(nullptr, 0, Watch, nullptr, 0, nullptr)) CloseHandle(thread);
 }

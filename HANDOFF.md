@@ -2,6 +2,9 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 18:50 (2026-11-21) — square-pixel eyes and a resolution row installed (E050)
+- RenderAspect=1 (3184x2296 at SteamVR 100 %), VR panel "Resolution" 70–130 % live. Installed; not seen in the headset. Note: lab START into the level now fails (save from play3 changed the main menu) — fix the runner/check before the next unattended scene run.
+
 ### Update 18:20 (2026-11-21) — play3 fixes installed (E049)
 - Dots hidden in both eyes, tutorial -> own L2 hint, hand lower, Cross = interact, L3 = sprint toggle, L2 dead zone, tilt by left hand option (Controls page), RenderScale 1.0. Installed build 19B9A8E2; plain Steam start reaches the scene with the installed profile (no crash). Not tried in the headset.
 - Next candidate: square-pixel eye aspect instead of 16:9 for sharpness (needs projection/culling work, D019).

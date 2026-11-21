@@ -11,16 +11,21 @@ struct Size { int width{}, height{}; };
 // runtime's per-eye rectangle (near-square on PSVR2, 2676x2728 at SteamVR 100 %) is not used as is. Instead the
 // same pixel count as the recommendation (SteamVR's slider is a pixel-count percentage), times scale^2 (scale is
 // linear per axis), is laid out at 16:9. Rounded to multiples of 8, height clamped to 540..4608 (width <= 8192).
-inline Size FromRecommended(unsigned recW, unsigned recH, double scale)
+// E050: `aspect` (width / height) defaults to 16:9; the VR profile passes the aspect of the rendered (symmetric cover)
+// FOV, so pixels are square in tangent space (16:9 over PSVR2's ~1.39 FOV aspect gave ~63 % of the recommended
+// vertical density, L4 play3).
+inline Size FromRecommended(unsigned recW, unsigned recH, double scale, double aspect = 16.0 / 9.0)
 {
     if (!recW || !recH) return {};
     if (!(scale >= 0.25 && scale <= 2.0)) scale = 1.0;
+    if (!(aspect >= 0.75 && aspect <= 2.4)) aspect = 16.0 / 9.0;
     const double pixels = static_cast<double>(recW) * static_cast<double>(recH) * scale * scale;
-    double h = std::sqrt(pixels * 9.0 / 16.0);
+    double h = std::sqrt(pixels / aspect);
     if (h < 540.0) h = 540.0;
     if (h > 4608.0) h = 4608.0;
     int height = static_cast<int>(std::lround(h / 8.0)) * 8;
-    int width = static_cast<int>(std::lround(height * 16.0 / 9.0 / 8.0)) * 8;
+    int width = static_cast<int>(std::lround(height * aspect / 8.0)) * 8;
+    if (width > 8192) width = 8192;
     return {width, height};
 }
 

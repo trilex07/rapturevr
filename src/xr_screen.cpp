@@ -723,3 +723,19 @@ namespace xrdiag {
 // E043: the GPU guard compares gameplay frames with the headset rate, not a fixed 90.
 double DisplayHz() { const XrTime p = state.period.load(); return p > 0 ? 1e9 / static_cast<double>(p) : 0.0; }
 }
+
+namespace xrdiag {
+bool CoverAspect(double& aspect)
+{
+    XrView v[2]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+    if (!LocateAhead(0, v)) return false;
+    double halfW = 0, halfH = 0;
+    for (const XrView& e : v) {
+        halfW = (std::max)(halfW, (std::max)(std::fabs(std::tan(static_cast<double>(e.fov.angleLeft))), std::fabs(std::tan(static_cast<double>(e.fov.angleRight)))));
+        halfH = (std::max)(halfH, (std::max)(std::fabs(std::tan(static_cast<double>(e.fov.angleUp))), std::fabs(std::tan(static_cast<double>(e.fov.angleDown)))));
+    }
+    if (!(halfW > 0.1 && halfH > 0.1)) return false;
+    aspect = halfW / halfH;
+    return true;
+}
+}

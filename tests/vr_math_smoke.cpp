@@ -128,6 +128,10 @@ int main()
         at(2676, 2728, 0.7, 2520, 1416, "render scale 0.7");
         at(2676, 2728, 9.0, 3600, 2024, "scale out of range -> 1.0");
         at(300, 300, 1.0, 968, 544, "minimum height 540 -> 544");
+        {   // E050: rendered-FOV aspect (PSVR2 symmetric cover ~1.386): same pixel count, square pixels
+            const rsize::Size s = rsize::FromRecommended(2676, 2728, 1.0, 1.842 / 1.329);
+            if (s.width != 3184 || s.height != 2296) { std::printf("FAIL fov aspect: %dx%d\n", s.width, s.height); ++failures; }
+        }
         at(0, 2728, 1.0, 0, 0, "no recommendation");
         if (rsize::ParseScale(L"0.75") != 0.75 || rsize::ParseScale(L"abc") != 1.0 || rsize::ParseScale(L"5") != 1.0 ||
             rsize::ParseScale(L"") != 1.0) { std::printf("FAIL RenderScale parsing\n"); ++failures; }

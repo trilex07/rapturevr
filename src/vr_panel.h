@@ -14,7 +14,7 @@
 #include <vector>
 
 namespace vrpanel {
-constexpr int Width = 1152, HeaderHeight = 80, ExpandedHeight = 924;   // E043/E044: + sharpening / vignette row, Controls button
+constexpr int Width = 1152, HeaderHeight = 80, ExpandedHeight = 1010;   // E043/E044/E050: + sharpening / vignette row, resolution row, Controls button
 enum Element : int { None = 0, Header = 1, OptHead = 2, OptController = 3, OptGame = 4, FovOff = 5, FovFixed = 6, FovEye = 7,
                      SnapOff = 8, Snap30 = 9, Snap45 = 10, Snap60 = 11,
                      // D028 walk-speed slider: one cell per 10 % from 50 % (SpeedFirst) to 200 % (SpeedLast).
@@ -29,7 +29,9 @@ enum Element : int { None = 0, Header = 1, OptHead = 2, OptController = 3, OptGa
                      // E044 comfort vignette Off / Low / High; Controls page toggle (also "Back" on that page).
                      VigOff = 85, VigLow = 86, VigHigh = 87, Controls = 90,
                      // E049 tilt input on the Controls page: L2 + right stick / L2 + left hand.
-                     TiltStick = 91, TiltHand = 92 };
+                     TiltStick = 91, TiltHand = 92,
+                     // E050 resolution: vrsettings::RenderScaleChoices[0..4].
+                     ResFirst = 93, ResLast = 97 };
 
 struct Model {
     bool expanded{};
@@ -51,6 +53,7 @@ struct Model {
     int vignette{0};         // E044: 0 off / 1 low / 2 high
     bool controls{};         // E044: the body shows the controller layout instead of the settings
     int tilt{0};             // E049: 0 right stick, 1 left hand
+    int scale{100};          // E050: resolution in % (RenderScale x 100)
     bool recentred{};        // shows "Recentred" for a moment after the button
     // D032: save state line (static strings, compared by pointer).
     const wchar_t* saveStatus{L""};
@@ -58,7 +61,7 @@ struct Model {
     {
         return expanded == o.expanded && hover == o.hover && aimMode == o.aimMode && active == o.active &&
                foveaMode == o.foveaMode && foveaAvailable == o.foveaAvailable && foveaStatus == o.foveaStatus &&
-               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg && sharpen == o.sharpen && vignette == o.vignette && controls == o.controls && tilt == o.tilt &&
+               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg && sharpen == o.sharpen && vignette == o.vignette && controls == o.controls && tilt == o.tilt && scale == o.scale &&
                recentred == o.recentred && saveStatus == o.saveStatus;
     }
 };
@@ -67,9 +70,9 @@ inline int Height(const Model& m) { return m.expanded ? ExpandedHeight : HeaderH
 int HitElement(const Model& m, float u, float v);
 // Applies a click; returns what to set (-1 each when unchanged) and the one-shot actions.
 struct ClickResult {
-    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1}; int sharpen{-1}; int vignette{-1}; int tilt{-1};
+    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1}; int sharpen{-1}; int vignette{-1}; int tilt{-1}; int scale{-1};
     bool recentre{}; bool reset{};
-    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0 || sharpen >= 0 || vignette >= 0 || tilt >= 0; }
+    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0 || sharpen >= 0 || vignette >= 0 || tilt >= 0 || scale >= 0; }
 };
 ClickResult Click(Model& m, int element);
 int AimModeOf(int element);   // -1 for non-option elements

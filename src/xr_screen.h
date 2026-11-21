@@ -13,6 +13,9 @@ bool RecommendedEyeSize(unsigned& width, unsigned& height);
 unsigned long long ProjectedFrames();
 // E043: headset refresh rate from the runtime's predictedDisplayPeriod (72/90/120 Hz ...); 0 until the first frame.
 double DisplayHz();
+// E050: width/height of the symmetric cover FOV over both eyes (what vrcam renders with VrCameraSymmetricFov=1);
+// false until views can be located.
+bool CoverAspect(double& aspect);
 }
 #ifdef RAPTURE_OPENXR
 #ifndef XR_NO_PROTOTYPES

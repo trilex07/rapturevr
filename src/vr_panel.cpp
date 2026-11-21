@@ -147,6 +147,7 @@ bool RectOf(int element, RECT& r)
     for (const Box& b : kScreen) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kSharp) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kVig) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kRes) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kTilt) if (b.element == element) { r = b.r; return true; }
     if (element == Controls) { r = kControlsBox; return true; }
     if (element == Recentre) { r = kRecentreBox; return true; }
@@ -182,6 +183,7 @@ int HitElement(const Model& m, float u, float v)
     for (const Box& b : kScreen) if (Inside(b.r, x, y)) return b.element;
     for (const Box& b : kSharp) if (Inside(b.r, x, y)) return b.element;
     for (const Box& b : kVig) if (Inside(b.r, x, y)) return b.element;
+    for (const Box& b : kRes) if (Inside(b.r, x, y)) return b.element;
     if (Inside(kRecentreBox, x, y)) return Recentre;
     if (Inside(kResetBox, x, y)) return Reset;
     return None;
@@ -212,6 +214,10 @@ ClickResult Click(Model& m, int element)
     if (screen >= 0 && screen != m.screenDeg) { m.screenDeg = screen; r.screen = screen; }
     const int sharp = SharpenOf(element);
     if (sharp >= 0 && sharp != m.sharpen) { m.sharpen = sharp; r.sharpen = sharp; }
+    if (element >= ResFirst && element <= ResLast) {
+        const int sc = vrsettings::RenderScaleChoices[element - ResFirst];
+        if (sc != m.scale) { m.scale = sc; r.scale = sc; }
+    }
     const int vig = VignetteOf(element);
     if (vig >= 0 && vig != m.vignette) { m.vignette = vig; r.vignette = vig; }
     r.recentre = element == Recentre;
@@ -314,6 +320,8 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         Text(dc, L"Comfort vignette (when moving):", kVigLabel, 32, false, kText, kLeft);
         const wchar_t* vnames[3] = {L"Off", L"Low", L"High"};
         for (int i = 0; i < 3; ++i) Button(dc, kVig[i].r, vnames[i], VignetteOf(kVig[i].element) == m.vignette, m.hover == kVig[i].element);
+        Text(dc, L"Resolution:", kResLabel, 32, false, kText, kLeft);
+        for (int i = 0; i < 5; ++i) { swprintf_s(value, L"%d %%", vrsettings::RenderScaleChoices[i]); Button(dc, kRes[i].r, value, vrsettings::RenderScaleChoices[i] == m.scale, m.hover == kRes[i].element, 28); }
         AccentButton(dc, kControlsBox, L"Controls", m.hover == Controls);
     }
     GdiFlush();

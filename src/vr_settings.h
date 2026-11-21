@@ -68,13 +68,18 @@ void SetVignetteMode(int mode);          // clamped to 0..2
 // E049 tilt (resonance) input: 0 = L2 + right stick (the game's own), 1 = L2 + tilting the left controller. INI/file `VrTiltMode`.
 int TiltMode();
 void SetTiltMode(int mode);              // clamped to 0..1
+// E050 eye resolution in % of the SteamVR-recommended pixel count per axis (RenderScale x 100). INI start value from
+// `RenderScale`, file key `VrRenderScale`. The VR panel offers RenderScaleChoices; window_size applies it live.
+constexpr int RenderScaleChoices[5] = {70, 85, 100, 115, 130};
+int RenderScalePercent();
+void SetRenderScalePercent(int percent); // clamped to 25..200
 
 // ---- D032 persistence ----
 struct Values {
-    int aim{0}, fovea{0}, walk{100}, snap{0}, turn{100}, screen{52}, sharpen{-1}, vignette{0}, tilt{0};
+    int aim{0}, fovea{0}, walk{100}, snap{0}, turn{100}, screen{52}, sharpen{-1}, vignette{0}, tilt{0}, scale{100};
     bool operator==(const Values& o) const
     {
-        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt;
+        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale;
     }
 };
 // Pure helpers (no files, no globals; tests/laser_smoke.cpp covers them at L1).

@@ -180,6 +180,7 @@ void RefreshModel()
     s.model.sharpen = vrsettings::SharpenPercent();
     s.model.vignette = vrsettings::VignetteMode();
     s.model.tilt = vrsettings::TiltMode();
+    s.model.scale = vrsettings::RenderScalePercent();
     s.model.recentred = recentreTick && GetTickCount64() - recentreTick < 3000;
     if (!s.model.saveStatus || !*s.model.saveStatus) s.model.saveStatus = kAutoSave;
 }
@@ -217,6 +218,10 @@ void PanelClick(int element)
     if (result.turnSpeed >= 0) {
         vrsettings::SetTurnSpeedPercent(result.turnSpeed);
         Log("vr-settings: VrTurnSpeed -> %d %% from the VR panel\n", vrsettings::TurnSpeedPercent());
+    }
+    if (result.scale >= 0) {
+        vrsettings::SetRenderScalePercent(result.scale);
+        Log("vr-settings: VrRenderScale -> %d %% from the VR panel\n", vrsettings::RenderScalePercent());
     }
     if (result.tilt >= 0) {
         vrsettings::SetTiltMode(result.tilt);
