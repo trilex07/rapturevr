@@ -2,6 +2,12 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 01:20 — vraim freeze fixed: value-scan batch writes removed, safe locating (E039, D026 amended; L1 + L3, headset not worn)
+- Cause (from the logs): when the vtable path found nothing, the old fallback wrote +1° into every "(pitch≈0, 0, yaw)" triple at once — 199–4096 non-angle triples per try in `e36-hmd1` (pitch ≈0 in the VR profile) — and the freezes/crashes of `e34-watch1`, `e36-pd5`, `e36-hmd1` followed such a batch. The "1039°" refusals were other objects; the player's yaw only goes slightly past ±180° (−183.75° after ~800° of turning, `e38-aim4`).
+- `src/vr_aim.cpp`: batch scan removed; vtable path vs fresh camera, yaw mod 360, ±0.5°, two passes; read-only tracking fallback (triples must follow two camera turns ≥ 5°, ≤ 8 left); a one-triple +1° write test before any per-frame write; follow guard drops a location the camera does not follow. Helpers + L1 checks in `src/vr_math.h` / `vr_math`. ctest 16/16.
+- L3: `e38-aim3` and `e38-aim4` located through the vtable path (try 3 / try 1, stored yaw −183.75° in aim4), `e38-aim5` through the tracking fallback (805 → 2 → 1 triples, write test delta 1.00); mode 1 held, sweeps followed, all clean to the end. `e37-aim1` (intermediate build without the write test) hung after accepting a stale object at yaw 85768° — the reason for the write test. Next: L4 check of VrAimMode 1 with the user's yes (VR profile command; in a "no vtable object" process the head mode starts after two stick turns). Nothing committed.
+
+
 ### Update 01:00 — VR panel: walk speed slider + snap turn (E037, D028; L1 + L3, headset not worn)
 - User's request (via the main session): walk-speed slider and snap turn Off / 30 / 45 / 60. Panel rows added under foveation (`src/vr_panel.cpp`, `src/xr_laser.cpp`), values `vrsettings::WalkSpeedPercent()` / `SnapTurnDeg()` (INI `VrWalkSpeed` 50..200, `VrSnapTurnDeg`; VR profile 100 / 0), runner `-WalkSpeed N -SnapTurn N`; `pad` steps take an optional left trigger (`pad ms lx ly rx ry buttons lt`).
 - Walk speed: CVar `pl_movement.speedScale` × percent in `src/pad_input.cpp` every poll (the game rewrites it). L3 2 s walks from the start point: 100 % 3.67 m, 150 % 5.55 m, 200 % 7.36 m, 250 % = 200 % (game cap) → slider max 200 %.
