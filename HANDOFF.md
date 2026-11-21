@@ -4,7 +4,7 @@
 
 ### Update 13:50 (2026-11-21) — VR panel in the user's art style (E045)
 - User sent the menu art (background, header, button states, controller picture, icon sheet). Panel now drawn with it (GDI+ skin, plain look as fallback); installer copies the art to `Bin64\RaptureVR-ui`. Installed build dinput8 F5BDA00E…; L1 renders in `docs/ui/panel-skin-*.png`; not seen in the headset.
-- Before a public release: the controller picture looks like an official Sony render; replace it with own art.
+- All panel art, the controller picture included, is the user's own (user, 13:55). Controls title moved inside the frame.
 
 ### Update 13:10 (2026-11-21) — soak passed at L3; vignette + Controls page installed (E044)
 - `e43-soak1`: ~12.7 min at 3600x2024 with sys_spec 4, walking/turning, vraim mode 1: no crash, no GPU driver event (L3, headset not worn; the play1 TDR not reproduced).

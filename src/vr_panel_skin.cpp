@@ -130,10 +130,10 @@ void Slide(Graphics& g, const RECT& bar, int value, int hover, int first)
 
 void ControlsPage(Graphics& g)
 {
-    Txt(g, L"Controls", RectF(40, 92, 1072, 48), 40, true, kGold, StringAlignmentNear, true);
+    Txt(g, L"Controls", RectF(72, 116, 1008, 48), 40, true, kGold, StringAlignmentNear, true);   // inside the frame (user)
     if (Bitmap* c = skin.controllers.get()) {
-        const float h = 300, w = h * c->GetWidth() / c->GetHeight();
-        g.DrawImage(c, RectF((Width - w) / 2, 140, w, h));
+        const float h = 280, w = h * c->GetWidth() / c->GetHeight();
+        g.DrawImage(c, RectF((Width - w) / 2, 164, w, h));
     }
     struct Row { const wchar_t* input; const wchar_t* action; };
     const Row rows[] = {
@@ -149,7 +149,7 @@ void ControlsPage(Graphics& g)
         {L"", L""},
     };
     for (int i = 0; i < 10; ++i) {
-        const float x = i < 5 ? 48.f : 600.f, y = 452.f + (i % 5) * 74.f;
+        const float x = i < 5 ? 48.f : 600.f, y = 458.f + (i % 5) * 74.f;
         Txt(g, rows[i].input, RectF(x, y, 520, 34), 26, true, kGold, StringAlignmentNear);
         Txt(g, rows[i].action, RectF(x, y + 32, 520, 34), 24, false, kTextC, StringAlignmentNear);
     }
