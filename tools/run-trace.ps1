@@ -40,6 +40,7 @@ param([ValidateSet('trace-stereo','trace-mono','perf-stereo','perf-mono','xr-scr
       [switch]$PromptWatch,
       [switch]$PromptHide,
       [ValidateRange(0,120)][int]$PromptDrawTrace = 0,
+      [ValidateRange(0,120)][int]$HudCensus = 0,
       [switch]$XrPad,
       [switch]$XrLaser,
       [switch]$XrVrPanel,
@@ -305,6 +306,7 @@ try {
     if ($PromptWatch) { Set-ProbeSetting 'InteractionPromptWatch' 1 }
     # E036: diagnostic frames examining which draws change the prompt rectangle (synchronous readbacks, every N s).
     if ($PromptDrawTrace) { if (-not $DecalFix) { throw 'PromptDrawTrace rides on the light hook path: use it with -DecalFix.' }; Set-ProbeSetting 'InteractionPromptDrawTrace' $PromptDrawTrace }
+    if ($HudCensus) { if (-not $DecalFix) { throw 'HudCensus rides on the light hook path: use it with -DecalFix.' }; Set-ProbeSetting 'InteractionHudCensus' $HudCensus }
     if ($PromptHide) { if (-not $InteractionIcon) { throw 'PromptHide needs -InteractionIcon.' }; Set-ProbeSetting 'InteractionPromptHide' 1 }
     if ($XrPad) { if ($Name -ne 'xr-screen') { throw 'XrPad needs the xr-screen profile.' }; Set-ProbeSetting 'XrPad' 1; Set-ProbeSetting 'PadLog' 1 }
     # VrAimMode: game camera follows the head (1) / right controller (2); AimProbe: 'aim ...' steps in -CvarSteps (needs -VrCamera).

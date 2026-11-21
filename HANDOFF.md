@@ -2,6 +2,9 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 17:30 (2026-11-21) — hand icon back (four dots hidden again), hint renderer ready, tutorial prompts to identify (E048)
+- L3 `e48-door5`: prompt detected at the gatehouse door, dots hidden. Installed build 660C12EB for the user's headset test; `hud-other:` lines in `Bin64\RaptureVR.log` will name the game's pad-picture tutorials (send the log after play).
+
 ### Update 16:40 (2026-11-21) — play2 fixes: panel on a worker thread, eye size kept after Options, L2 on the left trigger (E047)
 - Panel render ~0.5 s -> ~20 ms and off the render thread; eye-size watcher for the whole session (3 attempts per mismatch); RenderScale 0.85; left trigger = L2 only (interact on the right trigger). ctest 17/17.
 - Second TDR (16:04:31) after the game's Options menu, same crash offset as play1; L3 `e47-resize1` (6 r_Width/r_Height flips with foveation 2, headset on but not worn): every flip restored to 2592x1456 by the watcher (13 re-requests), no TDR, no driver event — not reproduced at L3 (XR not composited). Installed build A47EB380 for the user's headset test.

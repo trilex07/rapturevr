@@ -20,6 +20,7 @@ struct Options {
     bool signal{};             // feed xricon::SetPrompt
     bool hide{};               // skip the prompt draw
     unsigned clearFrames{6};
+    unsigned censusEveryMs{};  // E048 diagnostic: one frame every N ms, log every draw into the eye images (HUD census)
 };
 // Registers the draw client (before the first Present). Returns false if nothing was enabled.
 bool Arm(const std::filesystem::path& log, const Options& options);

@@ -89,4 +89,8 @@ bool SaveBmp(const std::vector<std::uint8_t>& rgba, const wchar_t* path);
 bool LoadSkin(const std::wstring& dir);
 bool SkinLoaded();
 bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba);
+// E048 own button hints (replace the game's pad-picture prompts): plaque + Sense controller picture + gold ring + text.
+constexpr int HintWidth = 720, HintHeight = 180;
+enum Hint : int { HintNone = 0, HintLeftStick, HintRightStick, HintL2, HintR2, HintCross, HintCircle, HintTriangle, HintSquare, HintBothTriggers, HintL3R3 };
+bool RenderHint(int highlight, const wchar_t* text, std::vector<std::uint8_t>& rgba);
 }

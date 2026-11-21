@@ -70,6 +70,11 @@ bool IsFillTexture(ID3D11ShaderResourceView* view)
             D3D11_TEXTURE2D_DESC d{};
             t->GetDesc(&d);
             match = d.Width == 64 && d.Height == 64 && d.Format == DXGI_FORMAT_R32G32B32A32_FLOAT && d.MipLevels == 1 && d.ArraySize == 1;
+            // E048 (L3 e48-door1/3, 2592x1456, sharpening on): the same five vector draws per eye now carry an eye-sized
+            // 8-bit texture in slot 0 instead of the 64x64 fill. Text glyphs use small atlases, so they do not match.
+            const double aspect = d.Height ? static_cast<double>(d.Width) / d.Height : 0;
+            match = match || (d.Width >= 1280 && aspect > 1.70 && aspect < 1.86 && d.MipLevels == 1 && d.ArraySize == 1 &&
+                              (d.Format == DXGI_FORMAT_R8G8B8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || d.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS));
         }
         Release(t);
         Release(r);
@@ -133,7 +138,10 @@ void LearnCompositor()
     }
     if (!candOk) return;
     const unsigned long long area = static_cast<unsigned long long>(candDesc.Width) * candDesc.Height;
-    if (area > frameBestArea) {
+    // E048: the LAST of the largest wins (the final compositor runs last before Present). E043 kept the first, and the
+    // engine sharpening pass (r_Sharpening, also E043) draws earlier with two eye-sized inputs -> wrong pair, no prompt
+    // ever matched in L4 play2 although the four dots were on screen.
+    if (area >= frameBestArea) {
         frameBestArea = area;
         frameBest[0] = candRes[0]; frameBest[1] = candRes[1];
         frameBestDesc = candDesc;
@@ -281,9 +289,102 @@ void OnTargets(ID3D11DeviceContext*, unsigned count, ID3D11RenderTargetView* con
 }
 void OnPSShader(void* shader) { curShader = shader; }
 
+// E048 HUD census: every draw that writes into an eye image (compositor input) in a scene frame, with its PS slot 0
+// texture, pixel shader and scissor rectangle (Scaleform draws are scissored to their element), to tell the game's
+// pad-picture prompts apart from the four-dot interaction prompt.
+bool censusFrame{};
+DWORD censusLast{};
+int censusLogged{}, censusEvent{};
+void TexDesc(ID3D11ShaderResourceView* v, unsigned& w, unsigned& h, int& fmt, ID3D11Resource** id = nullptr)
+{
+    w = h = 0; fmt = 0;
+    if (!v) return;
+    ID3D11Resource* r{}; v->GetResource(&r);
+    if (id) *id = r;
+    ID3D11Texture2D* t{};
+    if (r && SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) { D3D11_TEXTURE2D_DESC d{}; t->GetDesc(&d); w = d.Width; h = d.Height; fmt = static_cast<int>(d.Format); }
+    Release(t); Release(r);
+}
+void TargetDesc(ID3D11DeviceContext* context, unsigned& w, unsigned& h, int& fmt)
+{
+    w = h = 0; fmt = 0;
+    ID3D11RenderTargetView* rtv{}; context->OMGetRenderTargets(1, &rtv, nullptr);
+    if (!rtv) return;
+    ID3D11Resource* r{}; rtv->GetResource(&r); Release(rtv);
+    ID3D11Texture2D* t{};
+    if (r && SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) { D3D11_TEXTURE2D_DESC d{}; t->GetDesc(&d); w = d.Width; h = d.Height; fmt = static_cast<int>(d.Format); }
+    Release(t); Release(r);
+}
+void Census(ID3D11DeviceContext* context, const gfx::DrawCall& call)
+{
+    if (!censusFrame || censusLogged >= 120) return;
+    // E048: every fill-texture (four-dot) draw whatever its target, and every Draw(4) with two inputs (compositor-like
+    // passes), so the real final compositor and the target of the prompt draws can be read off one frame.
+    if ((slot0Fill && call.kind == 0) || (call.kind == 1 && call.count == 4 && curSrv[0] && curSrv[1])) {
+        ++censusLogged;
+        unsigned w0, h0, w1, h1, tw, th; int f0, f1, tf;
+        ID3D11Resource* r0{}; ID3D11Resource* r1{};
+        TexDesc(curSrv[0], w0, h0, f0, &r0); TexDesc(curSrv[1], w1, h1, f1, &r1); TargetDesc(context, tw, th, tf);
+        if (!(slot0Fill && call.kind == 0) && w0 < 1280) { --censusLogged; return; }
+        Log("hud-census: e%d #%ld %s srv0=%p %ux%u f%d srv1=%p %ux%u f%d -> rt=%p %ux%u f%d ps=%p tracked=%p/%p\n", censusEvent, frameAllDraws,
+            slot0Fill && call.kind == 0 ? "FILL" : "draw4", static_cast<void*>(r0), w0, h0, f0, static_cast<void*>(r1), w1, h1, f1, static_cast<void*>(targetRes),
+            tw, th, tf, curShader, static_cast<void*>(eyeInputs[0]), static_cast<void*>(eyeInputs[1]));
+        return;
+    }
+    // E048: UI-like draws: small or no PS slot 0 texture into an eye-sized 8-bit target (any target, not only the pair).
+    {
+        unsigned tw, th; int tf; TargetDesc(context, tw, th, tf);
+        unsigned w0, h0; int f0; TexDesc(curSrv[0], w0, h0, f0);
+        if (tw >= 1280 && (tf == 28 || tf == 29 || tf == 27) && w0 < 1024 && frameAllDraws >= minSceneDraws) {
+            ++censusLogged;
+            D3D11_RECT sc{}; UINT n = 1; context->RSGetScissorRects(&n, &sc);
+            Log("hud-census: e%d #%ld UI kind=%d count=%u srv0=%ux%u f%d -> rt=%p %ux%u f%d ps=%p scissor=%ld,%ld,%ld,%ld fill=%d\n", censusEvent, frameAllDraws,
+                call.kind, call.count, w0, h0, f0, static_cast<void*>(targetRes), tw, th, tf, curShader, sc.left, sc.top, sc.right, sc.bottom, slot0Fill ? 1 : 0);
+            return;
+        }
+    }
+    if (!targetRes || (targetRes != eyeInputs[0] && targetRes != eyeInputs[1]) || frameAllDraws < minSceneDraws) return;
+    ++censusLogged;
+    unsigned w = 0, h = 0; int fmt = 0;
+    if (ID3D11ShaderResourceView* v = curSrv[0]) {
+        ID3D11Resource* r{}; v->GetResource(&r);
+        ID3D11Texture2D* t{};
+        if (r && SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) { D3D11_TEXTURE2D_DESC d{}; t->GetDesc(&d); w = d.Width; h = d.Height; fmt = static_cast<int>(d.Format); }
+        Release(t); Release(r);
+    }
+    D3D11_RECT sc{}; UINT n = 1; context->RSGetScissorRects(&n, &sc);
+    Log("hud-census: e%d #%ld eye=%d kind=%d count=%u srv0=%ux%u f%d ps=%p scissor=%ld,%ld,%ld,%ld(n%u)\n", censusEvent, frameAllDraws,
+        targetRes == eyeInputs[0] ? 0 : 1, call.kind, call.count, w, h, fmt, curShader, sc.left, sc.top, sc.right, sc.bottom, n);
+}
+
+// E048: every other HUD draw into the eye images (not the four-dot prompt) is logged once per distinct look (slot-0
+// texture size/format, draw kind), up to 64 lines per process, so the game's pad-picture tutorial prompts can be
+// identified from an ordinary play session and replaced later.
+void NoteOtherHud(ID3D11DeviceContext* context, const gfx::DrawCall& call)
+{
+    static std::vector<unsigned long long> seen;
+    if (seen.size() >= 64 || slot0Fill || !targetRes || (targetRes != eyeInputs[0] && targetRes != eyeInputs[1]) || frameAllDraws < minSceneDraws) return;
+    if (call.kind == 1 && call.count == 4) return;   // full-screen passes (tonemap / compositor helpers)
+    unsigned w = 0, h = 0; int f = 0;
+    if (ID3D11ShaderResourceView* v = curSrv[0]) {
+        ID3D11Resource* r{}; v->GetResource(&r);
+        ID3D11Texture2D* t{};
+        if (r && SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) { D3D11_TEXTURE2D_DESC d{}; t->GetDesc(&d); w = d.Width; h = d.Height; f = static_cast<int>(d.Format); }
+        Release(t); Release(r);
+    }
+    const unsigned long long key = (static_cast<unsigned long long>(w) << 40) | (static_cast<unsigned long long>(h) << 20) | (static_cast<unsigned long long>(f) << 4) | call.kind;
+    for (auto k : seen) if (k == key) return;
+    seen.push_back(key);
+    D3D11_RECT sc{}; UINT n = 1; context->RSGetScissorRects(&n, &sc);
+    Log("hud-other: kind=%d count=%u srv0=%ux%u f%d ps=%p scissor=%ld,%ld,%ld,%ld frameDraw=%ld tick=%lu\n", call.kind, call.count, w, h, f, curShader,
+        sc.left, sc.top, sc.right, sc.bottom, frameAllDraws, GetTickCount());
+}
+
 bool OnDraw(ID3D11DeviceContext* context, const gfx::DrawCall& call)
 {
     ++frameAllDraws;
+    if (options.signal) NoteOtherHud(context, call);
+    if (options.censusEveryMs) Census(context, call);
     if (options.signal) {
         if (call.kind == 1 && call.count == 4) LearnCompositor();
         if (call.kind == 0 && slot0Fill && targetRes && (targetRes == eyeInputs[0] || targetRes == eyeInputs[1]) &&
@@ -386,6 +487,11 @@ void SignalAtPresent()
 
 void OnPresent(IDXGISwapChain*)
 {
+    if (options.censusEveryMs) {
+        if (censusFrame) { Log("hud-census: e%d frame done draws=%ld logged=%d\n", censusEvent, frameAllDraws, censusLogged); censusFrame = false; }
+        const DWORD now = GetTickCount();
+        if (now - censusLast >= options.censusEveryMs) { censusLast = now; censusFrame = true; censusLogged = 0; ++censusEvent; }
+    }
     if (options.signal) { SignalAtPresent(); CommitCompositorAtPresent(); }
     framePromptDraws = 0;
     frameAllDraws = 0;
@@ -410,7 +516,7 @@ bool Arm(const std::filesystem::path& log, const Options& o)
 {
     logPath = log;
     options = o;
-    if (!options.traceEveryMs && !options.signal) return false;
+    if (!options.traceEveryMs && !options.signal && !options.censusEveryMs) return false;
     gfx::DrawClient client;
     client.install = &OnInstall;
     client.psResources = &OnPSResources;

@@ -332,4 +332,88 @@ bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
     canvas.UnlockBits(&data);
     return true;
 }
+
+// E048: own button hints in the panel style, replacing the game's pad-picture prompts: a plaque with the user's PSVR2
+// Sense controller picture, the button ringed in gold, and a short text. HintWidth x HintHeight, premultiplied RGBA.
+bool RenderHint(int highlight, const wchar_t* text, std::vector<std::uint8_t>& rgba)
+{
+    if (!skin.ok || !skin.controllers) return false;
+    static std::mutex hintLock;
+    std::lock_guard<std::mutex> guard(hintLock);
+    Bitmap canvas(HintWidth, HintHeight, PixelFormat32bppPARGB);
+    {
+        Graphics g(&canvas);
+        g.Clear(Color(0, 0, 0, 0));
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+        g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        Nine(g, skin.normal.get(), RECT{0, 0, HintWidth, HintHeight}, 60, 22);
+        // Controller picture (processed controllers.png is 1200x529: left controller ~0..540, right ~640..1200).
+        Bitmap* c = skin.controllers.get();
+        const bool right = highlight == HintRightStick || highlight == HintCross || highlight == HintCircle || highlight == HintR2;
+        const bool both = highlight == HintBothTriggers || highlight == HintL3R3;
+        const float sw = static_cast<float>(c->GetWidth()), sh = static_cast<float>(c->GetHeight());
+        const float srcX = both ? 0.f : right ? sw * 0.53f : 0.f, srcW = both ? sw : sw * 0.47f;
+        const float dh = HintHeight - 24.f, dw = dh * srcW / sh;
+        const float dx = 18.f, dy = 12.f;
+        g.DrawImage(c, RectF(dx, dy, dw, dh), srcX, 0, srcW, sh, UnitPixel);
+        // Button positions in the processed picture (px of 1200x529).
+        struct P { float x, y; };
+        P marks[2]{}; int n = 0;
+        auto add = [&](float x, float y) { marks[n++] = {x, y}; };
+        switch (highlight) {
+        case HintLeftStick: add(335, 107); break;
+        case HintRightStick: add(845, 107); break;
+        case HintL2: add(272, 193); break;
+        case HintR2: add(928, 193); break;
+        case HintCross: add(775, 163); break;
+        case HintCircle: add(769, 107); break;
+        case HintTriangle: add(425, 100); break;
+        case HintSquare: add(425, 157); break;
+        case HintBothTriggers: add(272, 193); add(928, 193); break;
+        case HintL3R3: add(335, 107); add(845, 107); break;
+        default: break;
+        }
+        Pen ring(Color(255, 250, 205, 120), 5.f), glow(Color(110, 255, 220, 140), 11.f);
+        const bool trigger = highlight == HintL2 || highlight == HintR2 || highlight == HintBothTriggers;
+        for (int i = 0; i < n; ++i) {
+            const float x = dx + (marks[i].x - srcX) * dw / srcW, y = dy + marks[i].y * dh / sh, r = 15.f;
+            if (trigger) {
+                // The triggers are behind the grip (not visible from the front): a gold "L2"/"R2" badge on the controller.
+                const bool isRight = marks[i].x > 600;
+                const float bx = dx + ((isRight ? 1060.f : 140.f) - srcX) * dw / srcW - 34, by = dy + 4;
+                SolidBrush fill(Color(235, 120, 84, 30)); Pen edge(Color(255, 250, 205, 120), 3.f);
+                g.FillRectangle(&fill, bx, by, 68.f, 40.f); g.DrawRectangle(&edge, bx, by, 68.f, 40.f);
+                Txt(g, isRight ? L"R2" : L"L2", RectF(bx, by, 68, 40), 28, true, Color(255, 255, 240, 210), StringAlignmentCenter);
+                continue;
+            }
+            g.DrawEllipse(&glow, x - r, y - r, 2 * r, 2 * r);
+            g.DrawEllipse(&ring, x - r, y - r, 2 * r, 2 * r);
+        }
+        {   // up to two lines
+            FontFamily family(L"Georgia");
+            Font font(&family, 32, FontStyleBold, UnitPixel);
+            StringFormat f; f.SetAlignment(StringAlignmentNear); f.SetLineAlignment(StringAlignmentCenter); f.SetTrimming(StringTrimmingEllipsisWord);
+            const RectF box(dx + dw + 16, 10, HintWidth - dw - dx - 34, HintHeight - 20.f);
+            SolidBrush shadow(kShadow), brush(kGold);
+            RectF sbox = box; sbox.Offset(2, 2);
+            g.DrawString(text, -1, &font, sbox, &f, &shadow);
+            g.DrawString(text, -1, &font, box, &f, &brush);
+        }
+    }
+    rgba.assign(static_cast<size_t>(HintWidth) * HintHeight * 4, 0);
+    BitmapData data{};
+    Rect all(0, 0, HintWidth, HintHeight);
+    if (canvas.LockBits(&all, ImageLockModeRead, PixelFormat32bppPARGB, &data) != Ok) return false;
+    for (int y = 0; y < HintHeight; ++y) {
+        const auto* src = static_cast<const std::uint8_t*>(data.Scan0) + static_cast<size_t>(y) * data.Stride;
+        for (int x = 0; x < HintWidth; ++x) {
+            const size_t i = (static_cast<size_t>(y) * HintWidth + x) * 4;
+            rgba[i] = src[x * 4 + 2]; rgba[i + 1] = src[x * 4 + 1]; rgba[i + 2] = src[x * 4]; rgba[i + 3] = src[x * 4 + 3];
+        }
+    }
+    canvas.UnlockBits(&data);
+    return true;
+}
 }

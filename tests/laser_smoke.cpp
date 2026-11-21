@@ -3,6 +3,7 @@
 #include <Windows.h>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -174,6 +175,19 @@ int main(int argc, char** argv)
         loco.controls = true;
         CHECK(vrpanel::Render(loco, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-skin-controls.bmp").c_str()));
         loco.controls = false;
+        std::vector<std::uint8_t> hint;
+        CHECK(vrpanel::RenderHint(vrpanel::HintL2, L"L2 + right stick: tilt", hint) && hint.size() == size_t(vrpanel::HintWidth) * vrpanel::HintHeight * 4);
+        {   // save as a panel-sized BMP for a look (hint in the top-left corner)
+            std::vector<std::uint8_t> sheet(size_t(vrpanel::Width) * vrpanel::ExpandedHeight * 4, 0);
+            const vrpanel::Hint kinds[4] = {vrpanel::HintL2, vrpanel::HintCross, vrpanel::HintRightStick, vrpanel::HintL3R3};
+            const wchar_t* texts[4] = {L"L2 + right stick: tilt", L"Cross: walk faster", L"Right stick: turn", L"L3 + R3: recentre"};
+            for (int k = 0; k < 4; ++k) {
+                CHECK(vrpanel::RenderHint(kinds[k], texts[k], hint));
+                for (int hy = 0; hy < vrpanel::HintHeight; ++hy)
+                    std::memcpy(&sheet[(size_t(hy + k * (vrpanel::HintHeight + 20)) * vrpanel::Width) * 4], &hint[size_t(hy) * vrpanel::HintWidth * 4], size_t(vrpanel::HintWidth) * 4);
+            }
+            CHECK(vrpanel::SaveBmp(sheet, (scratch / L"hints.bmp").c_str()));
+        }
         vrpanel::Model closed;
         CHECK(vrpanel::Render(closed, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-skin-collapsed.bmp").c_str()));
     }

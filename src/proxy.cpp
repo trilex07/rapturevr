@@ -731,10 +731,11 @@ void Diagnose()
             if (!safeMode && !censusOn) {
                 promptdraw::Options pd;
                 pd.traceEveryMs = 1000u * GetPrivateProfileIntW(L"RaptureVR", L"InteractionPromptDrawTrace", 0, ini.c_str());
+                pd.censusEveryMs = 1000u * GetPrivateProfileIntW(L"RaptureVR", L"InteractionHudCensus", 0, ini.c_str());
                 pd.signal = GetPrivateProfileIntW(L"RaptureVR", L"InteractionIcon", 0, ini.c_str()) != 0;
                 pd.hide = pd.signal && GetPrivateProfileIntW(L"RaptureVR", L"InteractionPromptHide", 0, ini.c_str()) != 0;
                 pd.clearFrames = GetPrivateProfileIntW(L"RaptureVR", L"InteractionPromptClearFrames", 6, ini.c_str());
-                if (pd.traceEveryMs || pd.signal) { fflush(file); promptDraws = promptdraw::Arm(logPath, pd); }
+                if (pd.traceEveryMs || pd.signal || pd.censusEveryMs) { fflush(file); promptDraws = promptdraw::Arm(logPath, pd); }
                 // E036: active art (pointing hand) while A = interact is held, as the game receives it (pad, Sense triggers via XrPad).
                 if (pd.signal) pad::SetButtonObserver([](unsigned short buttons) { xricon::SetActive((buttons & 0x1000) != 0); });
             }
