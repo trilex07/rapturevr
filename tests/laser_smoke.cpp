@@ -92,17 +92,17 @@ int main(int argc, char** argv)
     CHECK(vrpanel::HitElement(collapsed, 0.5f, 0.9f) == vrpanel::Header);
     CHECK(vrpanel::HitElement(collapsed, 0.5f, 1.2f) == vrpanel::None);
 
-    // D028 walk speed slider (cells of 10 % from 50 to 250) and snap turn buttons.
+    // D028 walk speed slider (cells of 10 % from 50 to 200) and snap turn buttons.
     vrpanel::Model loco;
     loco.expanded = true;
     const float vBar = 577.f / vrpanel::ExpandedHeight, vSnap = 713.f / vrpanel::ExpandedHeight;
     CHECK(vrpanel::HitElement(loco, 0.03f, vBar) == vrpanel::SpeedFirst);
     CHECK(vrpanel::HitElement(loco, 0.97f, vBar) == vrpanel::SpeedLast);
-    CHECK(vrpanel::WalkSpeedOf(vrpanel::SpeedFirst) == 50 && vrpanel::WalkSpeedOf(vrpanel::SpeedLast) == 250);
-    CHECK(vrpanel::WalkSpeedOf(vrpanel::HitElement(loco, 0.5f, vBar)) == 150);   // middle cell
+    CHECK(vrpanel::WalkSpeedOf(vrpanel::SpeedFirst) == 50 && vrpanel::WalkSpeedOf(vrpanel::SpeedLast) == 200);
+    CHECK(vrpanel::WalkSpeedOf(vrpanel::HitElement(loco, 0.55f, vBar)) == 130);
     CHECK(vrpanel::WalkSpeedOf(vrpanel::Header) == -1);
     vrpanel::ClickResult lr = vrpanel::Click(loco, vrpanel::HitElement(loco, 0.97f, vBar));
-    CHECK(lr.walkSpeed == 250 && loco.walkSpeed == 250 && lr.aim == -1 && lr.fovea == -1 && lr.snap == -1);
+    CHECK(lr.walkSpeed == 200 && loco.walkSpeed == 200 && lr.aim == -1 && lr.fovea == -1 && lr.snap == -1);
     CHECK(vrpanel::Click(loco, vrpanel::SpeedLast).walkSpeed == -1);   // unchanged
     CHECK(vrpanel::HitElement(loco, 0.1f, vSnap) == vrpanel::SnapOff);
     CHECK(vrpanel::HitElement(loco, 0.37f, vSnap) == vrpanel::Snap30);
@@ -119,7 +119,7 @@ int main(int argc, char** argv)
     CHECK(rgba[(size_t(577) * vrpanel::Width + 40) * 4 + 3] > 200);    // slider drawn
     CHECK(rgba[(size_t(713) * vrpanel::Width + 100) * 4 + 3] > 200);   // snap buttons drawn
     vrsettings::SetWalkSpeedPercent(400);
-    CHECK(vrsettings::WalkSpeedPercent() == 250);
+    CHECK(vrsettings::WalkSpeedPercent() == 200);
     vrsettings::SetWalkSpeedPercent(10);
     CHECK(vrsettings::WalkSpeedPercent() == 50);
     vrsettings::SetWalkSpeedPercent(134);

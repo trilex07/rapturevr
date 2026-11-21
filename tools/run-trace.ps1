@@ -299,7 +299,7 @@ try {
     # VrAimMode: game camera follows the head (1) / right controller (2); AimProbe: 'aim ...' steps in -CvarSteps (needs -VrCamera).
     if ($VrAimMode -or $AimProbe) { if (-not $VrCamera) { throw 'VrAimMode/AimProbe need -VrCamera.' }; Set-ProbeSetting 'PadLog' 1 }
     if ($VrAimMode) { Set-ProbeSetting 'VrAimMode' $VrAimMode }
-    # D028 locomotion start values (the VR panel changes them at runtime): walk speed in % (50..250), snap turn 0/30/45/60.
+    # D028 locomotion start values (the VR panel changes them at runtime): walk speed in % (panel 50..200; up to 250 accepted for diagnostics), snap turn 0/30/45/60.
     if ($WalkSpeed) { Set-ProbeSetting 'VrWalkSpeed' $WalkSpeed }
     if ($SnapTurn -ge 0) { Set-ProbeSetting 'VrSnapTurnDeg' $SnapTurn }
     # D027 foveated rendering (NVAPI VRS): 0 off (armed, panel can switch) / 1 fixed / 2 eye tracked. Needs -VrCamera.

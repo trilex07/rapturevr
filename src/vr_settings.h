@@ -26,10 +26,10 @@ void SetFoveationAvailable(bool available);
 
 // D028 locomotion options (VR panel rows "Walk speed" and "Snap turn"):
 // WalkSpeedPercent — the game's walking speed as a percentage of its own (CVar pl_movement.speedScale x percent/100,
-//   applied by src/pad_input.cpp on the main thread); INI `VrWalkSpeed`, 50..250 in steps of 10, default 100.
+//   applied by src/pad_input.cpp on the main thread); INI `VrWalkSpeed`, 50..200 in steps of 10, default 100.
 // SnapTurnDeg — 0 = smooth turning with the right stick (game behaviour); 30/45/60 = a right-stick flick turns the
 //   body by that many degrees once (src/snap_turn.h, applied through src/vr_aim.cpp); INI `VrSnapTurnDeg`.
-constexpr int WalkSpeedMin = 50, WalkSpeedMax = 250, WalkSpeedStep = 10;
+constexpr int WalkSpeedMin = 50, WalkSpeedMax = 200, WalkSpeedStep = 10;   // above ~200 % the game caps the speed (E037)
 int WalkSpeedPercent();
 void SetWalkSpeedPercent(int percent);   // clamped and rounded to the step
 int SnapTurnDeg();

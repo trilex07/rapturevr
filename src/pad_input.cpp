@@ -159,10 +159,37 @@ void SnapTurn(XINPUT_GAMEPAD& g)
     const int snapDeg = vrsettings::SnapTurnDeg();
     const snap::Result r = snap::Filter(snapState, snapDeg, g.sThumbRX, g.bLeftTrigger);
     if (r.zeroStickX && g.sThumbRX) { g.sThumbRX = 0; ++stats.snapZeroed; }
+    // E037 fallback for mode 0 while vraim has no verified view-angle location: turn with the game's own stick turning,
+    // full deflection, until the game camera's yaw has moved by the step (closed loop, ≤1.5 s). A fast turn, not a cut.
+    static struct { bool on{}; int deg{}; float startYaw{}; DWORD start{}; } assist;
+    auto cameraYaw = [](float* yaw) {
+        float m[12]{};
+        if (!vraim::GameCamera(m)) return false;
+        *yaw = std::atan2(-m[1], m[5]) * 57.29578f;   // stick right = yaw decreasing (e37-loco3)
+        return true;
+    };
+    if (assist.on) {
+        float yaw{};
+        const DWORD now = GetTickCount();
+        const float turned = cameraYaw(&yaw) ? std::remainder(assist.startYaw - yaw, 360.f) * (assist.deg > 0 ? 1.f : -1.f) : 0.f;
+        if (turned >= std::abs(assist.deg) - 1.5f || now - assist.start > 1500 || snapDeg == 0) {
+            assist.on = false;
+            Log("pad: snap fallback %+d deg done: turned %.1f deg in %lu ms\n", assist.deg, turned, now - assist.start);
+        } else {
+            g.sThumbRX = assist.deg > 0 ? 32767 : -32767;
+        }
+        return;
+    }
     if (r.turnDeg) {
         ++stats.snaps;
         const bool queued = vraim::RequestSnap(r.turnDeg);
-        Log("pad: snap turn %+d deg %s (aim mode %d) tick=%lu\n", r.turnDeg, queued ? "queued" : "dropped", vraim::Mode(), GetTickCount());
+        float yaw{};
+        if (!queued && vraim::Mode() == 0 && cameraYaw(&yaw)) {
+            assist = {true, r.turnDeg, yaw, GetTickCount()};
+            g.sThumbRX = r.turnDeg > 0 ? 32767 : -32767;
+        }
+        Log("pad: snap turn %+d deg %s (aim mode %d) tick=%lu\n", r.turnDeg, queued ? "queued" : assist.on ? "by stick (fallback)" : "dropped",
+            vraim::Mode(), GetTickCount());
     }
 }
 
