@@ -96,7 +96,7 @@ int main()
         AimFrame d = AimStep(0, 0, true, 0, YawPitchQ(0, 1.5f), 1.2f);
         Near(d.writePitch, 1.2f, "aim pitch clamp");
     }
-    // E037: view-angle matching with an unwrapped stored yaw (the game accumulates stick turns).
+    // E039: view-angle matching modulo 360 (stored yaw beyond +-180 deg seen: -209.57 e32-hmd1, -183.75 e38-aim4).
     {
         constexpr float d = pi / 180;
         const float far[3] = {0, 0, (-49.2f - 4 * 360) * d};   // -1489.2 deg = -26 rad: refused by the old 20 rad bound
@@ -110,8 +110,8 @@ int main()
         const float other[3] = {0, 0, 1039.19f * d};   // e36-hmd1 nearest: -40.81 mod 360 vs camera -49.20
         ViewAnglesDelta(other, 0, -49.2f * d, dy, dp);
         Near(dy, 8.39f, "e36-hmd1 nearest", 0.02f);
-        const float big[3] = {0, 0, 5000.f}, roll[3] = {0, 0.1f, 0}, nan[3] = {0, 0, std::nanf("")}, pitchBad[3] = {2.f, 0, 0};
-        if (!PlausibleViewAngles(big) || PlausibleViewAngles(roll) || PlausibleViewAngles(nan) || PlausibleViewAngles(pitchBad)) {
+        const float big[3] = {0, 0, 1497.f}, roll[3] = {0, 0.1f, 0}, nan[3] = {0, 0, std::nanf("")}, pitchBad[3] = {2.f, 0, 0};
+        if (PlausibleViewAngles(big) || PlausibleViewAngles(roll) || PlausibleViewAngles(nan) || PlausibleViewAngles(pitchBad)) {
             std::printf("FAIL plausibility bounds\n");
             ++failures;
         }

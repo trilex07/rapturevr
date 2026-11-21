@@ -6,6 +6,7 @@
 #ifdef RAPTURE_OPENXR
 #include "xr_screen.h"
 #endif
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdarg>
@@ -441,7 +442,7 @@ bool UnitRotation(int form, const float* x)
         const float n = x[0] * x[0] + x[1] * x[1] + x[2] * x[2] + x[3] * x[3];
         return std::fabs(n - 1) < 1e-2f;
     }
-    if (form == fAng3) return vrm::PlausibleViewAngles(x);   // E037: the stored yaw is unwrapped
+    if (form == fAng3) return vrm::PlausibleViewAngles(x);   // E039: yaw compared modulo 360
     return form == fM33 || form == fM34 || form == fM33T;
 }
 
@@ -455,30 +456,43 @@ std::atomic<int> scanState{0};                 // 0 idle, 1 running, 2 finished
 std::atomic<std::uint8_t*> scanResult{nullptr};
 
 std::uint64_t locSig[2]{};                     // the 16 bytes at angles-0xB18 when the location was verified
+std::atomic<bool> locIsObject{true};           // vtable path (signature check) or tracking fallback (angles check)
+std::atomic<std::uint8_t*> badLocation{nullptr};   // dropped by the follow guard (main thread) -> rejected (probe thread)
 
-bool PlayerSignature(const std::uint8_t* base)
+// Every frame: the vtable path's object still carries its 16 signature bytes; a tracked triple still reads as
+// plausible view angles (whether the game still uses it is the follow guard's job in AimFrame).
+bool LocationValid(const std::uint8_t* at)
 {
+    if (!locIsObject.load()) {
+        float x[3]{};
+        return CopyGuarded(x, at, sizeof x) && vrm::PlausibleViewAngles(x);
+    }
     std::uint64_t v[2]{};
-    if (!CopyGuarded(v, base, sizeof v)) return false;
+    if (!CopyGuarded(v, at - viewAnglesOffset, sizeof v)) return false;
     return v[0] == locSig[0] && v[1] == locSig[1];
 }
 
-// E037: the Ang3 value scan + bisection fallback is gone. In the VR profile the game camera's pitch is ~0
+// E039: the Ang3 value scan + bisection fallback is gone. In the VR profile the game camera's pitch is ~0
 // (PadNoPitch), so "pitch, 0, yaw" matched 199-4096 triples that are not angles (two zero floats plus any float
 // near the yaw); every try nudged all of them by +1 deg on the main thread and wrote them back a frame later,
 // whatever they were (engine, heap or driver memory). e34-watch1, e36-pd5 and e36-hmd1 froze right after such a
-// batch ("game camera not updating"), two of them then crashed (Rapture_Release.exe, nvwgf2umx.dll). Now only the
-// objects with the player vtable pair are candidates, and the only write is the per-frame one to the single
-// verified object (byte-checked every frame).
+// batch ("game camera not updating"), two of them then crashed (Rapture_Release.exe, nvwgf2umx.dll). Now nothing is
+// written to a location before it alone passed a one-triple write test (below), and candidates come from the
+// player vtable pair or, failing that, from read-only tracking through camera turns (TrackValues).
 //
 // The objects are collected by one walk of private memory (4-7 s) and reused for 30 s. Matching reads the game
 // camera right before each object's angles (the old code compared with the camera from before the walk, so a stick
-// turn during the walk broke the match) and compares the yaw modulo 360 deg with no bound on the unwrapped value
-// (the old 20 rad bound skipped a player who had turned more than ~3 times). The same single object must match in
-// two passes 300 ms apart.
+// turn during the walk broke the match) and compares the yaw modulo 360 deg (the stored yaw goes beyond +-180 deg;
+// vrm::PlausibleViewAngles bounds it at 100 rad). The same
+// single object must match within 0.5 deg in two passes 300 ms apart, and then pass one write test: +1 deg yaw on
+// that object alone, the game camera must follow by 1 +- 0.3 deg, the value is put back (e37-aim1: without the
+// test a stale object of the player class, yaw 1497 rad = 0.97 deg off modulo 360, was accepted and written every
+// frame, and the game froze). Objects that fail the test are never tried again in this process.
 std::vector<std::uint8_t*> playerObjects;     // probe thread only
+std::vector<std::uint8_t*> rejectedObjects;   // angle addresses that failed the write test or the follow guard
 DWORD playerObjectsTick{};
 long locateTries{};
+constexpr float matchTolDeg = 0.5f;
 
 void CollectPlayerObjects(std::uint64_t vt1, std::uint64_t vt2)
 {
@@ -502,6 +516,28 @@ void CollectPlayerObjects(std::uint64_t vt1, std::uint64_t vt2)
     playerObjectsTick = GetTickCount();
 }
 
+// One write on the single candidate: +1 deg yaw; the game camera must follow (1 +- 0.3 deg). The nudged value is
+// put back if it is still there; if the game rewrote it (stick turn on top), the 1 deg is taken off the new value
+// only when the camera followed (it is then the game's view state).
+bool NudgeTest(std::uint8_t* at)
+{
+    float original[3]{}, before[12], after[12];
+    if (!CopyGuarded(original, at, sizeof original) || !WaitCamera(before, 50)) return false;
+    float nudged[3] = {original[0], original[1], original[2] + 1.f / 57.29578f};
+    if (!WriteOnMainThread(at, nudged, 3)) { Log("vraim: write test at %p: main-thread write not done\n", at); return false; }
+    const bool seen = WaitCamera(after, 120);
+    const float delta = seen ? std::remainder(YawDeg(after) - YawDeg(before), 360.f) : 0.f;
+    const bool follows = seen && std::fabs(delta - 1.f) < 0.3f;
+    float now[3]{};
+    const bool readable = CopyGuarded(now, at, sizeof now);
+    const bool kept = readable && !std::memcmp(now, nudged, sizeof now);
+    if (kept) WriteOnMainThread(at, original, 3);
+    else if (readable && follows) { now[2] -= 1.f / 57.29578f; WriteOnMainThread(at, now, 3); }
+    Log("vraim: write test at %p: camera yaw %.2f -> %.2f (delta %.2f, need 1.00 +- 0.30) valueKept=%d -> %s\n", at, YawDeg(before), seen ? YawDeg(after) : 0.f,
+        delta, kept ? 1 : 0, follows ? "follows" : "REJECTED (not the game's view state; never tried again)");
+    return follows;
+}
+
 struct MatchPass { int valid{}, implausible{}, matching{}; std::uint8_t* result{}; float camPitch{}, camYaw{}, best{1e9f}, bestX[3]{}; };
 
 MatchPass MatchPlayerObjects(std::uint64_t vt1, std::uint64_t vt2, bool logMatches)
@@ -511,6 +547,7 @@ MatchPass MatchPlayerObjects(std::uint64_t vt1, std::uint64_t vt2, bool logMatch
         std::uint64_t v[2]{};
         if (!CopyGuarded(v, base, sizeof v) || v[0] != vt1 || v[1] != vt2) continue;   // freed or reused since the walk
         ++r.valid;
+        if (std::find(rejectedObjects.begin(), rejectedObjects.end(), base + viewAnglesOffset) != rejectedObjects.end()) continue;
         float m[12];
         if (!Camera(m)) break;
         const vrm::Q q = vrm::FromMatrix(m);
@@ -521,7 +558,7 @@ MatchPass MatchPlayerObjects(std::uint64_t vt1, std::uint64_t vt2, bool logMatch
         if (!vrm::PlausibleViewAngles(x)) { ++r.implausible; continue; }
         float dy{}, dp{};
         vrm::ViewAnglesDelta(x, r.camPitch, r.camYaw, dy, dp);
-        if (dy < 3.f && dp < 3.f) {
+        if (dy < matchTolDeg && dp < matchTolDeg) {
             ++r.matching;
             r.result = base + viewAnglesOffset;
             if (logMatches) Log("vraim: player object %p angles pitch=%.2f roll=%.3f yaw=%.2f (mod 360: %.2f; camera %.2f %.2f)\n", base, x[0] * 57.29578f,
@@ -530,6 +567,92 @@ MatchPass MatchPlayerObjects(std::uint64_t vt1, std::uint64_t vt2, bool logMatch
         if (dy + dp < r.best) { r.best = dy + dp; std::memcpy(r.bestX, x, sizeof x); }
     }
     return r;
+}
+
+// Read-only tracking fallback (E039; e38-aim2, e36-pd5, e36-hmd1, e34-watch1: no object with the vtable pair held
+// the camera's angles; E032 e32-int12: the state then has floats, not vtables, at -0xB18, owner unknown). Ang3
+// triples (pitch, 0, yaw) equal to the camera are collected once by a walk of private memory; on every later try
+// in which the camera yaw has moved >= 5 deg since the last filter, triples that no longer equal the (fresh) camera
+// are dropped. Nothing is written while more than 8 remain or before two such camera moves: garbage triples (zeros
+// plus a float near the yaw, hundreds to thousands of them at pitch 0) cannot follow two turns. The survivors get
+// the single-candidate write test (NudgeTest) one at a time. The old bisection wrote +1 deg into all of them at once.
+std::vector<std::uint8_t*> trackCands;
+float trackLastYaw{};
+int trackMoves{};
+DWORD trackTick{};
+
+void TrackCollect(float camPitch, float camYaw)
+{
+    trackCands.clear();
+    const float tol = matchTolDeg / 57.29578f;
+    MEMORY_BASIC_INFORMATION info{};
+    for (std::uint8_t* at = nullptr; VirtualQuery(at, &info, sizeof info) == sizeof info && trackCands.size() < 20000; at = static_cast<std::uint8_t*>(info.BaseAddress) + info.RegionSize) {
+        if (reinterpret_cast<std::uintptr_t>(at) >= 0x7FFFFFFF0000ull) break;
+        const DWORD protect = info.Protect & 0xFF;
+        if (info.State != MEM_COMMIT || info.Type != MEM_PRIVATE || (info.Protect & (PAGE_GUARD | PAGE_NOACCESS | PAGE_NOCACHE | PAGE_WRITECOMBINE)) ||
+            protect != PAGE_READWRITE) continue;
+        const auto* f = static_cast<const float*>(info.BaseAddress);
+        const std::size_t count = info.RegionSize / 4;
+        for (std::size_t i = 0; i + 3 <= count && trackCands.size() < 20000; ++i) {
+            float x[3];
+            if (!CopyGuarded(x, f + i, sizeof x)) break;
+            if (x[1] != 0.f || !(std::fabs(x[0] - camPitch) < tol) || !vrm::PlausibleViewAngles(x)) continue;
+            float dy{}, dp{};
+            vrm::ViewAnglesDelta(x, camPitch, camYaw, dy, dp);
+            if (dy < matchTolDeg) trackCands.push_back(reinterpret_cast<std::uint8_t*>(const_cast<float*>(f + i)));
+        }
+    }
+    trackLastYaw = camYaw;
+    trackMoves = 0;
+    trackTick = GetTickCount();
+}
+
+// Keeps the triples that equal the game camera read right before each of them.
+void TrackFilter()
+{
+    std::vector<std::uint8_t*> keep;
+    for (std::uint8_t* at : trackCands) {
+        if (std::find(rejectedObjects.begin(), rejectedObjects.end(), at) != rejectedObjects.end()) continue;
+        float m[12], x[3]{};
+        if (!Camera(m) || !CopyGuarded(x, at, sizeof x) || x[1] != 0.f || !vrm::PlausibleViewAngles(x)) continue;
+        const vrm::Q q = vrm::FromMatrix(m);
+        float dy{}, dp{};
+        vrm::ViewAnglesDelta(x, vrm::PitchOf(q), vrm::YawOf(q), dy, dp);
+        if (dy < matchTolDeg && dp < matchTolDeg) keep.push_back(at);
+    }
+    trackCands.swap(keep);
+}
+
+std::uint8_t* TrackValues(float camPitch, float camYaw, bool verbose)
+{
+    if (trackCands.empty()) {
+        const DWORD t0 = GetTickCount();
+        TrackCollect(camPitch, camYaw);
+        TrackFilter();   // the walk takes seconds: drop what the camera has left since
+        Log("vraim: tracking: %zu Ang3 triples equal to the camera %.2f %.2f (walk %lu ms); waiting for camera turns, nothing written\n", trackCands.size(),
+            camPitch * 57.29578f, camYaw * 57.29578f, GetTickCount() - t0);
+        return nullptr;
+    }
+    if (std::fabs(vrm::WrapPi(camYaw - trackLastYaw)) * 57.29578f >= 5.f) {
+        const std::size_t before = trackCands.size();
+        TrackFilter();
+        ++trackMoves;
+        trackLastYaw = camYaw;
+        Log("vraim: tracking: camera turned to %.2f, %zu -> %zu triples follow (turn %d)\n", camYaw * 57.29578f, before, trackCands.size(), trackMoves);
+    } else if (verbose) {
+        Log("vraim: tracking: %zu triples, %d turns seen; turn the view (stick) by >= 5 deg\n", trackCands.size(), trackMoves);
+    }
+    if (trackCands.empty()) return nullptr;   // walk again next try
+    if (trackMoves < 2 || trackCands.size() > 8) {
+        if (GetTickCount() - trackTick > 120000 && trackMoves == 0) trackCands.clear();   // stale set: walk again
+        return nullptr;
+    }
+    for (std::uint8_t* at : std::vector<std::uint8_t*>(trackCands)) {
+        if (NudgeTest(at)) return at;
+        rejectedObjects.push_back(at);
+        trackCands.erase(std::find(trackCands.begin(), trackCands.end(), at));
+    }
+    return nullptr;
 }
 
 DWORD WINAPI PlayerScan(LPVOID)
@@ -550,6 +673,7 @@ DWORD WINAPI PlayerScan(LPVOID)
     const std::uint64_t vt1 = reinterpret_cast<std::uint64_t>(exe + rvaPlayerVtable), vt2 = reinterpret_cast<std::uint64_t>(exe + rvaPlayerVtable2);
     bool walked = false;
     if (playerObjects.empty() || GetTickCount() - playerObjectsTick > 30000) { CollectPlayerObjects(vt1, vt2); walked = true; }
+    if (std::uint8_t* bad = badLocation.exchange(nullptr)) rejectedObjects.push_back(bad);
     MatchPass a = MatchPlayerObjects(vt1, vt2, verbose);
     if (!walked && a.valid * 2 < static_cast<int>(playerObjects.size())) {   // cache stale (level change)
         CollectPlayerObjects(vt1, vt2);
@@ -563,13 +687,31 @@ DWORD WINAPI PlayerScan(LPVOID)
         b = MatchPlayerObjects(vt1, vt2, false);
         if (b.matching == 1 && b.result == a.result) result = a.result;
     }
+    if (result && !NudgeTest(result)) {
+        rejectedObjects.push_back(result);
+        result = nullptr;
+    }
+    bool tracked = false;
+    if (!result && a.matching == 0) {
+        float c[12];
+        Camera(c);
+        result = TrackValues(vrm::PitchOf(vrm::FromMatrix(c)), vrm::YawOf(vrm::FromMatrix(c)), verbose);
+        tracked = result != nullptr;
+    }
     if (result) {
+        locIsObject.store(!tracked);
         CopyGuarded(locSig, result - viewAnglesOffset, sizeof locSig);
+        if (tracked) {
+            std::uint64_t q[2]{};
+            CopyGuarded(q, result - viewAnglesOffset, sizeof q);
+            Log("vraim: tracked triple %p accepted; at-0xB18: %llX %llX (exe+%llX exe+%llX)\n", result, q[0], q[1], Rva(reinterpret_cast<void*>(q[0])),
+                Rva(reinterpret_cast<void*>(q[1])));
+        }
         float x[3]{};
         CopyGuarded(x, result, sizeof x);
-        Log("vraim: write location %p (Ang3) verified in %lu ms (try %ld, %zu vtable objects%s; stored yaw %.2f = %.2f mod 360, camera %.2f)\n", result,
-            GetTickCount() - start, attempt, playerObjects.size(), walked ? ", memory walked" : ", cached", x[2] * 57.29578f, vrm::WrapPi(x[2]) * 57.29578f,
-            b.camYaw * 57.29578f);
+        Log("vraim: write location %p (Ang3, %s) verified in %lu ms (try %ld, %zu vtable objects%s; stored yaw %.2f = %.2f mod 360, camera %.2f)\n", result,
+            tracked ? "tracking fallback" : "vtable path", GetTickCount() - start, attempt, playerObjects.size(), walked ? ", memory walked" : ", cached", x[2] * 57.29578f, vrm::WrapPi(x[2]) * 57.29578f,
+            YawDeg(m));
         scanResult.store(result);
     } else {
         if (verbose)
@@ -590,7 +732,7 @@ bool Locate(Location& out)
     if (scanState.load() == 2) {
         scanState.store(0);
         std::uint8_t* at = scanResult.exchange(nullptr);
-        if (!at || !PlayerSignature(at - viewAnglesOffset)) return false;
+        if (!at || !LocationValid(at)) return false;
         out = {at, fAng3};
         return true;
     }
@@ -635,7 +777,7 @@ bool AimFrame(const float gameCamera[12], const vrm::Q* head, const vrm::Q* aim,
         // D028: in mode 0 the game's own view angles are the body: add the snap step to their yaw once.
         if (const float snapStep = pendingSnap.exchange(0); snapStep != 0) {
             float x[3]{};
-            if (location.at && !PlayerSignature(location.at - viewAnglesOffset)) {
+            if (location.at && !LocationValid(location.at)) {
                 Log("vraim: player object at %p no longer valid (mode 0); searching again\n", location.at - viewAnglesOffset);
                 location = {};
                 located.store(false);
@@ -664,7 +806,7 @@ bool AimFrame(const float gameCamera[12], const vrm::Q* head, const vrm::Q* aim,
     } else if (m == 1 && head) { target = *head; haveTarget = true; }
     else if (m == 2 && aim) { target = *aim; haveTarget = true; }
     const float gameYaw = vrm::YawOf(vrm::FromMatrix(gameCamera));
-    if (location.at && !PlayerSignature(location.at - viewAnglesOffset)) {
+    if (location.at && !LocationValid(location.at)) {
         // Player object gone (level change, reload): back to the game's camera until it is found again.
         Log("vraim: player object at %p no longer valid; mode %d suspended, searching again\n", location.at - viewAnglesOffset, m);
         location = {};
@@ -715,6 +857,26 @@ bool AimFrame(const float gameCamera[12], const vrm::Q* head, const vrm::Q* aim,
     }
     if (location.form == fM34) { values[3] = stored[3]; values[7] = stored[7]; }
     if (location.form == fAng3) { values[0] = f.writePitch; values[1] = stored[1]; values[2] = f.writeYaw; }
+    // Guard: the game camera must follow the previous write (plus a stick/snap step). If it does not for ~1 s the
+    // location is wrong: stop writing, back to mode 0, never use that object again.
+    static int followMisses{};
+    if (haveLastWrite && snapStep == 0) {
+        followMisses = std::fabs(vrm::WrapPi(gameYaw - lastWriteYaw)) > 10.f / 57.29578f ? followMisses + 1 : 0;
+        if (followMisses > 90) {
+            Log("vraim: game camera does not follow the writes at %p (gameCam %.2f, last write %.2f); location dropped, mode 0\n", location.at,
+                gameYaw * 57.29578f, lastWriteYaw * 57.29578f);
+            badLocation.store(location.at);
+            followMisses = 0;
+            location = {};
+            located.store(false);
+            mode.store(0);
+            vrsettings::SetAimMode(0);
+            seenSetting.store(0);
+            haveLastWrite = false;
+            aimActive.store(false);
+            return false;
+        }
+    } else followMisses = 0;
     if (CopyGuarded(location.at, values, sizeof(float) * formFloats[location.form])) {
         ++aimStats.written;
         haveLastWrite = true;

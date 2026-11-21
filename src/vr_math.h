@@ -68,14 +68,15 @@ inline float WrapPi(float a)
     return a - pi;
 }
 
-// E037: the game's view-angle Ang3 (pitch, roll, yaw; radians, E032). The game does not wrap the yaw: stick
-// turns accumulate (-209.57 deg in e32-hmd1). Only pitch and roll are bounded; the yaw just has to be finite and
-// small enough for float precision (1e4 rad: ulp 0.06 deg). The old 20 rad (1146 deg) bound hid a player who
-// had turned more than ~3 times.
+// E039: the game's view-angle Ang3 (pitch, roll, yaw; radians, E032). The stored yaw is not kept in (-180, 180]:
+// -209.57 deg in e32-hmd1, -183.75 deg after ~800 deg of stick turning in e38-aim4 (so the game wraps it loosely,
+// not unbounded). Compare modulo 360; bound the raw yaw at 100 rad as a sanity limit: e37-aim1 accepted a stale
+// object of the player class holding yaw 1497 rad (85768 deg, 0.97 deg from the camera modulo 360) and froze once
+// it was written every frame.
 inline bool PlausibleViewAngles(const float x[3])
 {
     return std::isfinite(x[0]) && std::isfinite(x[1]) && std::isfinite(x[2]) && std::fabs(x[1]) < 0.02f && std::fabs(x[0]) < 1.6f &&
-        std::fabs(x[2]) < 1e4f;
+        std::fabs(x[2]) < 100.f;
 }
 // Differences in degrees between stored view angles and a camera's pitch/yaw (radians); the yaw modulo 360.
 // The wrap is done in double: a float sum of a large unwrapped yaw loses the fraction.
