@@ -1,4 +1,5 @@
 // See xr_input.h.
+#include <iterator>
 #include "xr_input.h"
 #ifdef RAPTURE_OPENXR
 #include <Windows.h>
@@ -159,12 +160,13 @@ bool Create(PFN_xrGetInstanceProcAddr get, XrInstance inst, XrSession sess, cons
         // D027: eye gaze pose (XR_EXT_eye_gaze_interaction). A failure only loses eye-tracked foveation.
         if (MakeAction(aGaze, "eye_gaze", "Eye gaze (foveation)", XR_ACTION_TYPE_POSE_INPUT, false)) {
             const Binding gaze[] = {{&aGaze, "/user/eyes_ext/input/gaze_ext/pose"}};
-            gazeSuggested = SuggestFor("/interaction_profiles/ext/eye_gaze_interaction", gaze, 1);
+            gazeSuggested = SuggestFor("/interaction_profiles/ext/eye_gaze_interaction", gaze, static_cast<int>(std::size(gaze)));
         }
     }
-    const bool any = SuggestFor("/interaction_profiles/oculus/touch_controller", touch, 13) |
-                     SuggestFor("/interaction_profiles/valve/index_controller", index, 12) |
-                     SuggestFor("/interaction_profiles/khr/simple_controller", simple, 3);
+    // E048: counts from the arrays (E047 removed one binding from each and the fixed 13/12 read past the end: crash at start).
+    const bool any = SuggestFor("/interaction_profiles/oculus/touch_controller", touch, static_cast<int>(std::size(touch))) |
+                     SuggestFor("/interaction_profiles/valve/index_controller", index, static_cast<int>(std::size(index))) |
+                     SuggestFor("/interaction_profiles/khr/simple_controller", simple, static_cast<int>(std::size(simple)));
     if (!any) return false;
     XrSessionActionSetsAttachInfo attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
     attach.countActionSets = 1;
