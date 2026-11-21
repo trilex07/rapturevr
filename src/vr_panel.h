@@ -10,6 +10,7 @@
 // no XR or D3D here, so tests/laser_smoke.cpp covers it at L1. src/xr_laser.cpp puts it on a quad layer.
 #pragma once
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace vrpanel {
@@ -83,4 +84,9 @@ bool CentreOf(const Model& m, int element, float& u, float& v);
 bool Render(const Model& m, std::vector<std::uint8_t>& rgba);
 // Writes rgba (Width x ExpandedHeight) as a 32-bit BMP for L3 evidence.
 bool SaveBmp(const std::vector<std::uint8_t>& rgba, const wchar_t* path);
+// E045 skin (vr_panel_skin.cpp): user art from dir (panel_bg, header, button_*, controllers, icon_*.png).
+// Render() uses it once loaded; without the background/header/buttons it keeps the plain look.
+bool LoadSkin(const std::wstring& dir);
+bool SkinLoaded();
+bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba);
 }

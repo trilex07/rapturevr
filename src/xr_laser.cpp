@@ -285,6 +285,10 @@ void Configure(const std::filesystem::path& log, bool anchored, bool pad)
     }
     s.enabled = true;
     s.panelOn = GetPrivateProfileIntW(L"RaptureVR", L"XrVrPanel", 0, ini.c_str()) != 0;
+    if (s.panelOn) {   // E045: panel art next to the game (tools/install.ps1); the plain look stays without it
+        const auto ui = log.parent_path() / L"RaptureVR-ui";
+        Log("xr-laser: panel skin %ls %s\n", ui.c_str(), vrpanel::LoadSkin(ui.wstring()) ? "loaded" : "not found (plain panel)");
+    }
     s.steps = GetPrivateProfileIntW(L"RaptureVR", L"LaserSteps", 0, ini.c_str()) != 0;
     s.model.aimMode = vrsettings::AimChoice();   // the INI / user-file choice; `active` is refreshed from vraim every frame
     RefreshModel();

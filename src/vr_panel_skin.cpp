@@ -1,0 +1,276 @@
+// E045: skinned VR panel (user art in assets/ui, installed next to the game as Bin64\RaptureVR-ui\). Same layout,
+// elements and hit boxes as the plain GDI panel in vr_panel.cpp; only the drawing differs. GDI+ draws everything
+// into a premultiplied 32-bit bitmap (images with alpha, antialiased text). If the background cannot be loaded,
+// vrpanel::Render keeps the plain look.
+#include "vr_panel.h"
+#include "vr_panel_layout.h"
+#include "vr_settings.h"
+#include <Windows.h>
+#include <algorithm>
+#include <cstdio>
+#include <memory>
+#include <string>
+namespace Gdiplus { using std::min; using std::max; }
+#include <objidl.h>
+#pragma warning(push, 3)
+#include <gdiplus.h>
+#pragma warning(pop)
+
+namespace vrpanel {
+namespace {
+using namespace Gdiplus;
+struct Skin {
+    bool ok{};
+    ULONG_PTR token{};
+    std::unique_ptr<Bitmap> bg, header, normal, hover, selected, accent, controllers;
+    std::unique_ptr<Bitmap> icon[10];
+};
+Skin& skin = *new Skin;   // process lifetime (no GDI+ shutdown under the loader lock)
+enum Icon { IWalk, ITurn, ISnap, IEye, IScreen, IRecentre, ISharpen, IVignette, IControls, IReset };
+const wchar_t* const kIconNames[10] = {L"walk", L"turn", L"snap", L"eye", L"screen", L"recentre", L"sharpen", L"vignette", L"controls", L"reset"};
+
+std::unique_ptr<Bitmap> LoadPng(const std::wstring& dir, const wchar_t* name)
+{
+    std::unique_ptr<Bitmap> b(Bitmap::FromFile((dir + L"\\" + name).c_str()));
+    if (!b || b->GetLastStatus() != Ok || !b->GetWidth()) return nullptr;
+    return b;
+}
+
+const Color kGold(255, 240, 205, 140), kTextC(255, 242, 234, 218), kInfoC(255, 232, 202, 145), kWarnC(255, 240, 168, 92);
+const Color kDimC(255, 140, 134, 118), kShadow(170, 0, 0, 0);
+
+RectF RF(const RECT& r) { return RectF(static_cast<REAL>(r.left), static_cast<REAL>(r.top), static_cast<REAL>(r.right - r.left), static_cast<REAL>(r.bottom - r.top)); }
+
+// 9-slice: the corners keep their shape (scaled by `corner` / source corner), the edges and centre stretch.
+void Nine(Graphics& g, Bitmap* b, const RECT& r, float srcCorner, float corner, float alpha = 1.f)
+{
+    if (!b) return;
+    const float sw = static_cast<float>(b->GetWidth()), sh = static_cast<float>(b->GetHeight());
+    const float dw = static_cast<float>(r.right - r.left), dh = static_cast<float>(r.bottom - r.top);
+    corner = std::min({corner, dw / 2, dh / 2});
+    srcCorner = std::min({srcCorner, sw / 2, sh / 2});
+    const float sx[4] = {0, srcCorner, sw - srcCorner, sw}, sy[4] = {0, srcCorner, sh - srcCorner, sh};
+    const float dx[4] = {static_cast<float>(r.left), r.left + corner, r.right - corner, static_cast<float>(r.right)};
+    const float dy[4] = {static_cast<float>(r.top), r.top + corner, r.bottom - corner, static_cast<float>(r.bottom)};
+    ImageAttributes ia;
+    ia.SetWrapMode(WrapModeTileFlipXY);
+    if (alpha < 1.f) {
+        ColorMatrix cm = {{{1, 0, 0, 0, 0}, {0, 1, 0, 0, 0}, {0, 0, 1, 0, 0}, {0, 0, 0, alpha, 0}, {0, 0, 0, 0, 1}}};
+        ia.SetColorMatrix(&cm);
+    }
+    for (int j = 0; j < 3; ++j)
+        for (int i = 0; i < 3; ++i) {
+            if (dx[i + 1] <= dx[i] || dy[j + 1] <= dy[j]) continue;
+            g.DrawImage(b, RectF(dx[i], dy[j], dx[i + 1] - dx[i], dy[j + 1] - dy[j]), sx[i], sy[j], sx[i + 1] - sx[i], sy[j + 1] - sy[j], UnitPixel, &ia);
+        }
+}
+
+void Txt(Graphics& g, const wchar_t* text, const RectF& r, float size, bool bold, const Color& c, StringAlignment align, bool serif = false)
+{
+    FontFamily family(serif ? L"Georgia" : L"Segoe UI");
+    Font font(&family, size, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
+    StringFormat f;
+    f.SetAlignment(align);
+    f.SetLineAlignment(StringAlignmentCenter);
+    f.SetTrimming(StringTrimmingEllipsisCharacter);
+    f.SetFormatFlags(StringFormatFlagsNoWrap);
+    SolidBrush shadow(kShadow), brush(c);
+    RectF s = r; s.Offset(2, 2);
+    g.DrawString(text, -1, &font, s, &f, &shadow);
+    g.DrawString(text, -1, &font, r, &f, &brush);
+}
+
+void IconAt(Graphics& g, int icon, float x, float y, float size, float alpha = 1.f)
+{
+    Bitmap* b = skin.icon[icon].get();
+    if (!b) return;
+    ImageAttributes ia;
+    ColorMatrix cm = {{{1, 0, 0, 0, 0}, {0, 1, 0, 0, 0}, {0, 0, 1, 0, 0}, {0, 0, 0, alpha, 0}, {0, 0, 0, 0, 1}}};
+    ia.SetColorMatrix(&cm);
+    g.DrawImage(b, RectF(x, y, size, size), 0, 0, static_cast<REAL>(b->GetWidth()), static_cast<REAL>(b->GetHeight()), UnitPixel, &ia);
+}
+
+// Label with an icon in front (icon -1: none).
+void Label(Graphics& g, const RECT& r, const wchar_t* text, int icon, const Color& c)
+{
+    float x = static_cast<float>(r.left);
+    const float h = static_cast<float>(r.bottom - r.top);
+    if (icon >= 0 && skin.icon[icon]) { IconAt(g, icon, x - 6, r.top + (h - 40) / 2, 40, c.GetValue() == kDimC.GetValue() ? 0.5f : 1.f); x += 42; }
+    Txt(g, text, RectF(x, static_cast<REAL>(r.top), r.right - x, h), 30, false, c, StringAlignmentNear);
+}
+
+void Btn(Graphics& g, const RECT& r, const wchar_t* name, bool selected, bool hovered, float size = 32, bool disabled = false)
+{
+    if (disabled) Nine(g, skin.normal.get(), r, 60, 16, 0.45f);
+    else Nine(g, selected ? skin.selected.get() : hovered ? skin.hover.get() : skin.normal.get(), r, selected ? 70.f : hovered ? 90.f : 60.f, selected || hovered ? 20.f : 16.f);
+    Txt(g, name, RF(r), size, selected, disabled ? kDimC : selected ? Color(255, 255, 238, 200) : kTextC, StringAlignmentCenter);
+}
+
+void Accent(Graphics& g, const RECT& r, const wchar_t* name, bool hovered)
+{
+    Nine(g, skin.accent.get(), r, 110, 26, hovered ? 1.f : 0.85f);
+    Txt(g, name, RF(r), 34, true, Color(255, 255, 244, 220), StringAlignmentCenter, true);
+}
+
+void Slide(Graphics& g, const RECT& bar, int value, int hover, int first)
+{
+    Nine(g, skin.normal.get(), bar, 60, 16);
+    const int chosen = value < 50 ? 0 : (value - 50) / 10;
+    for (int i = 0; i < kSliderCells; ++i) {
+        RECT c = Cell(bar, i);
+        InflateRect(&c, -4, -14);
+        const bool filled = i <= chosen, hovered = hover == first + i;
+        SolidBrush b(hovered ? Color(255, 255, 236, 190) : i == chosen ? Color(255, 250, 210, 130) : filled ? Color(255, 176, 128, 60) : Color(200, 48, 44, 32));
+        g.FillRectangle(&b, RF(c));
+    }
+    RECT mark = Cell(bar, 5);   // 100 %
+    SolidBrush mb(Color(255, 255, 250, 235));
+    g.FillRectangle(&mb, RectF((mark.left + mark.right) / 2.f - 2, mark.top + 4.f, 4, 8));
+}
+
+void ControlsPage(Graphics& g)
+{
+    Txt(g, L"Controls", RectF(40, 92, 1072, 48), 40, true, kGold, StringAlignmentNear, true);
+    if (Bitmap* c = skin.controllers.get()) {
+        const float h = 300, w = h * c->GetWidth() / c->GetHeight();
+        g.DrawImage(c, RectF((Width - w) / 2, 140, w, h));
+    }
+    struct Row { const wchar_t* input; const wchar_t* action; };
+    const Row rows[] = {
+        {L"Left stick", L"Walk (direction: Walk direction setting)"},
+        {L"Right stick", L"Turn (smooth, or steps when Snap turn is on)"},
+        {L"Right / left trigger", L"Interact"},
+        {L"Left trigger + right stick", L"Tilt (resonance)"},
+        {L"Cross  [A]", L"Walk faster"},
+        {L"Circle  [B]", L"Back"},
+        {L"Triangle  [Y]", L"Pause menu (this panel sits under it)"},
+        {L"L3 + R3 (press both sticks)", L"Recentre the view"},
+        {L"Right controller in menus", L"Point the laser, right trigger clicks"},
+        {L"", L""},
+    };
+    for (int i = 0; i < 10; ++i) {
+        const float x = i < 5 ? 48.f : 600.f, y = 452.f + (i % 5) * 74.f;
+        Txt(g, rows[i].input, RectF(x, y, 520, 34), 26, true, kGold, StringAlignmentNear);
+        Txt(g, rows[i].action, RectF(x, y + 32, 520, 34), 24, false, kTextC, StringAlignmentNear);
+    }
+}
+}
+
+bool LoadSkin(const std::wstring& dir)
+{
+    if (!skin.token) {
+        GdiplusStartupInput input;
+        if (GdiplusStartup(&skin.token, &input, nullptr) != Ok) return false;
+    }
+    skin.bg = LoadPng(dir, L"panel_bg.png");
+    skin.header = LoadPng(dir, L"header.png");
+    skin.normal = LoadPng(dir, L"button_normal.png");
+    skin.hover = LoadPng(dir, L"button_hover.png");
+    skin.selected = LoadPng(dir, L"button_selected.png");
+    skin.accent = LoadPng(dir, L"button_accent.png");
+    skin.controllers = LoadPng(dir, L"controllers.png");
+    for (int i = 0; i < 10; ++i) skin.icon[i] = LoadPng(dir, (std::wstring(L"icon_") + kIconNames[i] + L".png").c_str());
+    skin.ok = skin.bg && skin.header && skin.normal && skin.hover && skin.selected && skin.accent;
+    return skin.ok;
+}
+
+bool SkinLoaded() { return skin.ok; }
+
+bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
+{
+    if (!skin.ok) return false;
+    Bitmap canvas(Width, ExpandedHeight, PixelFormat32bppPARGB);
+    {
+        Graphics g(&canvas);
+        g.Clear(Color(0, 0, 0, 0));
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+        g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+
+        Nine(g, skin.header.get(), kHeader, 60, 26, m.hover == Header ? 1.f : 0.92f);
+        Txt(g, m.expanded ? L"VR Settings   \x25B2" : L"VR Settings   \x25BC", RF(kHeader), 38, true, m.hover == Header ? Color(255, 255, 236, 190) : kGold,
+            StringAlignmentCenter, true);
+        if (m.expanded) {
+            g.DrawImage(skin.bg.get(), RF(kBody));
+            { SolidBrush dim(Color(56, 0, 0, 0)); g.FillRectangle(&dim, RF(kBody)); }   // readability over the bright sky
+            if (m.controls) {
+                ControlsPage(g);
+                Accent(g, kControlsBox, L"Back to settings", m.hover == Controls);
+            } else {
+                wchar_t value[96];
+                Label(g, kAimLabel, L"Walk direction (left stick):", IWalk, kTextC);
+                const wchar_t* names[2] = {L"Game", L"Head"};
+                for (int i = 0; i < 2; ++i) Btn(g, kOptions[i].r, names[i], AimModeOf(kOptions[i].element) == m.aimMode, m.hover == kOptions[i].element, 34);
+                const wchar_t* footer = m.active == m.aimMode ? L"Active now." : m.active == 0 ? L"Not available yet \x2013 walking follows the game for now." : L"Switching\x2026";
+                Txt(g, footer, RF(kFooter), 24, false, m.active == m.aimMode ? kInfoC : kWarnC, StringAlignmentNear);
+
+                swprintf_s(value, L"Walk speed: %d %%%s", m.walkSpeed, m.walkSpeed == 100 ? L" (game)" : L"");
+                Label(g, kSpeedLabel, value, IWalk, kTextC);
+                Slide(g, kSpeedBar, m.walkSpeed, m.hover, SpeedFirst);
+
+                Label(g, kSnapLabel, L"Snap turn (right stick):", ISnap, kTextC);
+                const wchar_t* snames[4] = {L"Off", L"30\x00B0", L"45\x00B0", L"60\x00B0"};
+                for (int i = 0; i < 4; ++i) Btn(g, kSnap[i].r, snames[i], SnapOf(kSnap[i].element) == m.snapDeg, m.hover == kSnap[i].element);
+
+                swprintf_s(value, L"Smooth turn speed: %d %%%s", m.turnSpeed, m.turnSpeed == 100 ? L" (game)" : L"");
+                Label(g, kTurnLabel, value, ITurn, m.snapDeg ? kDimC : kTextC);
+                Slide(g, kTurnBar, m.turnSpeed, m.hover, TurnFirst);
+
+                Label(g, kFoveaLabel, L"Foveated rendering:", IEye, m.foveaAvailable ? kTextC : kDimC);
+                const wchar_t* fnames[3] = {L"Off", L"Fixed", L"Eye tracked"};
+                for (int i = 0; i < 3; ++i)
+                    Btn(g, kFovea[i].r, fnames[i], m.foveaAvailable && FoveaOf(kFovea[i].element) == m.foveaMode, m.foveaAvailable && m.hover == kFovea[i].element, 30,
+                        !m.foveaAvailable);
+                Txt(g, m.foveaStatus && *m.foveaStatus ? m.foveaStatus : (m.foveaAvailable ? L"" : L"Unavailable"), RF(kFoveaStatus), 24, false,
+                    m.foveaAvailable ? kInfoC : kWarnC, StringAlignmentNear);
+
+                swprintf_s(value, L"Cinema screen size: %d\x00B0", m.screenDeg);
+                Label(g, kScreenLabel, value, IScreen, kTextC);
+                for (int i = 0; i < 4; ++i) {
+                    swprintf_s(value, L"%d\x00B0", vrsettings::ScreenChoices[i]);
+                    Btn(g, kScreen[i].r, value, ScreenOf(kScreen[i].element) == m.screenDeg, m.hover == kScreen[i].element);
+                }
+
+                Label(g, kViewLabel, m.recentred ? L"View: recentred." : L"View (also L3 + R3):", IRecentre, m.recentred ? kInfoC : kTextC);
+                Btn(g, kRecentreBox, L"Recentre view", false, m.hover == Recentre);
+                Txt(g, m.saveStatus ? m.saveStatus : L"", RF(kSaveStatus), 24, false, kInfoC, StringAlignmentNear);
+                RECT reset = kResetBox;
+                Btn(g, reset, L"Reset to defaults", false, m.hover == Reset);
+                if (skin.icon[IReset]) IconAt(g, IReset, reset.left + 24.f, reset.top + (reset.bottom - reset.top - 40) / 2.f, 40);
+
+                if (m.sharpen >= 0) swprintf_s(value, L"Sharpening: %d %%", m.sharpen); else swprintf_s(value, L"Sharpening: game value");
+                Label(g, kSharpLabel, value, ISharpen, kTextC);
+                for (int i = 0; i < 5; ++i) {
+                    if (i == 0) swprintf_s(value, L"Off"); else swprintf_s(value, L"%d", vrsettings::SharpenChoices[i]);
+                    Btn(g, kSharp[i].r, value, SharpenOf(kSharp[i].element) == m.sharpen, m.hover == kSharp[i].element, 28);
+                }
+                Label(g, kVigLabel, L"Comfort vignette (when moving):", IVignette, kTextC);
+                const wchar_t* vnames[3] = {L"Off", L"Low", L"High"};
+                for (int i = 0; i < 3; ++i) Btn(g, kVig[i].r, vnames[i], VignetteOf(kVig[i].element) == m.vignette, m.hover == kVig[i].element);
+                Accent(g, kControlsBox, L"Controls", m.hover == Controls);
+                if (skin.icon[IControls]) IconAt(g, IControls, kControlsBox.left + 360.f, kControlsBox.top + 13.f, 48);
+            }
+        }
+    }
+    // Premultiplied BGRA -> premultiplied RGBA; the panel keeps a little of the world visible (alpha 245 max).
+    rgba.assign(static_cast<size_t>(Width) * ExpandedHeight * 4, 0);
+    BitmapData data{};
+    Rect all(0, 0, Width, ExpandedHeight);
+    if (canvas.LockBits(&all, ImageLockModeRead, PixelFormat32bppPARGB, &data) != Ok) return false;
+    const int rows = Height(m);
+    for (int y = 0; y < rows; ++y) {
+        const auto* src = static_cast<const std::uint8_t*>(data.Scan0) + static_cast<size_t>(y) * data.Stride;
+        for (int x = 0; x < Width; ++x) {
+            const size_t i = (static_cast<size_t>(y) * Width + x) * 4;
+            const std::uint8_t* p = src + x * 4;
+            rgba[i] = static_cast<std::uint8_t>(p[2] * 245 / 255);
+            rgba[i + 1] = static_cast<std::uint8_t>(p[1] * 245 / 255);
+            rgba[i + 2] = static_cast<std::uint8_t>(p[0] * 245 / 255);
+            rgba[i + 3] = static_cast<std::uint8_t>(p[3] * 245 / 255);
+        }
+    }
+    canvas.UnlockBits(&data);
+    return true;
+}
+}

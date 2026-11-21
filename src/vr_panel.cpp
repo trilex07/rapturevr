@@ -1,5 +1,6 @@
 // See vr_panel.h.
 #include "vr_panel.h"
+#include "vr_panel_layout.h"
 #include "vr_settings.h"
 #include <Windows.h>
 #include <cstdio>
@@ -7,43 +8,6 @@
 
 namespace vrpanel {
 namespace {
-struct Box { int element; RECT r; };
-// Two columns: left x 16..568 (locomotion), right x 584..1136 (view and settings file).
-// Walking direction: only "Game" and "Head" (user after e31-hmd2; VrAimMode=2 stays reachable through the INI).
-const Box kOptions[2] = {{OptGame, {16, 150, 284, 232}}, {OptHead, {300, 150, 568, 232}}};
-const RECT kHeader{0, 0, Width, HeaderHeight};
-const RECT kBody{0, HeaderHeight + 6, Width, ExpandedHeight};
-const RECT kAimLabel{28, 96, 556, 144};
-const RECT kFooter{28, 238, 556, 282};
-const RECT kSpeedLabel{28, 292, 556, 340};
-const RECT kSpeedBar{16, 346, 568, 416};
-const RECT kSnapLabel{28, 426, 556, 474};
-const Box kSnap[4] = {{SnapOff, {16, 480, 145, 554}}, {Snap30, {157, 480, 286, 554}}, {Snap45, {298, 480, 427, 554}}, {Snap60, {439, 480, 568, 554}}};
-const RECT kTurnLabel{28, 564, 556, 612};
-const RECT kTurnBar{16, 618, 568, 688};
-const RECT kFoveaLabel{596, 96, 1124, 144};
-const Box kFovea[3] = {{FovOff, {584, 150, 760, 232}}, {FovFixed, {772, 150, 948, 232}}, {FovEye, {960, 150, 1136, 232}}};
-const RECT kFoveaStatus{596, 238, 1124, 282};
-const RECT kScreenLabel{596, 292, 1124, 340};
-const Box kScreen[4] = {{ScreenFirst, {584, 346, 713, 416}}, {ScreenFirst + 1, {725, 346, 854, 416}},
-                        {ScreenFirst + 2, {866, 346, 995, 416}}, {ScreenLast, {1007, 346, 1136, 416}}};
-const RECT kViewLabel{596, 426, 1124, 474};
-const RECT kRecentreBox{584, 480, 1136, 554};
-const RECT kSaveStatus{596, 564, 1124, 612};
-const RECT kResetBox{584, 618, 1136, 688};
-const RECT kSharpLabel{28, 698, 556, 746};
-const Box kSharp[5] = {{SharpFirst, {16, 752, 120, 826}}, {SharpFirst + 1, {128, 752, 232, 826}}, {SharpFirst + 2, {240, 752, 344, 826}},
-                       {SharpFirst + 3, {352, 752, 456, 826}}, {SharpLast, {464, 752, 568, 826}}};
-const RECT kVigLabel{596, 698, 1124, 746};
-const Box kVig[3] = {{VigOff, {584, 752, 762, 826}}, {VigLow, {774, 752, 952, 826}}, {VigHigh, {964, 752, 1136, 826}}};
-const RECT kControlsBox{16, 838, 1136, 912};
-constexpr int kSliderCells = SpeedLast - SpeedFirst + 1;   // 50..200 % in 10 % cells (walk and turn)
-static_assert(TurnLast - TurnFirst + 1 == kSliderCells, "turn slider cells");
-RECT Cell(const RECT& bar, int i)
-{
-    const int w = bar.right - bar.left;
-    return {bar.left + w * i / kSliderCells, bar.top, bar.left + w * (i + 1) / kSliderCells, bar.bottom};
-}
 constexpr COLORREF kKey = RGB(255, 0, 255);   // transparent
 
 bool Inside(const RECT& r, int x, int y) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; }
@@ -252,6 +216,7 @@ ClickResult Click(Model& m, int element)
 
 bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
 {
+    if (SkinLoaded() && RenderSkinned(m, rgba)) return true;   // E045: user art; plain look otherwise
     rgba.assign(static_cast<size_t>(Width) * ExpandedHeight * 4, 0);
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof info.bmiHeader;

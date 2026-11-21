@@ -38,6 +38,12 @@ foreach ($a in $receipt.added) {
     }
     Remove-Item -LiteralPath $a.path -Confirm:$false
 }
+# E045: folders the installer created (panel art); removed only when empty after the files above.
+foreach ($d in @($receipt.createdDirs)) {
+    if ($d -and (Test-Path -LiteralPath $d)) {
+        if (@(Get-ChildItem -LiteralPath $d -Force).Count) { "kept $d (it holds files the installer did not add)" } else { Remove-Item -LiteralPath $d -Confirm:$false }
+    }
+}
 if ($receipt.runtimeLog -and -not $receipt.runtimeLog.existedBefore -and (Test-Path -LiteralPath $receipt.runtimeLog.path)) {
     Remove-Item -LiteralPath $receipt.runtimeLog.path -Confirm:$false
 }

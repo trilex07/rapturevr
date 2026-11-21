@@ -12,7 +12,8 @@ What it does, in this order:
      overwrites a file it did not create).
   2. Writes the receipt (%LOCALAPPDATA%\RaptureVR\install\receipt.json) BEFORE touching anything, with the
      SHA-256 of every file it will change, so an interrupted install is still undone by uninstall.ps1.
-  3. Copies into <game>\Bin64: dinput8.dll (the proxy), openxr_loader.dll, RaptureVR.ini (= the VR profile).
+  3. Copies into <game>\Bin64: dinput8.dll (the proxy), openxr_loader.dll, RaptureVR.ini (= the VR profile), and the
+     VR panel art (assets/ui/*.png, E045) into <game>\Bin64\RaptureVR-ui\ (folder created and removed by uninstall).
   4. Backs up the game's user settings (Saved Games\Rapture\game.cfg) and sets what the headset runner set there:
      windowed (r_fullscreen=0), render size start value, every sys_spec group 1, antialiasing 0, anisotropy 1.
 Diagnostics stay off (they are keys in the profile). The focus pause, timer, AA hold etc. are profile keys too.
@@ -74,6 +75,10 @@ $targets = [ordered]@{
     ini    = Join-Path $bin 'RaptureVR.ini'
 }
 $log = Join-Path $bin 'RaptureVR.log'
+# E045: VR panel art (optional; the panel keeps its plain look without it).
+$uiDir = Join-Path $bin 'RaptureVR-ui'
+$uiArt = @(Get-ChildItem -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'assets\ui') -Filter '*.png' -File -ErrorAction SilentlyContinue)
+foreach ($f in $uiArt) { $targets["ui:$($f.Name)"] = Join-Path $uiDir $f.Name }
 
 if ($Status) {
     "game root:      $GameRoot"
@@ -95,6 +100,8 @@ $sources = [ordered]@{
     loader = Join-Path $BuildDir 'openxr_loader.dll'
     ini    = (Resolve-Path -LiteralPath $Profile).Path
 }
+foreach ($f in $uiArt) { $sources["ui:$($f.Name)"] = $f.FullName }
+if ($uiArt.Count -and (Test-Path -LiteralPath $uiDir)) { throw "Refusing to use existing $uiDir (not created by this installer)." }
 foreach ($k in $sources.Keys) { if (-not (Test-Path -LiteralPath $sources[$k])) { throw "Missing $k source: $($sources[$k])" } }
 foreach ($k in $targets.Keys) { if (Test-Path -LiteralPath $targets[$k]) { throw "Refusing to overwrite existing $($targets[$k]) (not created by this installer)." } }
 $iniText = [IO.File]::ReadAllText($sources.ini)
@@ -113,7 +120,9 @@ $receipt = [ordered]@{
     added      = @()
     runtimeLog = [ordered]@{ path = $log; existedBefore = (Test-Path -LiteralPath $log) }
     modified   = @()
+    createdDirs = @()
 }
+if ($uiArt.Count) { $receipt.createdDirs += $uiDir }
 foreach ($k in $targets.Keys) { $receipt.added += [ordered]@{ role = $k; path = $targets[$k]; source = $sources[$k]; sha256 = Get-Sha $sources[$k] } }
 $cfgBackup = Join-Path $state "game.cfg.$stamp.orig"
 if (-not $SkipGameCfg) {
@@ -124,6 +133,7 @@ if (-not $SkipGameCfg) {
 # Receipt first: an interrupted install is still undone by uninstall.ps1.
 $receipt | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $receiptPath -Encoding utf8
 
+if ($uiArt.Count) { New-Item -ItemType Directory -Path $uiDir | Out-Null }
 foreach ($k in $targets.Keys) {
     Copy-Item -LiteralPath $sources[$k] -Destination $targets[$k]
     if ((Get-Sha $targets[$k]) -ne (Get-Sha $sources[$k])) { throw "Copy of $k does not match its source; run tools\uninstall.ps1." }

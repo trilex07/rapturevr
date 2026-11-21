@@ -153,6 +153,18 @@ int main(int argc, char** argv)
     vrpanel::Click(loco, vrpanel::Controls);
     CHECK(!loco.controls);
     CHECK(vrpanel::Render(loco, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-comfort.bmp").c_str()));
+    // E045: skinned panel from the repo art (assets/ui), same model states.
+    {
+        const std::filesystem::path art = std::filesystem::path(__FILE__).parent_path().parent_path() / L"assets" / L"ui";
+        CHECK(vrpanel::LoadSkin(art.wstring()) && vrpanel::SkinLoaded());
+        CHECK(vrpanel::Render(loco, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-skin-settings.bmp").c_str()));
+        CHECK(rgba[(size_t(381) * vrpanel::Width + 40) * 4 + 3] > 200);
+        loco.controls = true;
+        CHECK(vrpanel::Render(loco, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-skin-controls.bmp").c_str()));
+        loco.controls = false;
+        vrpanel::Model closed;
+        CHECK(vrpanel::Render(closed, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-skin-collapsed.bmp").c_str()));
+    }
     CHECK(xrvignette::AlphaAt(0, 2.f, 2.f) == 0 && xrvignette::AlphaAt(1, 0.f, 0.f) == 0 && xrvignette::AlphaAt(2, 0.3f, 0.f) == 0);
     CHECK(xrvignette::AlphaAt(1, 1.8f, 0.f) > 150 && xrvignette::AlphaAt(2, 1.8f, 0.f) > xrvignette::AlphaAt(1, 1.8f, 0.f));
     vrsettings::SetWalkSpeedPercent(400);
