@@ -1,0 +1,15 @@
+# E057 standard sim script: seconds after the scene is stable -> xrsim command.
+# 0-38 s: the run's own pace (turbo = cost at full clocks; read the gpu-prof windows ending 15-38 s after scene start).
+# 40 s: 90 Hz pacing for the flicker sequences (comparable frame-to-frame time step in every run).
+40 pace free
+44 raw 768 only
+45 capture tag static
+46 capture next 24
+50 capture tag yaw
+51 head to 0 1.6 0 6 0 0 3000
+51.5 capture next 24
+56 raw off
+57 capture size 1336 1364
+57.5 capture tag full
+58 shot full
+60 head to 0 1.6 0 0 0 0 500

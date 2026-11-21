@@ -39,6 +39,9 @@ int main()
     const std::array sources{left.Get(), right.Get()};
     if (gfx::CopyStereoPair(context.Get(), sources, {outLeft.Get(), badRight.Get()}) != gfx::EyeCopyResult::DifferentLayout ||
         pixel(outLeft.Get()) != 0xff00ff00) { puts("Rejected pair partially copied"); return 1; }
+    // E057: validate-only (the FXAA pass writes the destinations): accepted, nothing copied.
+    if (gfx::CopyStereoPair(context.Get(), sources, {outLeft.Get(), outRight.Get()}, false) != gfx::EyeCopyResult::Copied ||
+        pixel(outLeft.Get()) != 0xff00ff00) { puts("Validate-only pair copied"); return 1; }
     if (gfx::CopyStereoPair(context.Get(), {left.Get(), left.Get()}, {outLeft.Get(), outRight.Get()}) !=
         gfx::EyeCopyResult::AliasedPair) return 1;
     ComPtr<ID3D11RenderTargetView> bound;

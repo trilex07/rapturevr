@@ -29,6 +29,7 @@
 #include "di_mouse.h"
 #endif
 #include "foveation.h"
+#include "gpu_prof.h"
 #include "window_size.h"
 #include "render_size.h"
 #include <cstdarg>
@@ -647,6 +648,8 @@ void Diagnose()
                 fputs("di-mouse: armed (hooks the game's system mouse at IDirectInput8::CreateDevice)\n", file);
             }
             if (xrScreen) xrdiag::Enable(logPath);
+            // E057: per-phase GPU/CPU frame profile (lab measurement; default off).
+            if (!safeMode && GetPrivateProfileIntW(L"RaptureVR", L"GpuProfile", 0, ini.c_str()) != 0) gpuprof::Arm(logPath);
             // E030: tracked controllers (PSVR2 Sense via SteamVR) as the game's pad. Needs PadLog.
             if (xrScreen && GetPrivateProfileIntW(L"RaptureVR", L"XrPad", 0, ini.c_str())) {
                 xrdiag::EnablePad(true);

@@ -16,7 +16,8 @@ bool Supported(const D3D11_TEXTURE2D_DESC& d)
 }
 EyeCopyResult CopyStereoPair(ID3D11DeviceContext* context,
     const std::array<ID3D11Texture2D*, 2>& source,
-    const std::array<ID3D11Texture2D*, 2>& destination)
+    const std::array<ID3D11Texture2D*, 2>& destination,
+    bool queueCopies)
 {
     if (!context || !source[0] || !source[1] || !destination[0] || !destination[1]) return EyeCopyResult::MissingInput;
     if (context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return EyeCopyResult::RequiresImmediateContext;
@@ -42,7 +43,7 @@ EyeCopyResult CopyStereoPair(ID3D11DeviceContext* context,
         if (!Supported(from) || !Supported(to)) return EyeCopyResult::UnsupportedTexture;
         if (from.Width != to.Width || from.Height != to.Height) return EyeCopyResult::DifferentLayout;
     }
-    for (unsigned eye = 0; eye < 2; ++eye) context->CopyResource(destination[eye], source[eye]);
+    if (queueCopies) for (unsigned eye = 0; eye < 2; ++eye) context->CopyResource(destination[eye], source[eye]);
     return EyeCopyResult::Copied;
 }
 }

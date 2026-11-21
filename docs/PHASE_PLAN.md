@@ -52,6 +52,7 @@ Mode: agentic | Gate: hard for camera/stereo acceptance | Stage 0 passed for key
 - Shared machine: take `C:/Users/Trilex/vr-test-coordination/20261110/lab-lock.py` before any game launch or desktop control, release right after.
 
 Full conversion requires repeated engine and headset validation; this is a multi-session project, potentially weeks or months, not a completed VR mod after the bootstrap.
+- 2026-11-22, E057 (Phase 4, L1 + L2 simulator, no headset): VR emulation without the headset (`tools/xrsim`, PSVR2-shaped OpenXR runtime; `XrRuntimeJson`, `tools/sim-run.ps1`) and a per-phase GPU profile (`GpuProfile`). At SteamVR 100 % (2672x2728) the GPU needs 13.4–15.5 ms (GPU-bound; eye0 7.0, eye1+post 5.7, engine desktop compositor 1.2–1.6, FXAA 0.2). Flicker: engine sharpening is the largest factor (off: −50…−70 % flickering pixels), then foliage alpha test, shadow jitter, LOD switches; FXAA no temporal benefit; SMAA in stereo still gives uniform eyes. Profile now `VrSharpening=0`, `r_ShadowJittering 0`, no pair copy before FXAA; `XrSkipDesktopCompositor` measured without gain (opt-in off); new profile: −80…−95 % flickering pixels (L2). `docs/PERF_FLICKER_STUDY.md`. **L4 check pending (user without headset for now).**
 
 ## Phase 0 — Documentation, fingerprint and reversible entry
 **How this serves the primary goal:** establishes a stable base so future VR features can be evaluated without confusing loader faults with rendering faults.

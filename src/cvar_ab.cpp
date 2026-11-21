@@ -41,12 +41,15 @@ void SetI(void* var, int v) { using Fn = void(__fastcall*)(void*, int); reinterp
 // ICVar::Set(float) at +0x40, confirmed by read-back on cl_fov (E023 e23-vr6).
 void SetF(void* var, float v) { using Fn = void(__fastcall*)(void*, float); reinterpret_cast<Fn>((*reinterpret_cast<void***>(var))[0x40 / 8])(var, v); }
 
+bool captureAfterStep = true;   // E057: CvarAbCapture=0 = no eye capture after a step (in-run perf A/B, no readback stall)
+int maxSteps = 32;
+
 DWORD WINAPI Poll(LPVOID)
 {
     wchar_t local[MAX_PATH]{};
     if (!GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)) return 0;
     const auto request = std::filesystem::path(local) / L"RaptureVR" / L"captures" / (L"cvarab-" + std::to_wstring(GetCurrentProcessId()) + L".req");
-    for (int steps = 0; steps < 32;) {
+    for (int steps = 0; steps < maxSteps;) {
         Sleep(200);
         std::error_code error;
         if (!std::filesystem::exists(request, error)) continue;
@@ -75,6 +78,7 @@ DWORD WINAPI Poll(LPVOID)
         const float after = GetF(var);
         Log("cvarab: %s %g -> %g (requested %d)%s tick=%llu\n", name, before, after, value,
             after == static_cast<float>(value) ? "" : " NOT applied", GetTickCount64());
+        if (!captureAfterStep) continue;
         Sleep(1500);   // let the change reach the rendered frames
 #ifdef RAPTURE_OPENXR
         xrdiag::RequestCapture();
@@ -200,6 +204,9 @@ void HoldAntialiasingOff(const std::filesystem::path& log, int maxGraphicsSpec, 
 void Arm(const std::filesystem::path& log)
 {
     logPath = log;
+    const auto ini = log.parent_path() / L"RaptureVR.ini";
+    captureAfterStep = GetPrivateProfileIntW(L"RaptureVR", L"CvarAbCapture", 1, ini.c_str()) != 0;
+    if (!captureAfterStep) maxSteps = 256;
     if (HANDLE thread = CreateThread(nullptr, 0, Poll, nullptr, 0, nullptr)) {
         CloseHandle(thread);
         Log("cvarab: armed; waiting for request files\n");

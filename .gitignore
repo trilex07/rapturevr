@@ -3,3 +3,5 @@
 /test-output/
 __pycache__/
 *.pyc
+/build-e57/
+/build-xrsim/

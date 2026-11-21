@@ -6,6 +6,7 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include "xr_screen.h"
+#include "gpu_prof.h"
 #include "gpu_eye_copy.h"
 #include "gfx_probe.h"
 #include "vr_camera.h"
@@ -90,6 +91,9 @@ struct State {
     // E041: what each XR frame showed. 0 projection layer (head-tracked eyes), 1 cinema screen with an engine stereo
     // scene (no head-tracked eyes: cutscene, not tracking yet), 2 cinema screen without a 3D scene this frame (menu,
     // splash, loading card, video), 3 no eye textures.
+    bool skipDesk{};              // E057 XrSkipDesktopCompositor=1 (needs XrMirrorLeftEye=1 and the prompt draw client)
+    std::atomic<void*> deskShader{};
+    bool copyBeforeAa{};          // E057 XrCopyBeforeAa=1: copy the pair before FXAA (old order); default 0 = FXAA writes
     bool mirrorLeft{};            // E056 XrMirrorLeftEye=1: the desktop window shows the left eye instead of the SBS frame
     bool mirrorRefused{};
     bool flatMono{};              // XrScreenFlatMono=1: class-2 frames show the left eye image in both eyes
@@ -402,6 +406,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
     XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};
     if (!Ok(state.BeginFrame(state.session,&begin),"begin frame")) return;
     step(1);
+    gpuprof::Stamp(context,gpuprof::AfterWait);
     // Phase 3: the pose/FOV each eye was rendered with (vr_camera matched them); E041 frame class.
     XrPosef renderedPose[2]{}; XrFovf renderedFov[2]{}; bool renderedOk[2]{};
     if (state.projection) vrcam::TakeRenderedViews(renderedPose,renderedFov,renderedOk);
@@ -425,11 +430,18 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
     step(2);
     if (copied) {
         fovea::DrawGazeMarker(context,sources[0],sources[1]);   // D027 check aid (FoveationGazeMarker=1)
+        // E057: with FXAA on, the pair copy was overwritten by the FXAA pass (0.085 ms GPU at 2672x2728, L2 e57-base2):
+        // validate only and copy an eye only where FXAA refuses it. XrCopyBeforeAa=1 = old order (copy, then FXAA).
+        const bool aaWrites=vrsettings::AntiAliasing()==1 && !state.copyBeforeAa;
         copied=gfx::CopyStereoPair(context,sources,
-            {state.images[0][index[0]].texture,state.images[1][index[1]].texture})==gfx::EyeCopyResult::Copied;
+            {state.images[0][index[0]].texture,state.images[1][index[1]].texture},!aaWrites)==gfx::EyeCopyResult::Copied;
+        gpuprof::Stamp(context,gpuprof::AfterCopy);
         if (!copied) Log("xr-screen: pair copy rejected; submitting no layers\n");
         else if (vrsettings::AntiAliasing() == 1) {   // E052: FXAA over the copied eyes (falls back to the plain copy)
-            for (unsigned eye=0;eye<2;++eye) eyeaa::Apply(context,sources[eye],state.images[eye][index[eye]].texture);
+            for (unsigned eye=0;eye<2;++eye)
+                if (!eyeaa::Apply(context,sources[eye],state.images[eye][index[eye]].texture) && aaWrites)
+                    context->CopyResource(state.images[eye][index[eye]].texture,sources[eye]);
+            gpuprof::Stamp(context,gpuprof::AfterAa);
         }
         else if (cls==2 && state.flatMono) {
             // E041: no 3D scene this frame (menu, splash, loading card, video): the picture is 2D, so both eyes get the
@@ -533,6 +545,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
     }
     if (Ok(state.EndFrame(state.session,&end),"end frame") && copied) ++state.submitted; else ++state.skipped;
     step(4);
+    gpuprof::Stamp(context,gpuprof::AfterSubmit);
     state.lastSubmitEnd=mark;
     const DWORD now=GetTickCount();
     if (!state.lastReport) state.lastReport=now;
@@ -612,6 +625,20 @@ void Enable(const std::filesystem::path& log) {
     state.relearn=GetPrivateProfileIntW(L"RaptureVR",L"XrFollowCompositor",0,ini.c_str())!=0;
     state.flatMono=GetPrivateProfileIntW(L"RaptureVR",L"XrScreenFlatMono",0,ini.c_str())!=0;
     state.mirrorLeft=GetPrivateProfileIntW(L"RaptureVR",L"XrMirrorLeftEye",0,ini.c_str())!=0;
+    state.copyBeforeAa=GetPrivateProfileIntW(L"RaptureVR",L"XrCopyBeforeAa",0,ini.c_str())!=0;
+    state.skipDesk=GetPrivateProfileIntW(L"RaptureVR",L"XrSkipDesktopCompositor",0,ini.c_str())!=0;
+    // E057 lab: XrRuntimeJson=<absolute manifest path> selects another OpenXR runtime for this process
+    // only (the simulated PSVR2 runtime tools/xrsim), by setting XR_RUNTIME_JSON before the loader is used.
+    // A Steam start cannot carry an environment variable; empty (default) = the system's active runtime.
+    {
+        wchar_t runtime[MAX_PATH]{};
+        GetPrivateProfileStringW(L"RaptureVR",L"XrRuntimeJson",L"",runtime,MAX_PATH,ini.c_str());
+        if (runtime[0]) {
+            const bool exists=GetFileAttributesW(runtime)!=INVALID_FILE_ATTRIBUTES;
+            if (exists) SetEnvironmentVariableW(L"XR_RUNTIME_JSON",runtime);
+            Log("xr-screen: XrRuntimeJson %ls %s\n",runtime,exists?"set for this process":"missing - system runtime kept");
+        }
+    }
 }
 void Present(IDXGISwapChain* chain)
 {
@@ -628,6 +655,9 @@ void Present(IDXGISwapChain* chain)
         if (SUCCEEDED(chain->GetDesc(&chainDesc)) && chainDesc.OutputWindow) { xrlaser::SetWindow(chainDesc.OutputWindow); state.windowSent=true; }
     }
     ComPtr<ID3D11DeviceContext> context; device->GetImmediateContext(&context);
+    // E057 profile: Present entered; the frame closes on every return path below.
+    gpuprof::Stamp(context.Get(),gpuprof::PresentEntry);
+    struct ProfEnd { ID3D11DeviceContext* c; ~ProfEnd() { gpuprof::Stamp(c,gpuprof::AfterMirror); gpuprof::FrameEnd(c); } } profEnd{context.Get()};
     ComPtr<ID3D11PixelShader> shader; context->PSGetShader(&shader,nullptr,nullptr);
     bool foreign=state.compositor && shader.Get()!=state.compositor.Get();
     for (const auto& known:state.alsoCompositor) if (foreign && known && known.Get()==shader.Get()) foreign=false;
@@ -763,10 +793,16 @@ void Present(IDXGISwapChain* chain)
                 const D3D11_BOX box{sx,sy,0,sx+vw,sy+vh,1};
                 context->CopySubresourceRegion(back.Get(),0,static_cast<UINT>(visible.left),static_cast<UINT>(visible.top),0,eyes[0].Get(),0,&box);
             }
+            // E057: from now on the engine's own compositor draw may be skipped (this blit replaces its picture).
+            if (state.skipDesk && scaled && !state.deskShader.load() && state.compositor) {
+                state.deskShader.store(state.compositor.Get());
+                Log("xr-screen: engine desktop compositor %p skipped from now on (XrSkipDesktopCompositor, E057)\n",static_cast<void*>(state.compositor.Get()));
+            }
             static bool logged{};
             if (!logged) { logged=true; Log("xr-screen: desktop mirror = left eye %ux%u %s into visible %ux%u at %ld,%ld (XrMirrorLeftEye, E056)\n",desc[0].Width,desc[0].Height,scaled?"scaled":"1:1 centre crop",vw,vh,visible.left,visible.top); }
         } else {
             state.mirrorRefused=true;
+            state.deskShader.store(nullptr);
             Log("xr-screen: desktop mirror refused (back buffer fmt=%d samples=%u); side-by-side frame kept\n",static_cast<int>(backDesc.Format),backDesc.SampleDesc.Count);
         }
     }
@@ -774,6 +810,7 @@ void Present(IDXGISwapChain* chain)
 }
 
 namespace xrdiag {
+void* DesktopCompositorToSkip() { return state.deskShader.load(std::memory_order_relaxed); }
 // E043: the GPU guard compares gameplay frames with the headset rate, not a fixed 90.
 double DisplayHz() { const XrTime p = state.period.load(); return p > 0 ? 1e9 / static_cast<double>(p) : 0.0; }
 }

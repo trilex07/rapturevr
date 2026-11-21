@@ -10,7 +10,9 @@ enum class EyeCopyResult { Copied, MissingInput, RequiresImmediateContext, Alias
 // Validates the entire pair before queuing either copy. Changes no pipeline state,
 // performs no CPU readback/flush/wait, and never repeats an old eye on failure.
 // XR frame/swapchain/fence ownership and colour calibration belong to the caller.
+// queueCopies=false (E057): validate only; the caller writes the destinations itself (FXAA pass).
 EyeCopyResult CopyStereoPair(ID3D11DeviceContext* context,
     const std::array<ID3D11Texture2D*, 2>& source,
-    const std::array<ID3D11Texture2D*, 2>& destination);
+    const std::array<ID3D11Texture2D*, 2>& destination,
+    bool queueCopies = true);
 }

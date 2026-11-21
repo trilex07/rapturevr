@@ -1,5 +1,6 @@
 // See foveation.h.
 #include "foveation.h"
+#include "gpu_prof.h"
 #include "fovea_math.h"
 #include "vr_settings.h"
 #include <Windows.h>
@@ -333,6 +334,14 @@ void OnTargets(ID3D11DeviceContext* context, unsigned count, ID3D11RenderTargetV
     // Menus / pause: the cameras match only one eye (E035 hmd1, eyeFrames 0/N) and the frame shows UI text on the
     // cinema screen. Foveation only after a frame that matched both eyes.
     if (!s.stereoFrame) { Reset(); return; }
+    if (gpuprof::Enabled() && s.eye >= 0) {   // E057 profile: eye 0 / eye 1 scene starts
+        D3D11_TEXTURE2D_DESC pd{}; std::uintptr_t pid{};
+        const bool pc = count && views && TextureOf(views[0], pd, pid);
+        if ((pc || TextureOf(depth, pd, pid)) && SceneSized(pd.Width, pd.Height, s.sceneW, s.sceneH) && pid != s.backBuffer)
+            gpuprof::Stamp(context, s.eye == 0 ? gpuprof::SceneStart : gpuprof::Eye1Start);
+        else if (pc && pid == s.backBuffer && s.eye == 1)
+            gpuprof::Stamp(context, gpuprof::BackBufferBind);
+    }
     if (!mode && !s.timing) return;   // off and not measuring: nothing to do
     D3D11_TEXTURE2D_DESC desc{};
     std::uintptr_t identity{};

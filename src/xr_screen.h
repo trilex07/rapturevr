@@ -27,6 +27,10 @@ bool CantedAspect(double& aspect);
 #endif
 #include <openxr/openxr.h>
 namespace xrdiag {
+// E057 XrSkipDesktopCompositor=1: the engine's final desktop compositor pixel shader while the left-eye mirror
+// overwrites the whole back buffer anyway (its draw can be skipped: XR takes the eyes from its bound inputs at
+// Present, not from its output). nullptr = do not skip (key off, mirror off/refused, not learned yet).
+void* DesktopCompositorToSkip();
 // Phase 3: views (LOCAL space) for a display time `frames` refresh periods after the last
 // predicted display time. Thread-safe; false before the session runs or when tracking is invalid.
 bool LocateAhead(int frames, XrView out[2]);

@@ -2,6 +2,7 @@
 #include "prompt_draw.h"
 #include "gfx_probe.h"
 #include "xr_icon.h"
+#include "xr_screen.h"
 
 #include <Windows.h>
 #include <d3d11.h>
@@ -51,7 +52,7 @@ ID3D11Resource* targetRes{};
 long framePromptDraws{}, frameAllDraws{};
 int missingFrames{1 << 20}, presentFrames{};
 bool promptOn{};
-long statFrames{}, statPromptFrames{}, statHidden{}, statShows{};
+long statFrames{}, statPromptFrames{}, statHidden{}, statShows{}, statDeskSkipped{};
 DWORD statLast{};
 
 bool IsFillTexture(ID3D11ShaderResourceView* view)
@@ -409,6 +410,13 @@ bool EyeSizedTarget(ID3D11DeviceContext* context)
 bool OnDraw(ID3D11DeviceContext* context, const gfx::DrawCall& call)
 {
     ++frameAllDraws;
+    // E057: the engine's desktop compositor (full-screen 4-vertex draw with the learned compositor shader) is skipped
+    // while the left-eye mirror replaces its picture; its inputs stay bound for xr_screen at Present.
+    if (call.kind == 1 && call.count == 4 && curShader && curShader == xrdiag::DesktopCompositorToSkip()) {
+        if (options.signal) LearnCompositor();
+        ++statDeskSkipped;
+        return true;
+    }
     if (options.signal) NoteOtherHud(context, call);
     if (options.censusEveryMs) Census(context, call);
     if (options.signal) {
@@ -510,9 +518,9 @@ void SignalAtPresent()
     }
     if (!statLast) statLast = now;
     if (now - statLast >= 10000) {
-        Log("prompt-draw: frames=%ld promptFrames=%ld shows=%ld hiddenDraws=%ld prompt=%d\n", statFrames, statPromptFrames, statShows,
-            statHidden, promptOn ? 1 : 0);
-        statFrames = statPromptFrames = statHidden = statShows = 0;
+        Log("prompt-draw: frames=%ld promptFrames=%ld shows=%ld hiddenDraws=%ld prompt=%d deskSkipped=%ld\n", statFrames, statPromptFrames, statShows,
+            statHidden, promptOn ? 1 : 0, statDeskSkipped);
+        statFrames = statPromptFrames = statHidden = statShows = statDeskSkipped = 0;
         statLast = now;
     }
 }
