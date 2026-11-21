@@ -23,6 +23,8 @@ struct Options {
     bool rotation{};      // VrCamera: head orientation on top of the game's yaw, per-eye positions from OpenXR
     bool runtimeFov{};    // VrCameraFov: render each eye with the runtime's FOV (asymmetric unless symmetricFov)
     bool symmetricFov{};  // VrCameraSymmetricFov: smallest symmetric frustum covering the runtime FOV
+    bool cantedFov{};     // E055 VrCameraCanted: per eye a symmetric frustum turned to the centre of that eye's runtime FOV
+                          // (outward on PSVR2); the submitted pose carries the same turn. Overrides symmetricFov.
     bool position{};      // VrCameraPosition: 6DoF head translation
     float worldScale{1};  // VrWorldScale: metres of game world per metre of head motion
     int predictFrames{1}; // VrPredictFrames: frames between the main-thread camera and the frame's display

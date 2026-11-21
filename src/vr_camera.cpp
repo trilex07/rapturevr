@@ -157,7 +157,17 @@ void BuildEye(int eye, std::uint8_t* camera, const std::uint8_t* centre, EyeBuil
     // Head centre = mean of the two views; recentre on the first valid pose (yaw only, keeps the horizon).
     const vrm::V3 p0 = ToV(frameViews[0].pose.position), p1 = ToV(frameViews[1].pose.position);
     const vrm::V3 head{(p0.x + p1.x) / 2, (p0.y + p1.y) / 2, (p0.z + p1.z) / 2};
-    const vrm::Q eyeXr = vrm::Normalize(vrm::Mul(originYawInv, ToQ(view.pose.orientation)));
+    // E055 canted eye: turn the eye about its own axes to the centre of its runtime FOV (yaw -c about +Y, pitch cp about
+    // +X in OpenXR axes); the frustum around the turned axis is then symmetric and only as wide as the lens.
+    vrm::Q cant{1, 0, 0, 0};
+    float cantHw{}, cantHh{};
+    if (options.cantedFov && options.runtimeFov) {
+        const float c = (view.fov.angleLeft + view.fov.angleRight) * 0.5f, cp = (view.fov.angleUp + view.fov.angleDown) * 0.5f;
+        cantHw = (view.fov.angleRight - view.fov.angleLeft) * 0.5f; cantHh = (view.fov.angleUp - view.fov.angleDown) * 0.5f;
+        const vrm::Q yawQ{std::cos(-c * 0.5f), 0, std::sin(-c * 0.5f), 0}, pitchQ{std::cos(cp * 0.5f), std::sin(cp * 0.5f), 0, 0};
+        cant = vrm::Normalize(vrm::Mul(yawQ, pitchQ));
+    }
+    const vrm::Q eyeXr = vrm::Normalize(vrm::Mul(vrm::Mul(originYawInv, ToQ(view.pose.orientation)), cant));
     const vrm::V3 eyePos = ToV(view.pose.position);
     // Position of this eye relative to the anchor, in recentred XR axes.
     const vrm::V3 anchor = options.position ? originPos : head;
@@ -175,7 +185,8 @@ void BuildEye(int eye, std::uint8_t* camera, const std::uint8_t* centre, EyeBuil
     float tl, tr, tu, td;
     if (options.runtimeFov) {
         vrm::Fov f{view.fov.angleLeft, view.fov.angleRight, view.fov.angleUp, view.fov.angleDown};
-        if (options.symmetricFov) f = vrm::SymmetricCover(f);
+        if (options.cantedFov) f = {-cantHw, cantHw, cantHh, -cantHh};
+        else if (options.symmetricFov) f = vrm::SymmetricCover(f);
         tl = std::tan(f.left); tr = std::tan(f.right); tu = std::tan(f.up); td = std::tan(f.down);
     } else {
         tu = std::tan(F(centre, camFov) * 0.5f); td = -tu;
@@ -197,11 +208,15 @@ void BuildEye(int eye, std::uint8_t* camera, const std::uint8_t* centre, EyeBuil
     out.pos[0] = out12[3]; out.pos[1] = out12[7]; out.pos[2] = out12[11];
     // Submitted pose: the tracked view, except that without 6DoF the head is pinned at the anchor it was rendered from.
     out.pose = view.pose;
+    if (options.cantedFov && options.runtimeFov) {   // E055: the submitted orientation carries the same cant
+        const vrm::Q q = vrm::Normalize(vrm::Mul(ToQ(view.pose.orientation), cant));
+        out.pose.orientation = {q.x, q.y, q.z, q.w};
+    }
     if (!options.position) {
         out.pose.position = {originPos.x + (eyePos.x - head.x), originPos.y + (eyePos.y - head.y), originPos.z + (eyePos.z - head.z)};
     }
     out.fov = {std::atan(tl), std::atan(tr), std::atan(tu), std::atan(td)};
-    out.lensFov = options.runtimeFov ? view.fov : out.fov;
+    out.lensFov = options.runtimeFov && !options.cantedFov ? view.fov : out.fov;   // E055: canted = the whole image is lens
 }
 #endif
 

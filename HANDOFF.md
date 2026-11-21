@@ -2,6 +2,9 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 20:00 (2026-11-21) — canted eyes + bounded occlusion staleness installed (E054, E055)
+- VrCameraCanted=1 (eyes turned ~9 deg outward, symmetric frustum = lens width; 2672x2728 at SteamVR 100 %), cl_fov 135, ReadbackNoWait max 2 stale frames. Installed; fusion/comfort of the turned eyes needs the headset. Fallback: VrCameraCanted=0 (+ VrCullFovDegrees=120).
+
 ### Update 19:30 (2026-11-21) — play5 fixes installed (E053)
 - cl_fov 120 for the FOV-aspect eyes (edge pop), panel resolution applied only in gameplay (black after a change in pause), FXAA cache cleared on resize. Installed; not seen in the headset.
 

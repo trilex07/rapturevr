@@ -746,3 +746,19 @@ bool CoverAspect(double& aspect)
     return true;
 }
 }
+
+namespace xrdiag {
+bool CantedAspect(double& aspect)
+{
+    XrView v[2]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+    if (!LocateAhead(0, v)) return false;
+    double halfW = 0, halfH = 0;
+    for (const XrView& e : v) {
+        halfW = (std::max)(halfW, std::tan((static_cast<double>(e.fov.angleRight) - e.fov.angleLeft) * 0.5));
+        halfH = (std::max)(halfH, std::tan((static_cast<double>(e.fov.angleUp) - e.fov.angleDown) * 0.5));
+    }
+    if (!(halfW > 0.1 && halfH > 0.1)) return false;
+    aspect = halfW / halfH;
+    return true;
+}
+}

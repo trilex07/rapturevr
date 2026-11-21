@@ -18,6 +18,8 @@ void WaitTotals(unsigned long long& micros, unsigned long long& frames);
 // E050: width/height of the symmetric cover FOV over both eyes (what vrcam renders with VrCameraSymmetricFov=1);
 // false until views can be located.
 bool CoverAspect(double& aspect);
+// E055: width/height of the canted symmetric frustum (half of each eye's runtime FOV span), the larger over both eyes.
+bool CantedAspect(double& aspect);
 }
 #ifdef RAPTURE_OPENXR
 #ifndef XR_NO_PROTOTYPES

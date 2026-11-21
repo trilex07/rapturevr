@@ -1295,11 +1295,12 @@ struct ReadbackSlot {
     std::vector<unsigned char> copy;
     UINT rowPitch{}, depthPitch{};
     bool valid{}, served{};
+    int staleStreak{};   // E054: consecutive frames served from the copy
 };
 struct ReadbackState {
     bool enabled{};
     ReadbackSlot slots[4];
-    long fresh{}, stale{}, blocked{};
+    long fresh{}, stale{}, blocked{}, forced{};
 } readback;
 
 bool IsOcclusionReadback(ID3D11Resource* resource)
@@ -1351,13 +1352,28 @@ HRESULT STDMETHODCALLTYPE LightMap(ID3D11DeviceContext* self, ID3D11Resource* re
                 slot->rowPitch = mapped->RowPitch;
                 slot->depthPitch = mapped->DepthPitch;
                 slot->valid = true;
+                slot->staleStreak = 0;
                 ++readback.fresh;
+                handled = true;
+            } else if (result == DXGI_ERROR_WAS_STILL_DRAWING && slot->valid && slot->staleStreak >= 2) {
+                // E054: at most two frames from the copy. L4 play5 (115 % resolution): 85 % of the maps were stale and objects
+                // disappeared also in the centre (the occlusion test used depth many frames old). Wait for this one.
+                result = real(self, resource, subresource, type, 0, mapped);
+                if (SUCCEEDED(result) && mapped->pData) {
+                    const size_t bytes = static_cast<size_t>(mapped->RowPitch) * 128;
+                    if (slot->copy.size() != bytes) slot->copy.resize(bytes);
+                    memcpy(slot->copy.data(), mapped->pData, bytes);
+                    slot->rowPitch = mapped->RowPitch; slot->depthPitch = mapped->DepthPitch;
+                }
+                slot->staleStreak = 0;
+                ++readback.forced;
                 handled = true;
             } else if (result == DXGI_ERROR_WAS_STILL_DRAWING && slot->valid) {
                 mapped->pData = slot->copy.data();
                 mapped->RowPitch = slot->rowPitch;
                 mapped->DepthPitch = slot->depthPitch;
                 slot->served = true;
+                ++slot->staleStreak;
                 ++readback.stale;
                 result = S_OK;
                 handled = true;
@@ -1435,8 +1451,8 @@ void MapStatsReport()
         entry = SlowMap{};
     }
     if (readback.enabled) {
-        Log("readback: fresh=%ld stale=%ld blocked=%ld (no-wait occlusion readback)\n", readback.fresh, readback.stale, readback.blocked);
-        readback.fresh = readback.stale = readback.blocked = 0;
+        Log("readback: fresh=%ld stale=%ld blocked=%ld forced=%ld (no-wait occlusion readback, max 2 stale in a row)\n", readback.fresh, readback.stale, readback.blocked, readback.forced);
+        readback.fresh = readback.stale = readback.blocked = readback.forced = 0;
     }
     mapStats.calls = mapStats.slowCalls = 0;
     mapStats.totalMs = mapStats.maxMs = 0;
