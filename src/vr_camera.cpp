@@ -726,12 +726,32 @@ bool TakeSceneFrame()
     return scene;
 }
 
+float takenRot[2][9]{};
+float takenPos[2][3]{};
+bool takenRotOk[2]{};
+
+bool RenderedWorldRotation(float rot[2][9], bool ok[2], float pos[2][3])
+{
+    for (int eye = 0; eye < 2; ++eye) {
+        ok[eye] = takenRotOk[eye]; std::memcpy(rot[eye], takenRot[eye], sizeof takenRot[eye]);
+        if (pos) std::memcpy(pos[eye], takenPos[eye], sizeof takenPos[eye]);
+    }
+    return ok[0] && ok[1];
+}
+
 bool TakeRenderedViews(XrPosef pose[2], XrFovf fov[2], bool ok[2])
 {
     const bool cut = cutscene.load();   // E041: a stale ring entry must not bring the projection layer back
     for (int eye = 0; eye < 2; ++eye) {
         ok[eye] = matchedThisFrame[eye] && !cut;
-        if (ok[eye]) { pose[eye] = matched[eye].pose; fov[eye] = matched[eye].fov; }
+        takenRotOk[eye] = ok[eye];
+        if (ok[eye]) {
+            pose[eye] = matched[eye].pose; fov[eye] = matched[eye].fov;
+            // E063: Cry columns (right, forward, up) -> OpenXR eye axes (x = right, y = up, z = -forward).
+            const float* r = matched[eye].rot;
+            for (int i = 0; i < 3; ++i) { takenRot[eye][i] = r[i]; takenRot[eye][3 + i] = r[6 + i]; takenRot[eye][6 + i] = -r[3 + i]; }
+            std::memcpy(takenPos[eye], matched[eye].pos, sizeof takenPos[eye]);
+        }
         matchedThisFrame[eye] = false;
     }
     if (ok[0] && ok[1]) ++stats.submitted; else if (ok[0] || ok[1]) ++stats.submittedPartial;

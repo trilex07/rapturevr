@@ -96,6 +96,9 @@ std::filesystem::path EnvPath(const wchar_t* name)
 }
 }
 
+namespace { int anisotropy = 0; }
+void SetAnisotropy(int n) { anisotropy = n == 1 || n == 2 || n == 4 || n == 8 || n == 16 ? n : 0; }
+
 std::string Edit(const std::string& text, bool first, int eyeW, int eyeH)
 {
     std::string out = text;
@@ -114,6 +117,12 @@ std::string Edit(const std::string& text, bool first, int eyeW, int eyeH)
     if (eyeW >= 64 && eyeH >= 64) {
         out = Set(out, "r_Width", std::to_string(eyeW).c_str());
         out = Set(out, "r_Height", std::to_string(eyeH).c_str());
+    }
+    // E063: anisotropic filtering is REQUIRE_LEVEL_RELOAD in this engine (Game.log), so it is written here on every start
+    // (the first-start preset's 1 left textures blurred at grazing angles: road, roofs).
+    if (anisotropy) {
+        out = Set(out, "r_TexMinAnisotropy", std::to_string(anisotropy).c_str());
+        out = Set(out, "r_TexMaxAnisotropy", std::to_string(anisotropy).c_str());
     }
     return Set(out, "r_fullscreen", "0");
 }

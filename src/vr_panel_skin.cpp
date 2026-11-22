@@ -315,6 +315,7 @@ bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
                 Label(g, kAaLabel, L"Anti-aliasing:", ISharpen, kTextC);
                 Btn(g, kAa[0].r, L"Off", m.aa == 0, m.hover == AaOff, 30);
                 Btn(g, kAa[1].r, L"FXAA", m.aa == 1, m.hover == AaFxaa, 30);
+                Btn(g, kAa[2].r, L"TAA", m.aa == 2, m.hover == AaTaa, 30);
                 Accent(g, kControlsBox, L"Controls", m.hover == Controls);
                 if (skin.icon[IControls]) IconAt(g, IControls, kControlsBox.left + 360.f, kControlsBox.top + 13.f, 48);
             }

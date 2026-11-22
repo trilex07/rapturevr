@@ -1,0 +1,27 @@
+# E063 image-quality script: seconds after the scene is stable -> xrsim command (90 Hz from 40 s).
+# Tags (raw 768 px centre crops, 24 consecutive frames): static (head still), yaw (2 deg/s), micro (head tremor:
+# 0.3 deg + 4 mm over 3 s), turn (right stick smooth turn), walk (left stick forward). Then a composited shot.
+# 0-38 s: the run's own pace (turbo windows 15-38 s give the GPU cost).
+40 pace free
+44 raw 768 only
+45 capture tag static
+46 capture next 24
+50 capture tag yaw
+51 head to 0 1.6 0 6 0 0 3000
+51.5 capture next 24
+56 capture tag micro
+56.5 head to 0.004 1.6 0 6.3 0.2 0 3000
+57 capture next 24
+61 capture tag turn
+61.5 stick r 0.35 0
+62 capture next 24
+63.5 stick r 0 0
+65 capture tag walk
+65.5 stick l 0 1
+66.2 capture next 24
+68 stick l 0 0
+70 raw off
+71 capture size 1336 1364
+71.5 capture tag full
+72 shot full
+74 head to 0 1.6 0 0 0 0 500

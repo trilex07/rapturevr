@@ -42,5 +42,13 @@ int main()
     CHECK(gamecfg::CacheProfileOf("2408x2456\r\n") == 0 && gamecfg::CacheProfileOf("2672x2728\r\nprofile=1\r\n") == 1);
     CHECK(gamecfg::ParseSize("2672x2728\r\nprofile=1\r\n", w, h) && w == 2672 && h == 2728);
     std::printf(failures ? "game_cfg: %d failure(s)\n" : "game_cfg: ok\n", failures);
+    // E063: anisotropy on every start (also over the first-start preset's 1); 0 leaves the file's value.
+    gamecfg::SetAnisotropy(16);
+    const std::string aniso = gamecfg::Edit(original, true);
+    CHECK(aniso.find("r_TexMinAnisotropy = 16") != std::string::npos && aniso.find("r_TexMaxAnisotropy = 16") != std::string::npos);
+    CHECK(gamecfg::Edit(aniso, false) == aniso);
+    gamecfg::SetAnisotropy(3);
+    CHECK(gamecfg::Edit(original, true) == first);
+    gamecfg::SetAnisotropy(0);
     return failures ? 1 : 0;
 }

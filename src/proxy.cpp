@@ -205,6 +205,7 @@ DWORD WINAPI EarlyStereoThread(LPVOID)
                     gamecfg::ParseSize(text, eyeW, eyeH);
                 }
             }
+            gamecfg::SetAnisotropy(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"GameCfgAnisotropy", 0, ini.c_str())));   // E063
             gamecfg::Apply(log, eyeW, eyeH);
             // E062: create the window at the eye size (Windows clamps a captioned window to the screen's track height).
             if (eyeW > 0 && eyeH > 0 && GetPrivateProfileIntW(L"RaptureVR", L"WindowEarlyMaxTrack", 0, ini.c_str()))

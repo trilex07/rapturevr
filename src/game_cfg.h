@@ -17,6 +17,8 @@ namespace gamecfg {
 // E059: eyeW/eyeH (>= 64) are written as r_Width/r_Height on every start (the engine keeps its eye targets at the
 // game.cfg size; a later r_Width change is rebuilt back to it). 0 = leave the size alone (old behaviour).
 std::string Edit(const std::string& text, bool first, int eyeW = 0, int eyeH = 0);
+// E063: INI GameCfgAnisotropy (1/2/4/8/16; 0 = leave): r_TexMin/MaxAnisotropy written by Edit on every start.
+void SetAnisotropy(int n);
 // Applies the preset to the real files; appends one line per action to `log`.
 void Apply(const std::filesystem::path& log, int eyeW = 0, int eyeH = 0);
 // E059: "WxH" (also "W H"), 256..8192, rounded down to a multiple of 8.

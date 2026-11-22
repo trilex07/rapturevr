@@ -32,7 +32,8 @@ enum Element : int { None = 0, Header = 1, OptHead = 2, OptController = 3, OptGa
                      TiltStick = 91, TiltHand = 92,
                      // E050 resolution: vrsettings::RenderScaleChoices[0..4].
                      ResFirst = 93, ResLast = 98,   // E051: Auto + 5 percentages
-                     AaOff = 99, AaFxaa = 100 };     // E052 own anti-aliasing
+                     AaOff = 99, AaFxaa = 100,      // E052 own anti-aliasing
+                     AaTaa = 101 };                 // E063 FXAA + temporal accumulation
 
 struct Model {
     bool expanded{};

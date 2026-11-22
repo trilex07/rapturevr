@@ -55,7 +55,7 @@ void Apply(const Values& v)
     vignette.store(ClampVignette(v.vignette));
     tiltMode.store(v.tilt == 1 ? 1 : 0);
     renderScale.store(ClampScale(v.scale));
-    antiAliasing.store(v.aa == 1 ? 1 : 0);
+    antiAliasing.store(v.aa >= 0 && v.aa <= 2 ? v.aa : 0);
 }
 
 std::filesystem::path DefaultUserFile()
@@ -121,7 +121,7 @@ bool Valid(const char* key, int v)
     if (!std::strcmp(key, "VrVignette")) return v >= 0 && v <= 2;
     if (!std::strcmp(key, "VrTiltMode")) return v == 0 || v == 1;
     if (!std::strcmp(key, "VrRenderScale")) return v == 0 || v == RenderScaleQuality || (v >= 25 && v <= 200);
-    if (!std::strcmp(key, "VrAntiAliasing")) return v == 0 || v == 1;
+    if (!std::strcmp(key, "VrAntiAliasing")) return v >= 0 && v <= 2;
     if (!std::strcmp(key, "VrSettingsProfile")) return v >= 0 && v <= 1000;
     return false;
 }
@@ -182,7 +182,10 @@ void Load(const std::filesystem::path& ini, std::string* log)
         const int iniChoice = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrRenderScale", -1, ini.c_str()));   // E051: 0 = Auto
         if (iniChoice == 0 || iniChoice == RenderScaleQuality || (iniChoice >= 25 && iniChoice <= 200)) d.scale = iniChoice;
     }
-    d.aa = GetPrivateProfileIntW(L"RaptureVR", L"VrAntiAliasing", 0, ini.c_str()) == 1 ? 1 : 0;
+    {
+        const int a = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrAntiAliasing", 0, ini.c_str()));
+        d.aa = a >= 0 && a <= 2 ? a : 0;   // E063: 2 = FXAA + temporal accumulation (TAA)
+    }
     d.tilt = GetPrivateProfileIntW(L"RaptureVR", L"VrTiltMode", 0, ini.c_str()) == 1 ? 1 : 0;
     d.vignette = ClampVignette(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrVignette", 0, ini.c_str())));
     d.sharpen = ClampSharpen(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrSharpening", -1, ini.c_str())));
@@ -204,6 +207,13 @@ void Load(const std::filesystem::path& ini, std::string* log)
         profileNote = "vr-settings: file profile " + std::to_string(v.profile) + " < INI profile " + std::to_string(d.profile) +
                       ": VrRenderScale " + std::to_string(v.scale) + " -> INI " + std::to_string(d.scale) + " (other choices kept)\n";
         v.scale = d.scale;
+        if (v.profile < 4 && d.profile >= 4) {
+            // E063: own TAA replaces FXAA, and the engine's sharpening multiplies the shimmer it removes; a choice saved
+            // before profile 4 (FXAA, sharpening 100 in the user's file) returns once to the INI values.
+            profileNote += "vr-settings: profile 4 (E063): VrAntiAliasing " + std::to_string(v.aa) + " -> INI " + std::to_string(d.aa) +
+                           ", VrSharpening " + std::to_string(v.sharpen) + " -> INI " + std::to_string(d.sharpen) + "\n";
+            v.aa = d.aa; v.sharpen = d.sharpen;
+        }
     }
     v.profile = d.profile;
     profileCurrent = d.profile;
@@ -234,7 +244,7 @@ void SetSnapTurnDeg(int degrees) { snapTurn.store(ClampSnapTurn(degrees)); }
 int TurnSpeedPercent() { return turnSpeed.load(); }
 void SetTurnSpeedPercent(int percent) { turnSpeed.store(ClampStep(percent, TurnSpeedMin, TurnSpeedMax, TurnSpeedStep)); }
 int AntiAliasing() { return antiAliasing.load(); }
-void SetAntiAliasing(int mode) { antiAliasing.store(mode == 1 ? 1 : 0); }
+void SetAntiAliasing(int mode) { antiAliasing.store(mode >= 0 && mode <= 2 ? mode : 0); }
 int RenderScalePercent() { return renderScale.load(); }
 void SetRenderScalePercent(int percent) { renderScale.store(ClampScale(percent)); }
 int TiltMode() { return tiltMode.load(); }

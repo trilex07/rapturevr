@@ -41,6 +41,10 @@ void Arm(const std::filesystem::path& log, const Options& options);
 // Render thread, at submit: the pose (in the XR LOCAL space) and FOV each eye of the frame just
 // rendered was built with. False for an eye that was not matched this frame. Clears the frame.
 bool TakeRenderedViews(XrPosef pose[2], XrFovf fov[2], bool matched[2]);
+// E063: game-world rotation of each eye camera of the frame last returned by TakeRenderedViews (head, body yaw, stick
+// turns and cant included), as OpenXR eye axes in world coordinates: columns x right, y up, z back, rot[3*c + r].
+// False when that frame had no match for the eye.
+bool RenderedWorldRotation(float rot[2][9], bool ok[2], float pos[2][3] = nullptr);   // pos: eye position in the game world (m)
 // E031: recentre on the next valid pose, like F8 (controller L3+R3). Any thread.
 void RequestRecentre();
 // E041: true when the engine's stereo scene function handed both eye cameras to the renderer since the last

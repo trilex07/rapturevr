@@ -236,3 +236,21 @@ Szczegóły i dowody: `docs/ENGINE_NOTES.md` E059. Wszystko L2 (symulator, bez k
 - Przejście 180 s przy 90 Hz: 900/900 klatek w każdym oknie 10 s po ~40 s od startu sceny, odstępy > 20 ms 0.3–0.5 %. Turbo w ruchu: GPU 8.1–8.5 ms średnio, 3.1–8.4 % klatek > 11.1 ms (dwa przebiegi) (95 %: 9.3 ms / 11.0 %, 100 %: 9.5 ms / 12.4 %).
 - Odrzucone: view distance 35/20 (znikają dalekie domy/drzewa), `FoveationLensCull` (prawdziwa maska PSVR2: rogi są widoczne).
 - Źródło spików: wymuszone czekania odczytu 32x32 (20–77 na 10 s) → limit 60 (90 Hz: 64 → 4 czekania, okna 796–883 → 900 klatek).
+
+## Dodatek E063 (2026-11-22 14:50): migotanie w ruchu — wcześniejsza metryka go nie widziała
+
+Szczegóły: `docs/ENGINE_NOTES.md` E063. Wszystko L2 (symulator), lewe oko, 2672x2728, `tools/sim-e63-script.txt`.
+- **Nowa metryka `tools/flicker_motion.py`:** ruch całego obrazu między kolejnymi klatkami (korelacja fazowa +
+  Lucas–Kanade, sub-piksel) jest odejmowany przesunięciem Fouriera; to, co zostaje (|dL| > 12 w ≥ 25 % par), to
+  pełzanie krawędzi, aliasing, iskrzenie alpha-testu, wiatr. Statyczna metryka E057 (0.01–0.08 %) pokazywała już
+  „prawie zero”, a przy powolnym obrocie głowy 2°/s migotało **12.7–13.1 %** pikseli (E057 s4-nodesk1, E062 e63-base1);
+  wyostrzanie i jitter cieni usunęły tylko ~25 % migotania w ruchu (s1-base 16.9 %). W goglach głowa nigdy nie stoi,
+  stąd zgłoszenie „migocze przy wyostrzaniu 0 i 100, także na monitorze” (monitor = kopia lewego oka).
+- **Źródła (mapa `flicker-yaw-left.png`):** korony drzew (alpha-test), linie energetyczne (cienka geometria), krawędzie
+  domu/okien, żywopłot; droga prawie wcale. Bez AA silnika (E038) nic tego nie wygładza w czasie.
+- **Lek: własne TAA (`VrAntiAliasing=2`):** obrót 2°/s 13.1 → 0.31 %, obrót drążkiem 11.5 → 0.18 %, chód 8.1 → 3.6 %,
+  drżenie głowy 0.51 → 0.04 % (e63-cand1 vs e63-base1). FXAA w TAA tylko zmiękcza (e63-taa2/taa4) → wyłączone.
+- **Inne dźwignie zmierzone:** anizotropia 16 (bez TAA) ostrość +15 %, migotanie w ruchu lekko w górę; grupy spec-3
+  (LOD: e_LodRatio 13 + e_ObjQuality 3 + e_ViewDistRatioDetail 60; cienie/detal: shadow 1024 + blur 3, detal 8 m,
+  normal mapy terenu, pula 1024) w A/B w runie nie zmniejszają migotania (13.7→14.0 / 13.4→14.7 % bez TAA) i są
+  w szumie kosztu (−0.9 / −0.04 ms).

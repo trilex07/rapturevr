@@ -78,7 +78,8 @@ void SetTiltMode(int mode);              // clamped to 0..1
 constexpr int RenderScaleQuality = 1;
 constexpr int RenderScaleChoices[6] = {0, RenderScaleQuality, 80, 100, 120, 140};   // E062: 120 %+ start works again (menu cursor park); fixed sizes run at the full headset rate
 int RenderScalePercent();                 // 0 = Performance (Auto), 1 = Quality
-// E052 own anti-aliasing on the eye images (src/eye_aa.cpp): 0 off, 1 FXAA. INI/file `VrAntiAliasing`.
+// E052 own anti-aliasing on the eye images (src/eye_aa.cpp): 0 off, 1 FXAA, 2 FXAA + temporal accumulation (E063 TAA).
+// INI/file `VrAntiAliasing`.
 int AntiAliasing();
 void SetAntiAliasing(int mode);
 void SetRenderScalePercent(int percent); // 0 (Performance), 1 (Quality) or clamped to 25..200

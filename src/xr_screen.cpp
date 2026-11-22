@@ -470,15 +470,30 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         fovea::DrawGazeMarker(context,sources[0],sources[1]);   // D027 check aid (FoveationGazeMarker=1)
         // E057: with FXAA on, the pair copy was overwritten by the FXAA pass (0.085 ms GPU at 2672x2728, L2 e57-base2):
         // validate only and copy an eye only where FXAA refuses it. XrCopyBeforeAa=1 = old order (copy, then FXAA).
-        const bool aaWrites=vrsettings::AntiAliasing()==1 && !state.copyBeforeAa;
+        const bool aaWrites=vrsettings::AntiAliasing()>=1 && !state.copyBeforeAa;
         copied=gfx::CopyStereoPair(context,sources,
             {state.images[0][index[0]].texture,state.images[1][index[1]].texture},!aaWrites)==gfx::EyeCopyResult::Copied;
         gpuprof::Stamp(context,gpuprof::AfterCopy);
         if (!copied) Log("xr-screen: pair copy rejected; submitting no layers\n");
-        else if (vrsettings::AntiAliasing() == 1) {   // E052: FXAA over the copied eyes (falls back to the plain copy)
-            for (unsigned eye=0;eye<2;++eye)
-                if (!eyeaa::Apply(context,sources[eye],state.images[eye][index[eye]].texture) && aaWrites)
-                    context->CopyResource(state.images[eye][index[eye]].texture,sources[eye]);
+        else if (vrsettings::AntiAliasing() >= 1) {   // E052: FXAA over the copied eyes (falls back to the plain copy)
+            // E063: VrAntiAliasing=2 adds temporal accumulation on projection frames (both eyes rendered with known views);
+            // any other frame (menu, cinema screen, unmatched eye) restarts the histories.
+            float rot[2][9]{}, pos[2][3]{}; bool rotOk[2]{};
+            const bool temporal=vrsettings::AntiAliasing()==2 && cls==0 && vrcam::RenderedWorldRotation(rot,rotOk,pos);
+            if (!temporal) eyeaa::ResetTemporal();
+            for (unsigned eye=0;eye<2;++eye) {
+                bool done=false;
+                if (temporal) {
+                    eyeaa::TemporalView v;
+                    v.tan[0]=std::tan(renderedFov[eye].angleLeft); v.tan[1]=std::tan(renderedFov[eye].angleRight);
+                    v.tan[2]=std::tan(renderedFov[eye].angleUp); v.tan[3]=std::tan(renderedFov[eye].angleDown);
+                    std::memcpy(v.rot,rot[eye],sizeof v.rot);
+                    std::memcpy(v.pos,pos[eye],sizeof v.pos); v.havePos=true;
+                    done=eyeaa::ApplyTemporal(context,sources[eye],state.images[eye][index[eye]].texture,static_cast<int>(eye),v);
+                }
+                if (!done) done=eyeaa::Apply(context,sources[eye],state.images[eye][index[eye]].texture);
+                if (!done && aaWrites) context->CopyResource(state.images[eye][index[eye]].texture,sources[eye]);
+            }
             gpuprof::Stamp(context,gpuprof::AfterAa);
         }
         else if (cls==2 && state.flatMono) {
@@ -711,6 +726,27 @@ void Enable(const std::filesystem::path& log) {
     state.flatMono=GetPrivateProfileIntW(L"RaptureVR",L"XrScreenFlatMono",0,ini.c_str())!=0;
     state.mirrorLeft=GetPrivateProfileIntW(L"RaptureVR",L"XrMirrorLeftEye",0,ini.c_str())!=0;
     state.copyBeforeAa=GetPrivateProfileIntW(L"RaptureVR",L"XrCopyBeforeAa",0,ini.c_str())!=0;
+    {   // E063: FXAA thresholds and the temporal pass (VrAntiAliasing=2), per mille / percent in the INI.
+        const UINT rel=GetPrivateProfileIntW(L"RaptureVR",L"EyeFxaaThreshold",125,ini.c_str());
+        const UINT absMin=GetPrivateProfileIntW(L"RaptureVR",L"EyeFxaaThresholdMin",31,ini.c_str());
+        eyeaa::ConfigureFxaa(static_cast<float>(rel)/1000.f,static_cast<float>(absMin)/1000.f);
+        eyeaa::TemporalOptions t;
+        const UINT alpha=GetPrivateProfileIntW(L"RaptureVR",L"EyeTaaAlpha",12,ini.c_str());
+        const UINT gamma=GetPrivateProfileIntW(L"RaptureVR",L"EyeTaaClip",125,ini.c_str());
+        t.alpha=static_cast<float>(alpha<2?2:alpha>100?100:alpha)/100.f;
+        t.gamma=static_cast<float>(gamma<25?25:gamma>400?400:gamma)/100.f;
+        t.fxaa=GetPrivateProfileIntW(L"RaptureVR",L"EyeTaaFxaa",1,ini.c_str())!=0;
+        const UINT sharpen=GetPrivateProfileIntW(L"RaptureVR",L"EyeTaaSharpen",0,ini.c_str());
+        t.sharpen=static_cast<float>(sharpen>200?200:sharpen)/100.f;
+        const UINT moveAlpha=GetPrivateProfileIntW(L"RaptureVR",L"EyeTaaMoveAlpha",40,ini.c_str());
+        const UINT moveClip=GetPrivateProfileIntW(L"RaptureVR",L"EyeTaaMoveClip",75,ini.c_str());
+        const UINT moveMm=GetPrivateProfileIntW(L"RaptureVR",L"EyeTaaMoveMm",40,ini.c_str());
+        t.moveAlpha=static_cast<float>(moveAlpha>100?100:moveAlpha)/100.f;
+        t.moveGamma=static_cast<float>(moveClip<25?25:moveClip>400?400:moveClip)/100.f;
+        t.moveMetres=static_cast<float>(moveMm)/1000.f;
+        t.catmull=GetPrivateProfileIntW(L"RaptureVR",L"EyeTaaCatmull",1,ini.c_str())!=0;
+        eyeaa::ConfigureTemporal(t);
+    }
     state.skipDesk=GetPrivateProfileIntW(L"RaptureVR",L"XrSkipDesktopCompositor",0,ini.c_str())!=0;
     // E057 lab: XrRuntimeJson=<absolute manifest path> selects another OpenXR runtime for this process
     // only (the simulated PSVR2 runtime tools/xrsim), by setting XR_RUNTIME_JSON before the loader is used.

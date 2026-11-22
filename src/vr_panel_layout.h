@@ -36,7 +36,7 @@ inline const RECT kResLabel{28, 838, 296, 912};
 inline const Box kRes[6] = {{ResFirst, {300, 842, 434, 908}}, {ResFirst + 1, {442, 842, 576, 908}}, {ResFirst + 2, {584, 842, 718, 908}},
                            {ResFirst + 3, {726, 842, 860, 908}}, {ResFirst + 4, {868, 842, 1002, 908}}, {ResLast, {1010, 842, 1136, 908}}};
 inline const RECT kAaLabel{28, 924, 296, 998};
-inline const Box kAa[2] = {{AaOff, {300, 928, 576, 994}}, {AaFxaa, {584, 928, 860, 994}}};
+inline const Box kAa[3] = {{AaOff, {300, 928, 476, 994}}, {AaFxaa, {484, 928, 660, 994}}, {AaTaa, {668, 928, 860, 994}}};
 inline const RECT kControlsBox{16, 1010, 1136, 1084};
 // E049 Controls page: tilt input row.
 inline const RECT kTiltLabel{40, 742, 560, 790};

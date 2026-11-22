@@ -220,7 +220,7 @@ ClickResult Click(Model& m, int element)
         const int sc = vrsettings::RenderScaleChoices[element - ResFirst];
         if (sc != m.scale) { m.scale = sc; r.scale = sc; }
     }
-    if (element == AaOff || element == AaFxaa) { const int a = element == AaFxaa ? 1 : 0; if (a != m.aa) { m.aa = a; r.aa = a; } }
+    if (element == AaOff || element == AaFxaa || element == AaTaa) { const int a = element == AaTaa ? 2 : element == AaFxaa ? 1 : 0; if (a != m.aa) { m.aa = a; r.aa = a; } }
     const int vig = VignetteOf(element);
     if (vig >= 0 && vig != m.vignette) { m.vignette = vig; r.vignette = vig; }
     r.recentre = element == Recentre;
@@ -328,6 +328,7 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         Text(dc, L"Anti-aliasing:", kAaLabel, 32, false, kText, kLeft);
         Button(dc, kAa[0].r, L"Off", m.aa == 0, m.hover == AaOff, 30);
         Button(dc, kAa[1].r, L"FXAA", m.aa == 1, m.hover == AaFxaa, 30);
+        Button(dc, kAa[2].r, L"TAA", m.aa == 2, m.hover == AaTaa, 30);
         AccentButton(dc, kControlsBox, L"Controls", m.hover == Controls);
     }
     GdiFlush();
