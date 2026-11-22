@@ -26,7 +26,10 @@ param([Parameter(Mandatory)][ValidatePattern('^[a-z0-9-]+$')][string]$EvidenceNa
       [ValidateSet('free','turbo')][string]$Pace = 'free',
       # E060: 'fx,fy' = park the cursor at this fraction of the game's client area before START (e.g. 0.32,0.10 =
       # KONTYNUUJ); at eye sizes >= 3208 px the hovered item overrode the keyboard selection. Empty = cursor to (0,0).
-      [string]$StartHover = '')
+      [string]$StartHover = '',
+      # E067 (lab): 1 = NOWA GRA (Up x4 to the top item, then Down x StartDown, Enter, then Right + Enter = Potwierdz in the
+      # confirmation dialog), so the user's save must be backed up and restored by the caller (New Game autosaves).
+      [ValidateRange(0, 3)][int]$StartDown = 0)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $gameRoot = 'D:\SteamLibrary\steamapps\common\Rapture'
@@ -103,9 +106,23 @@ function Press-Enter {
             [SimLaunchInput]::keybd_event(0x26, 0x48, 1, [UIntPtr]::Zero); Start-Sleep -Milliseconds 120
             [SimLaunchInput]::keybd_event(0x26, 0x48, 3, [UIntPtr]::Zero); Start-Sleep -Milliseconds 350
         }
+        for ($i = 0; $i -lt $StartDown; ++$i) {
+            [SimLaunchInput]::keybd_event(0x28, 0x50, 1, [UIntPtr]::Zero); Start-Sleep -Milliseconds 120
+            [SimLaunchInput]::keybd_event(0x28, 0x50, 3, [UIntPtr]::Zero); Start-Sleep -Milliseconds 350
+        }
+        $script:startPresses++
         Save-Screen "start-selected-$(Get-Date -Format HHmmss)"
         try { [SimLaunchInput]::keybd_event(0x0D, 0x1C, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 400 }
         finally { [SimLaunchInput]::keybd_event(0x0D, 0x1C, 2, [UIntPtr]::Zero) }
+        if ($StartDown -gt 0) {
+            # E067: "Na pewno chcesz rozpoczac nowa gre?" opens with Wstecz selected: Right -> Potwierdz, Enter.
+            Start-Sleep -Milliseconds 1800
+            [SimLaunchInput]::keybd_event(0x27, 0x4D, 1, [UIntPtr]::Zero); Start-Sleep -Milliseconds 120
+            [SimLaunchInput]::keybd_event(0x27, 0x4D, 3, [UIntPtr]::Zero); Start-Sleep -Milliseconds 400
+            Save-Screen "start-confirm-$(Get-Date -Format HHmmss)"
+            try { [SimLaunchInput]::keybd_event(0x0D, 0x1C, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 400 }
+            finally { [SimLaunchInput]::keybd_event(0x0D, 0x1C, 2, [UIntPtr]::Zero) }
+        }
         return
     }
     Focus-Game
@@ -150,7 +167,7 @@ function Send-SimCommand([string]$text) {
 $leaseText = & python $lockTool acquire --owner $owner
 if ($LASTEXITCODE -ne 0) { throw "Lab acquisition refused: $leaseText" }
 $lease = $leaseText | ConvertFrom-Json
-$installed = $false; $ownedPid = $null; $cleanupOK = $false
+$installed = $false; $ownedPid = $null; $cleanupOK = $false; $script:startPresses = 0
 New-Item -ItemType Directory -Force $output, $simDir | Out-Null
 try {
     # Simulator: own copy of the dll next to its manifest (absolute library_path), startup values.

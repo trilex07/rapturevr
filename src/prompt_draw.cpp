@@ -48,15 +48,16 @@ double boxX0 = 0.440, boxX1 = 0.560, boxY0 = 0.700, boxY1 = 0.930;   // E065: Pr
 void* curShader{};
 ID3D11ShaderResourceView* curSrv[8]{};
 constexpr unsigned minSceneDraws = 500;   // gameplay frames have >1300 draws; menu / loading frames 7–87 (e36-pd1)
-std::unordered_map<ID3D11ShaderResourceView*, bool> fillTextures;
+std::unordered_map<ID3D11ShaderResourceView*, int> fillTextures;   // 0 none, 1 = 64x64 float fill, 2 = eye-sized 8-bit (E048)
 std::unordered_map<ID3D11Resource*, bool> eyeSized;
 std::unordered_map<ID3D11RenderTargetView*, ID3D11Resource*> eyeTargets;
 bool slot0Fill{};
+int slot0FillKind{};
 ID3D11Resource* targetRes{};
 long framePromptDraws{}, frameAllDraws{};
 int missingFrames{1 << 20}, presentFrames{};
 bool promptOn{};
-long statFrames{}, statPromptFrames{}, statHidden{}, statShows{}, statDeskSkipped{};
+long statFrames{}, statPromptFrames{}, statHidden{}, statShows{}, statDeskSkipped{}, statCrosshairFrames{};
 DWORD statLast{};
 
 
@@ -75,12 +76,12 @@ UINT eyeW{}, eyeH{};
 DXGI_FORMAT eyeFormat{};
 bool IsEyeTexture(unsigned w, unsigned h, DXGI_FORMAT f) { return eyeW && w == eyeW && h == eyeH && f == eyeFormat; }
 
-bool IsFillTexture(ID3D11ShaderResourceView* view)
+int FillTextureKind(ID3D11ShaderResourceView* view)
 {
-    if (!view) return false;
+    if (!view) return 0;
     auto found = fillTextures.find(view);
     if (found != fillTextures.end()) return found->second;
-    bool match = false;
+    int match = 0;
     D3D11_SHADER_RESOURCE_VIEW_DESC vd{};
     view->GetDesc(&vd);
     if (vd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D) {
@@ -90,11 +91,12 @@ bool IsFillTexture(ID3D11ShaderResourceView* view)
         if (r && SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) {
             D3D11_TEXTURE2D_DESC d{};
             t->GetDesc(&d);
-            match = d.Width == 64 && d.Height == 64 && d.Format == DXGI_FORMAT_R32G32B32A32_FLOAT && d.MipLevels == 1 && d.ArraySize == 1;
+            match = d.Width == 64 && d.Height == 64 && d.Format == DXGI_FORMAT_R32G32B32A32_FLOAT && d.MipLevels == 1 && d.ArraySize == 1 ? 1 : 0;
             // E048 (L3 e48-door1/3, 2592x1456, sharpening on): the same five vector draws per eye now carry an eye-sized
             // 8-bit texture in slot 0 instead of the 64x64 fill. Text glyphs use small atlases, so they do not match.
-            match = match || (eyeW && d.Width == eyeW && d.Height == eyeH && d.MipLevels == 1 && d.ArraySize == 1 &&
-                              (d.Format == DXGI_FORMAT_R8G8B8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || d.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS));
+            if (!match && eyeW && d.Width == eyeW && d.Height == eyeH && d.MipLevels == 1 && d.ArraySize == 1 &&
+                (d.Format == DXGI_FORMAT_R8G8B8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || d.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS))
+                match = 2;
         }
         Release(t);
         Release(r);
@@ -302,7 +304,7 @@ void OnPSResources(unsigned start, unsigned count, ID3D11ShaderResourceView* con
 {
     for (unsigned i = 0; i < count; ++i)
         if (start + i < 8) curSrv[start + i] = views ? views[i] : nullptr;
-    if (options.signal && start == 0 && count) slot0Fill = IsFillTexture(views ? views[0] : nullptr);
+    if (options.signal && start == 0 && count) { slot0FillKind = FillTextureKind(views ? views[0] : nullptr); slot0Fill = slot0FillKind != 0; }
 }
 void OnTargets(ID3D11DeviceContext*, unsigned count, ID3D11RenderTargetView* const* views, ID3D11DepthStencilView*)
 {
@@ -373,9 +375,31 @@ void FlushEyeNotes()
     eyeNotes.clear();
 }
 
+bool TextAtlas(ID3D11ShaderResourceView* view);
+// E067 census: every text (A8/R8 glyph cache) or 64x64 vector-fill draw of the census frame, whatever its target, with the
+// target's identity, size and format, blend, viewport and scissor (the 160-draw eye ring above is flooded by world draws).
+int hudTextLogged{};
+void NoteHudText(ID3D11DeviceContext* context, const gfx::DrawCall& call)
+{
+    if (!censusFrame || hudTextLogged >= 240) return;
+    const bool text = TextAtlas(curSrv[0]);
+    if (!text && slot0FillKind != 1) return;
+    ++hudTextLogged;
+    unsigned tw, th, sw, sh; int tf, sf; TargetDesc(context, tw, th, tf); TexDesc(curSrv[0], sw, sh, sf);
+    D3D11_VIEWPORT vp{}; UINT nv = 1; context->RSGetViewports(&nv, &vp);
+    D3D11_RECT sc{}; UINT n = 1; context->RSGetScissorRects(&n, &sc);
+    ID3D11BlendState* b{}; float f[4]; UINT m{}; context->OMGetBlendState(&b, f, &m);
+    int blend = -1; if (b) { D3D11_BLEND_DESC bd{}; b->GetDesc(&bd); blend = bd.RenderTarget[0].BlendEnable ? 1 : 0; Release(b); }
+    Log("hud-text: e%d #%ld %s kind=%d count=%u srv0=%ux%u f%d -> rt=%p %ux%u f%d%s blend=%d ps=%p vp=%.0f,%.0f,%.0fx%.0f sc=%ld,%ld,%ld,%ld\n",
+        censusEvent, frameAllDraws, text ? "TEXT" : "FILL", call.kind, call.count, sw, sh, sf, static_cast<void*>(targetRes), tw, th, tf,
+        targetRes == eyeInputs[0] ? " =eye0" : targetRes == eyeInputs[1] ? " =eye1" : "", blend, curShader, vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height,
+        sc.left, sc.top, sc.right, sc.bottom);
+}
+
 void Census(ID3D11DeviceContext* context, const gfx::DrawCall& call)
 {
     NoteEyeDraw(context, call);
+    NoteHudText(context, call);
     if (!censusFrame || censusLogged >= 120) return;
     // E048: every fill-texture (four-dot) draw whatever its target, and every Draw(4) with two inputs (compositor-like
     // passes), so the real final compositor and the target of the prompt draws can be read off one frame.
@@ -469,7 +493,10 @@ struct HudFrame {
     bool computed{}, ok{};
     double tx[2]{}, ty[2]{};
     bool toned[2]{};
+    bool textSeen{};   // E067: a text draw went into an eye texture this frame
+    ID3D11Resource* textTarget[2]{};   // E067: eye textures in the order the text reached them (left first)
 } hud;
+long statTextDraws{};
 struct HudRestore {
     bool active{};
     D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
@@ -480,6 +507,22 @@ struct HudRestore {
 long statHudMoved{}, statHudFrames{}, statHudRefused{};
 bool hudMovedThisFrame{};
 int hudLogged{};
+
+// E067: Scaleform text = glyph-cache texture in PS slot 0, single-channel 8-bit (A8 / R8), 128..4096 px (menu census:
+// 1024x1024 A8_UNORM with the text pixel shader). Images (BC atlases), vector fills (64x64 float) and full-screen passes
+// are not text.
+std::unordered_map<ID3D11ShaderResourceView*, bool> textAtlasOk;
+bool TextAtlas(ID3D11ShaderResourceView* view)
+{
+    if (!view) return false;
+    auto it = textAtlasOk.find(view);
+    if (it != textAtlasOk.end()) return it->second;
+    unsigned w, h; int f; TexDesc(view, w, h, f);
+    const bool ok = (f == DXGI_FORMAT_A8_UNORM || f == DXGI_FORMAT_R8_UNORM || f == DXGI_FORMAT_R8_TYPELESS) && w >= 128 && w <= 4096 && h >= 128 && h <= 4096;
+    if (textAtlasOk.size() > 8192) textAtlasOk.clear();
+    textAtlasOk[view] = ok;
+    return ok;
+}
 
 bool HudTargets()
 {
@@ -508,11 +551,29 @@ bool HudTargets()
 
 void HudMove(ID3D11DeviceContext* context, const gfx::DrawCall& call)
 {
-    if (!options.hudPlace || frameAllDraws < minSceneDraws || !targetRes) return;
-    const int eye = targetRes == eyeInputs[0] ? 0 : targetRes == eyeInputs[1] ? 1 : -1;
-    if (eye < 0) return;   // E065 (e65-sub2): only the compositor's own eye textures, never another same-size target
-    if (call.kind == 1 && call.count <= 4) { hud.toned[eye] = true; return; }   // tonemap / full-screen pass: the HUD follows it
-    if (!hud.toned[eye]) return;
+    if ((!options.hudPlace && !options.uiRects) || frameAllDraws < minSceneDraws || !targetRes) return;
+    const bool text = TextAtlas(curSrv[0]);
+    int eye;
+    if (options.hudPlace == 2) {
+        eye = targetRes == eyeInputs[0] ? 0 : targetRes == eyeInputs[1] ? 1 : -1;
+        if (eye < 0) return;   // E065 (e65-sub2): only the compositor's own eye textures, never another same-size target
+        if (call.kind == 1 && call.count <= 4) { hud.toned[eye] = true; return; }   // tonemap / full-screen pass: the HUD follows it
+        if (!hud.toned[eye]) return;
+    } else {
+        // E067 (L2 e67-new7): the subtitles are 1 Draw(436) + ~23 DrawIndexed per eye with the 1024x1024 A8 glyph cache, into
+        // the two eye textures (exact eye size/format), left eye first. The learned compositor pair had the wrong right
+        // texture there, so the eye comes from the order of the text targets in this frame (first = 0, second = 1).
+        if (!text || !(targetRes == eyeInputs[0] || targetRes == eyeInputs[1] || EyeSizedTarget(context))) return;
+        if (targetRes == hud.textTarget[0]) eye = 0;
+        else if (targetRes == hud.textTarget[1]) eye = 1;
+        else if (!hud.textTarget[0]) { hud.textTarget[0] = targetRes; eye = 0; }
+        else if (!hud.textTarget[1]) { hud.textTarget[1] = targetRes; eye = 1; }
+        else return;
+        if (targetRes == eyeInputs[1] && eye == 0 && !hud.textTarget[1]) eye = 1;   // right eye drawn first (never seen)
+    }
+    if (text) { hud.textSeen = true; ++statTextDraws; }   // E067: frame-generation band rectangle (UiAtPresent)
+    if (!options.hudPlace) return;
+    if (options.hudPlace == 1 && !text) return;   // E067: only the game's text (subtitles), not images/fades/the prompt
     if (!HudTargets()) return;
     ID3D11RenderTargetView* rtv{};
     context->OMGetRenderTargets(1, &rtv, nullptr);
@@ -667,8 +728,33 @@ void CollectUi(ID3D11DeviceContext* context, const gfx::DrawCall& call)
     }
     UiAdd(r);
 }
+// E067: the HUD draws into the eye textures carry a full-view scissor (e67-walk2), so no element rectangle can be read.
+// When text was drawn this frame, the subtitle band (canvas x 0.10-0.90, anchorY -0.12..+0.05) is published instead:
+// at the game's own pixels, or - with HudPlace - where HudMove put it in each eye (union of both eyes).
+void AddTextBand()
+{
+    if (!hud.textSeen || !eyeW) return;
+    const double W = eyeW, H = eyeH, ax = options.hudAnchorX, ay = options.hudAnchorY;
+    const double cx0 = 0.10 * W, cx1 = 0.90 * W, cy0 = (ay - 0.12) * H, cy1 = (std::min)(1.0, ay + 0.05) * H;   // two-line subtitles grow upward
+    UiRect r{static_cast<long>(cx0), static_cast<long>(cy0), static_cast<long>(cx1), static_cast<long>(cy1)};
+    if (options.hudPlace && hud.ok) {
+        const double s = options.hudScale;
+        long x0 = LONG_MAX, y0 = LONG_MAX, x1 = LONG_MIN, y1 = LONG_MIN;
+        for (int e = 0; e < 2; ++e) {
+            const double tx = hud.tx[e] * W, ty = hud.ty[e] * H;
+            x0 = (std::min)(x0, static_cast<long>(std::floor(hudplace::MapX(cx0, W, ax, tx, s))));
+            x1 = (std::max)(x1, static_cast<long>(std::ceil(hudplace::MapX(cx1, W, ax, tx, s))));
+            y0 = (std::min)(y0, static_cast<long>(std::floor(hudplace::MapY(cy0, H, ay, ty, s))));
+            y1 = (std::max)(y1, static_cast<long>(std::ceil(hudplace::MapY(cy1, H, ay, ty, s))));
+        }
+        r = {x0, y0, x1, y1};
+    }
+    r = {(std::max)(0L, r.x0 - uiPad), (std::max)(0L, r.y0 - uiPad), (std::min)(static_cast<long>(eyeW), r.x1 + uiPad), (std::min)(static_cast<long>(eyeH), r.y1 + uiPad)};
+    if (r.x1 > r.x0 && r.y1 > r.y0) UiAdd(r);
+}
 void UiAtPresent()
 {
+    AddTextBand();
     uiReadyCount = 0;
     for (const UiRect& r : uiBuild) if (uiReadyCount < kUiMax) uiReady[uiReadyCount++] = r;
     uiReadyUnbounded = uiUnboundedNow;
@@ -679,9 +765,9 @@ void UiAtPresent()
     if (!last) last = now;
     if (now - last >= 10000) {
         last = now;
-        Log("prompt-draw: ui-rects frames=%ld draws=%ld unscissored=%ld fullView=%ld eye=%ux%u (E066 frame generation)\n", statUiFrames, statUiDraws,
-            statUiUnbounded, statUiTooBig, eyeW, eyeH);
-        statUiFrames = statUiDraws = statUiUnbounded = statUiTooBig = 0;
+        Log("prompt-draw: ui-rects frames=%ld draws=%ld textDraws=%ld unscissored=%ld fullView=%ld eye=%ux%u (E066 frame generation)\n", statUiFrames,
+            statUiDraws, statTextDraws, statUiUnbounded, statUiTooBig, eyeW, eyeH);
+        statUiFrames = statUiDraws = statUiUnbounded = statUiTooBig = statTextDraws = 0;
     }
 }
 
@@ -700,7 +786,11 @@ bool OnDraw(ID3D11DeviceContext* context, const gfx::DrawCall& call)
     if ((options.signal || options.hudPlace || options.uiRects) && call.kind == 1 && call.count == 4) LearnCompositor();
     CollectUi(context, call);
     if (options.signal) {
-        if (call.kind == 0 && slot0Fill && targetRes && (targetRes == eyeInputs[0] || targetRes == eyeInputs[1] || EyeSizedTarget(context)) &&
+        // E067 (L2 e67-new2): an eye-sized 8-bit slot-0 texture also feeds a post pass at the canted size (srv1 = half-size f10,
+        // into an eye-size f28 target) -> "prompt shown" with no prompt on screen. That E048 variant now needs the compositor's
+        // own eye texture as target and nothing in slot 1; the 64x64 fill keeps every eye texture (E049).
+        const bool fillOk = slot0FillKind == 1 || (slot0FillKind == 2 && !curSrv[1] && (targetRes == eyeInputs[0] || targetRes == eyeInputs[1]));
+        if (call.kind == 0 && fillOk && targetRes && (targetRes == eyeInputs[0] || targetRes == eyeInputs[1] || EyeSizedTarget(context)) &&
             frameAllDraws >= minSceneDraws) {
             ++framePromptDraws;
             if (tracing && frameLogged < maxLogged) {
@@ -714,6 +804,7 @@ bool OnDraw(ID3D11DeviceContext* context, const gfx::DrawCall& call)
     HudMove(context, call);
     if (!tracing) return false;
     ++frameDraws;
+    if (options.traceHudOnly && !TextAtlas(curSrv[0]) && slot0FillKind != 1) return false;   // E067 lab: HUD draws only
     if (frameChecked >= maxChecked) return false;
     ID3D11RenderTargetView* rtv{};
     context->OMGetRenderTargets(1, &rtv, nullptr);
@@ -778,10 +869,13 @@ void OnAfter(ID3D11DeviceContext* context, const gfx::DrawCall& call)
 void SignalAtPresent()
 {
     ++statFrames;
+    // E067: one fill draw per eye is the crosshair (g_crosshair 1, e67-walk2: 2 per frame, count 138), not the prompt.
+    if (framePromptDraws && framePromptDraws < static_cast<long>(options.minPromptDraws)) { ++statCrosshairFrames; framePromptDraws = 0; }
     if (framePromptDraws) {
         ++statPromptFrames; missingFrames = 0; ++presentFrames;
-        // E049: the four-dot prompt is 5 draws per eye; the pad-picture tutorial was 194 per frame (play3).
-        const int kind = framePromptDraws > 20 ? 2 : 1;
+        // E049: the four-dot prompt is 5 draws per eye; the pad-picture tutorial was 194 per frame (play3). E067 (L2
+        // e67-new5): the mouse variant of the interaction prompt is 22 per frame (11 per eye) -> threshold 60.
+        const int kind = framePromptDraws > 60 ? 2 : 1;
         static int lastKind{};
         if (kind != lastKind) { lastKind = kind; xricon::SetPromptKind(kind); Log("prompt-draw: kind %s (%ld draws this frame)\n", kind == 2 ? "tutorial" : "interaction", framePromptDraws); }
     }
@@ -799,9 +893,9 @@ void SignalAtPresent()
     }
     if (!statLast) statLast = now;
     if (now - statLast >= 10000) {
-        Log("prompt-draw: frames=%ld promptFrames=%ld shows=%ld hiddenDraws=%ld prompt=%d deskSkipped=%ld hudFrames=%ld hudMoved=%ld hudRefused=%ld\n",
-            statFrames, statPromptFrames, statShows, statHidden, promptOn ? 1 : 0, statDeskSkipped, statHudFrames, statHudMoved, statHudRefused);
-        statFrames = statPromptFrames = statHidden = statShows = statDeskSkipped = 0;
+        Log("prompt-draw: frames=%ld promptFrames=%ld crosshairFrames=%ld shows=%ld hiddenDraws=%ld prompt=%d deskSkipped=%ld hudFrames=%ld hudMoved=%ld hudRefused=%ld\n",
+            statFrames, statPromptFrames, statCrosshairFrames, statShows, statHidden, promptOn ? 1 : 0, statDeskSkipped, statHudFrames, statHudMoved, statHudRefused);
+        statFrames = statPromptFrames = statHidden = statShows = statDeskSkipped = statCrosshairFrames = 0;
         statHudFrames = statHudMoved = statHudRefused = 0;
         statLast = now;
     }
@@ -812,7 +906,7 @@ void OnPresent(IDXGISwapChain*)
     if (options.censusEveryMs) {
         if (censusFrame) { FlushEyeNotes(); Log("hud-census: e%d frame done draws=%ld logged=%d\n", censusEvent, frameAllDraws, censusLogged); censusFrame = false; }
         const DWORD now = GetTickCount();
-        if (now - censusLast >= options.censusEveryMs) { censusLast = now; censusFrame = true; censusLogged = 0; ++censusEvent; }
+        if (now - censusLast >= options.censusEveryMs) { censusLast = now; censusFrame = true; censusLogged = 0; hudTextLogged = 0; ++censusEvent; }
     }
     if (options.signal) SignalAtPresent();
     if (options.uiRects) UiAtPresent();

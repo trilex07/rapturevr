@@ -780,6 +780,8 @@ void Diagnose()
                 pd.signal = GetPrivateProfileIntW(L"RaptureVR", L"InteractionIcon", 0, ini.c_str()) != 0;
                 pd.hide = pd.signal && GetPrivateProfileIntW(L"RaptureVR", L"InteractionPromptHide", 0, ini.c_str()) != 0;
                 pd.clearFrames = GetPrivateProfileIntW(L"RaptureVR", L"InteractionPromptClearFrames", 6, ini.c_str());
+                pd.minPromptDraws = GetPrivateProfileIntW(L"RaptureVR", L"InteractionPromptMinDraws", 4, ini.c_str());
+                pd.traceHudOnly = GetPrivateProfileIntW(L"RaptureVR", L"PromptTraceHudOnly", 0, ini.c_str()) != 0;
                 {   // E065 lab: trace read-back box as fractions "x0,y0,x1,y1" (default = the four-dot prompt area)
                     wchar_t box[64]{};
                     GetPrivateProfileStringW(L"RaptureVR", L"PromptTraceBox", L"", box, 64, ini.c_str());
@@ -789,7 +791,8 @@ void Diagnose()
                         for (int i = 0; i < 4; ++i) pd.traceBox[i] = b[i];
                 }
                 {   // E065: subtitles / HUD placed below the gaze in head-tracked gameplay (HudPlace=0 = the game's screen pixels)
-                    pd.hudPlace = GetPrivateProfileIntW(L"RaptureVR", L"HudPlace", 0, ini.c_str()) != 0;
+                    pd.hudPlace = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"HudPlace", 0, ini.c_str()));
+                    if (pd.hudPlace < 0 || pd.hudPlace > 2) pd.hudPlace = 0;
                     auto real = [&](const wchar_t* key, double fallback, double lo, double hi) {
                         wchar_t text[32]{};
                         GetPrivateProfileStringW(L"RaptureVR", key, L"", text, 32, ini.c_str());
@@ -800,7 +803,7 @@ void Diagnose()
                     pd.hudDistM = real(L"HudDistance", 2.0, 0.5, 20.0);
                     pd.hudScale = real(L"HudScale", 0.6, 0.2, 1.5);
                     pd.hudAnchorX = real(L"HudAnchorX", 0.5, 0.0, 1.0);
-                    pd.hudAnchorY = real(L"HudAnchorY", 0.88, 0.0, 1.0);
+                    pd.hudAnchorY = real(L"HudAnchorY", 0.93, 0.0, 1.0);   // E067: measured subtitle line (e67-new8)
                 }
 #ifdef RAPTURE_TXFG
                 // E066: HUD scissor rectangles for the Quality-mode synthesized frame (XrFrameGenUi=0: no rectangles).

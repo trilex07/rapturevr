@@ -20,13 +20,17 @@ struct Options {
     bool signal{};             // feed xricon::SetPrompt
     bool hide{};               // skip the prompt draw
     unsigned clearFrames{6};
+    // E067 (L2 e67-walk2): the game's crosshair (g_crosshair 1) is drawn with the same 64x64 fill texture, one draw per eye;
+    // a frame counts as "prompt shown" only with at least this many fill draws (the four dots: several per eye).
+    unsigned minPromptDraws{4};
     unsigned censusEveryMs{};  // E048 diagnostic: one frame every N ms, log every draw into the eye images (HUD census)
     double traceBox[4]{0.440, 0.700, 0.560, 0.930};   // E065 lab: x0,y0,x1,y1 fractions read back by the trace (PromptTraceBox)
+    bool traceHudOnly{};       // E067 lab (PromptTraceHudOnly=1): the trace reads back only text / vector-fill draws
     // E065 HUD placement (subtitles): every other game HUD draw into the eye images in head-tracked gameplay gets a per-eye
     // viewport/scissor so the canvas point (anchorX, anchorY) lands on a head-locked point pitchDeg below the gaze at
     // distM metres, scaled by scale (1 = the game's pixel size). Off = the game's own placement (screen pixels).
-    bool hudPlace{};
-    double hudPitchDeg{-17}, hudDistM{2.0}, hudScale{0.6}, hudAnchorX{0.5}, hudAnchorY{0.88};
+    int hudPlace{};   // E067: 1 = text (glyph-cache) draws only, 2 = every HUD draw after the tone map (E065)
+    double hudPitchDeg{-17}, hudDistM{2.0}, hudScale{0.6}, hudAnchorX{0.5}, hudAnchorY{0.93};   // E067: subtitle line at y 0.915-0.944 (e67-new8)
     // E066 frame generation: collect the scissor rectangles of the game's HUD draws (Scaleform/Flash: subtitles, prompts)
     // into the eye-size targets after the eye's tone map, so the synthesized frame takes those pixels from the newest
     // native frame instead of interpolating the letters (txfg ui_rects).

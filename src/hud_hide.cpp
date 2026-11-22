@@ -12,7 +12,7 @@
 namespace hud {
 namespace {
 constexpr std::uintptr_t rvaConsoleGlobal = 0x1EBCDA8;   // IConsole* (E023)
-constexpr int maxVars = 8;
+constexpr int maxVars = 16;   // E067: 8 silently dropped the 9th entry (lab g_crosshair)
 struct Var { char name[48]{}; int value{}; void* cvar{}; long sets{}; bool reported{}; bool unlock{}; };
 Var vars[maxVars];
 std::atomic<bool> cursorHideSuspended{false};   // E031 VR laser holds the menu mouse
@@ -311,7 +311,8 @@ void Arm(const std::filesystem::path& log, const wchar_t* list)
     char text[512]{};
     WideCharToMultiByte(CP_UTF8, 0, list, -1, text, sizeof text, nullptr, nullptr);
     char* context{};
-    for (char* item = strtok_s(text, ";", &context); item && varCount < maxVars; item = strtok_s(nullptr, ";", &context)) {
+    for (char* item = strtok_s(text, ";", &context); item; item = strtok_s(nullptr, ";", &context)) {
+        if (varCount >= maxVars) { Log("hud: more than %d entries, '%s' and later ignored\n", maxVars, item); break; }
         Var v;
         while (*item == ' ') ++item;
         if (*item == '!') { v.unlock = true; ++item; }   // E061: '!name value' = clear VF_CONST_CVAR first (r_DepthOfField)
