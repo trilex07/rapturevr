@@ -7,6 +7,8 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 
 namespace fovea {
 // Tangents of an eye frustum: l < 0 < r, d < 0 < u (OpenXR angles -> tan).
@@ -52,6 +54,121 @@ inline void BuildMap(std::uint8_t* tiles, std::uint32_t tw, std::uint32_t th, st
             const float ty = rendered.u - (py > 1.f ? 1.f : py) * (rendered.u - rendered.d);
             tiles[y * tw + x] = TileRate(tx, ty, cx, cy, lens, innerDeg, outerDeg);
         }
+}
+
+// E057: any number of rings. Palette index k (0..count-1) = inside edgeDeg[k], index count = beyond the last edge,
+// index 15 = outside the lens (or outside the lens ellipse when lensCull > 0). rate[] / outsideRate are
+// NV_PIXEL_SHADING_RATE values: 0 cull (no shading), 5 1x1, 6 1x2, 7 2x1, 8 2x2, 9 2x4, 10 4x2, 11 4x4.
+struct Zones {
+    int count{2};
+    float edgeDeg[7]{26, 42};
+    std::uint8_t rate[8]{5, 8, 11};
+    std::uint8_t outsideRate{11};
+    float lensCull{};   // > 0: tiles outside the ellipse (lens half-extents x lensCull) use outsideRate; 0 = rectangle only
+};
+constexpr std::uint8_t kOutsideIndex = 15;
+
+inline int RateFromName(const char* s, std::size_t n)
+{
+    static const struct { const char* name; int rate; } names[] = {{"cull", 0}, {"1x1", 5}, {"1x2", 6}, {"2x1", 7}, {"2x2", 8},
+                                                                    {"2x4", 9}, {"4x2", 10}, {"4x4", 11}};
+    for (const auto& e : names) if (std::strlen(e.name) == n && !std::strncmp(e.name, s, n)) return e.rate;
+    return -1;
+}
+
+// "18:1x1,26:1x2,34:2x2,42:2x4,*:4x4[,lens:100,out:cull]": ascending edges in degrees, '*' = beyond the last edge (required, last).
+// False (zones unchanged) on any malformed entry.
+inline bool ParseZones(const char* text, Zones& out)
+{
+    Zones z = out;
+    z.count = 0;
+    bool star = false;
+    const char* p = text;
+    while (*p) {
+        while (*p == ' ' || *p == ',') ++p;
+        if (!*p) break;
+        const char* colon = std::strchr(p, ':');
+        if (!colon) return false;
+        const char* end = colon + 1;
+        while (*end && *end != ',' && *end != ' ') ++end;
+        if (!std::strncmp(p, "lens:", 5) || !std::strncmp(p, "out:", 4)) {   // optional: lens ellipse (percent), outside rate
+            if (*p == 'l') { const int pct = std::atoi(colon + 1); if (pct && (pct < 80 || pct > 200)) return false; z.lensCull = pct / 100.f; }
+            else { const int r = RateFromName(colon + 1, static_cast<std::size_t>(end - colon - 1)); if (r < 0) return false; z.outsideRate = static_cast<std::uint8_t>(r); }
+            p = end;
+            continue;
+        }
+        const int rate = RateFromName(colon + 1, static_cast<std::size_t>(end - colon - 1));
+        if (rate < 0 || star) return false;   // nothing but lens:/out: after '*'
+        if (*p == '*') { star = true; z.rate[z.count] = static_cast<std::uint8_t>(rate); }
+        else {
+            if (z.count >= 7) return false;
+            char* stop{};
+            const float deg = std::strtof(p, &stop);
+            if (stop != colon || !(deg > 0.f && deg < 90.f) || (z.count && deg <= z.edgeDeg[z.count - 1])) return false;
+            z.edgeDeg[z.count] = deg;
+            z.rate[z.count] = static_cast<std::uint8_t>(rate);
+            ++z.count;
+        }
+        p = end;
+    }
+    if (!star || !z.count) return false;
+    out = z;
+    return true;
+}
+
+inline std::uint8_t ZoneIndex(float tx, float ty, float cx, float cy, const Tangents& lens, const Zones& z)
+{
+    if (tx < lens.l || tx > lens.r || ty > lens.u || ty < lens.d) return kOutsideIndex;
+    if (z.lensCull > 0.f) {
+        const float mx = (lens.l + lens.r) * 0.5f, my = (lens.u + lens.d) * 0.5f;
+        const float hx = (lens.r - lens.l) * 0.5f * z.lensCull, hy = (lens.u - lens.d) * 0.5f * z.lensCull;
+        const float ex = (tx - mx) / hx, ey = (ty - my) / hy;
+        if (ex * ex + ey * ey > 1.f) return kOutsideIndex;
+    }
+    const float dot = tx * cx + ty * cy + 1.f;
+    const float len = std::sqrt((tx * tx + ty * ty + 1.f) * (cx * cx + cy * cy + 1.f));
+    float c = dot / len;
+    c = c > 1.f ? 1.f : c < -1.f ? -1.f : c;
+    const float deg = std::acos(c) * 57.2957795f;
+    for (int k = 0; k < z.count; ++k) if (deg <= z.edgeDeg[k]) return static_cast<std::uint8_t>(k);
+    return static_cast<std::uint8_t>(z.count);
+}
+
+inline void BuildMapZones(std::uint8_t* tiles, std::uint32_t tw, std::uint32_t th, std::uint32_t w, std::uint32_t h,
+                          const Tangents& rendered, const Tangents& lens, float cx, float cy, const Zones& z)
+{
+    for (std::uint32_t y = 0; y < th; ++y)
+        for (std::uint32_t x = 0; x < tw; ++x) {
+            const float px = (static_cast<float>(x) * 16.f + 8.f) / static_cast<float>(w);
+            const float py = (static_cast<float>(y) * 16.f + 8.f) / static_cast<float>(h);
+            const float tx = rendered.l + (px > 1.f ? 1.f : px) * (rendered.r - rendered.l);
+            const float ty = rendered.u - (py > 1.f ? 1.f : py) * (rendered.u - rendered.d);
+            tiles[y * tw + x] = ZoneIndex(tx, ty, cx, cy, lens, z);
+        }
+}
+
+inline float RateShare(int rate)
+{
+    switch (rate) { case 0: return 0.f; case 5: return 1.f; case 6: case 7: return 0.5f; case 8: return 0.25f;
+                    case 9: case 10: return 0.125f; case 11: return 0.0625f; default: return 1.f; }
+}
+
+// Palette for the viewport rates: entries 0..count = the zones, 15 = outside, the rest 4x4.
+inline void ZonePalette(const Zones& z, int out[16])
+{
+    for (int i = 0; i < 16; ++i) out[i] = 11;
+    for (int k = 0; k <= z.count; ++k) out[k] = z.rate[k];
+    out[kOutsideIndex] = z.outsideRate;
+}
+
+inline float ShadedShareZones(const std::uint8_t* tiles, std::uint32_t count, const Zones& z)
+{
+    if (!count) return 0;
+    int pal[16];
+    ZonePalette(z, pal);
+    double sum = 0;
+    for (std::uint32_t i = 0; i < count; ++i) sum += RateShare(pal[tiles[i] & 15]);
+    return static_cast<float>(sum / count);
 }
 
 // Share of full-rate shading work a map asks for (1x1 = 1, 2x2 = 1/4, 4x4 = 1/16). Diagnostic.

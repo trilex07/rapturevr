@@ -17,6 +17,7 @@
 // installed, the panel shows it unavailable). Refuses (logged) without NVAPI VRS support.
 #pragma once
 #include <filesystem>
+#include <string>
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
@@ -32,7 +33,13 @@ struct Options {
     float eyeInnerDeg{26}, eyeOuterDeg{42};       // eye tracked: rings around the gaze (E043: 20/35 ring visible at L4)
     bool gpuTiming{};          // FoveationGpuTiming: timestamp queries from the first scene target to Present, per mode
     unsigned abSeconds{};      // FoveationAbSeconds: L3 A/B, alternate the start mode with off every N s (0 = no)
-    bool gazeMarker{};         // FoveationGazeMarker: draw the gaze point + full-rate zone into both eye images (eye tracked)
+    bool gazeMarker{};
+    // E057: ring lists (FoveationEyeZones / FoveationFixedZones "deg:rate,...,*:rate"); when absent they are built from
+    // the inner/outer degrees above (1x1 / 2x2 / 4x4). Outside the lens: FoveationOutsideRate, FoveationLensCull.
+    std::string eyeZones, fixedZones;
+    std::string abZones;       // FoveationAbZones: with abSeconds, alternate the zones of BOTH modes between theirs (A) and this list (B)
+    int outsideRate{11};
+    float lensCull{};         // FoveationGazeMarker: draw the gaze point + full-rate zone into both eye images (eye tracked)
 };
 // From the proxy at startup. Arms the light hook client; installs at the first Present.
 void Arm(const std::filesystem::path& log, const Options& options);

@@ -23,7 +23,7 @@ Zastrzeżenia, które obowiązują każdą liczbę poniżej:
    **1.17 ms** (kopiowany na monitor, a przy mirrorze lewego oka i tak nadpisywany), FXAA 0.20, mirror 0.08, kopia pary
    0.083 (usunięta, E057), nakładki/xrEndFrame ~0. Oko 0 jest droższe od oka 1 o ~1.3 ms (rzeczy liczone raz na
    klatkę, np. cienie, idą w pierwszym oku).
-3. **Największe dźwignie wydajności:** foveacja (już włączona; bez niej **+2.9 ms**), rozdzielczość (85 %: **−2.2 ms**,
+3. **Największe dźwignie wydajności:** foveacja (już włączona; fixed 45/60 vs off w jednym runie **−0.45…−0.65 ms**, eye-tracking 26/42 dalsze **−1.1…−1.6 ms**; wycinanie rogów soczewki −0.8…−0.9 — patrz Dodatek), rozdzielczość (85 %: **−2.2 ms**,
    70 %: −2.7 ms — poniżej 85 % zysk maleje, koszty stałe ~8.5 ms dominują), SSDO off **−0.67**, view distance 35/20
    **−0.61**, shadow jitter off **−0.38**. Pominięcie draw desktopowego kompozytora silnika działa, ale **nie
    zmniejsza** kosztu fazy „desk” (1.1–1.7 ms zostaje) — ten czas to inna praca silnika po związaniu back buffera.
@@ -79,7 +79,7 @@ profilera (najpewniejsze), „A/B w runie” = przełączanie co 20 s w jednym p
 
 | zmiana | Δ GPU ms | metoda | wynik / uwagi |
 |---|---|---|---|
-| Foveacja off (FoveatedRendering=0) | **+2.87** | run vs run (16.29 vs 13.42) | foveacja jest kluczowa; zostaje |
+| Foveacja off (FoveatedRendering=0) | +0.45…+0.65 (w runie); +2.87 run vs run = głównie dryf | A/B w runie (Dodatek) | zostaje; eye 26/42 −1.1…−1.6 vs fixed |
 | Rozdzielczość 85 % (2272x2320) | **−2.16** | run vs run | 85.0 fps |
 | Rozdzielczość 70 % (1872x1912) | −2.72 | run vs run | 92.2 fps; ostatnie 15 % daje tylko −0.56 |
 | Oczy nieskręcone (3184x2296, ta sama liczba px) | −0.23 | run vs run | w szumie; canting nie kosztuje |
@@ -164,3 +164,66 @@ Metryki statyczne (głowa nieruchoma, 24 klatki 90 Hz, 2672x2728), L/R:
 
 Dowody: `test-output/matrix/{e57-*,s1-*,s2-*,s3-ab-*,s4-*}/` (RaptureVR.log z `gpu-prof:`, `sim/xrsim.log`,
 `sim/capture/*.png`), tabele `test-output/e57/series*.md`, plany `test-output/e57/plan*.txt`.
+
+## Dodatek (2026-11-22 01:40): foveacja — więcej stref, węższa strefa, maska soczewki; pozostałe pomysły
+
+Nowe opcje (E057, domyślnie zachowanie jak dotąd):
+- `FoveationEyeZones` / `FoveationFixedZones` = lista `kąt:stawka,…,*:stawka[,lens:<proc>,out:<stawka>]`, stawki
+  `1x1 1x2 2x1 2x2 2x4 4x2 4x4 cull` (np. `20:1x1,30:1x2,40:2x2,50:2x4,*:4x4`). Brak/niepoprawna lista = stare
+  pierścienie inner/outer (1x1/2x2/4x4). Test L1: domyślne strefy dają mapę identyczną z dotychczasową.
+- `FoveationLensCull=<80..200>` + `FoveationOutsideRate=0` = kafle poza elipsą soczewki (półosie FOV soczewki ×
+  proc.) bez cieniowania (NV „cull”). Domyślnie wyłączone.
+- Pomiar: `FoveationAbSeconds=20` + `FoveationAbZones=<lista>` przełącza strefy w jednym procesie (A/B bez szumu
+  międzyrunowego), raport `tools/sim_zone_report.py`.
+
+L1 — udział cieniowania (oko 2672x2728 skręcone, wzrok w środku; 1.0 = wszystko 1x1):
+
+| strefy | udział | z elipsą 100 % (cull) |
+|---|---|---|
+| fixed 45/60 (obecny tryb fixed) | 0.588 | 0.536 (22 % kafli wyciętych) |
+| eye 26/42 (obecny eye tracking) | 0.212 | 0.199 |
+| 18:1x1,26:1x2,34:2x2,42:2x4,*:4x4 | 0.162 | 0.149 |
+| 20:1x1,30:1x2,40:2x2,50:2x4,*:4x4 | 0.210 | 0.197 |
+| 40:1x1,48:1x2,56:2x2,64:2x4,*:4x4 | 0.661 | – |
+
+L2 — A/B w jednym runie (A = fixed 45/60; symulator nie ma wzroku, więc strefy „eye” są mierzone jako wycentrowane —
+to przybliżenie eye trackingu przy patrzeniu na wprost):
+
+| B | Δ GPU ms (runy) | uwagi |
+|---|---|---|
+| foveacja off (A = fixed 45/60) | **+0.61, +0.45, +0.65** | korekta: wcześniejsze „+2.87” z porównania run-vs-run to głównie dryf |
+| 26/42 (obecny eye tracking) | **−1.61, −1.12** | najlepszy zmierzony układ; działa tylko ze świeżym wzrokiem (L4) |
+| 20/30/40/50 z 1x2 i 2x4 | −1.01 (1 run) | nie lepszy od 26/42 |
+| 18/26/34/42 z 1x2 i 2x4 | −0.62, +0.89 | brak wiarygodnego zysku mimo mniejszego udziału |
+| 40/48/56/64 z pośrednimi (fixed) | −0.01 | bez zysku względem 45/60 |
+| elipsa soczewki 110 % + cull | **−0.90** | |
+| elipsa soczewki 100 % + cull | **~−0.8** (okna odstające pominięte) | |
+
+Wnioski: (1) koszt pikseli nie jest równomierny — pierścień fixed 45/60 tnie głównie rogi (często niebo, tanie):
+1.0→0.588 udziału = −0.5 ms, a 0.588→0.212 (środek) = −1.1…−1.6 ms; (2) pośrednie stawki 1x2/2x4 dają mniej, niż
+wynika z udziału — więcej pierścieni nie przyniosło udowodnionego zysku, więc **domyślne zostają** (fixed 45/60, eye
+26/42); (3) wycinanie rogów poza soczewką to największy nowy zysk (~0.8–0.9 ms), ale nie wiadomo, czy elipsa nie
+wchodzi w widoczny obszar PSVR2 i czy post-process nie rozmywa krawędzi wyciętych rogów — **do strojenia w goglach**
+(start: `FoveationLensCull=110`, `FoveationOutsideRate=0`; jeśli rogi widać → 120). Ostateczne kąty eye trackingu
+(np. węższa strefa 20°) również **do strojenia w goglach (L4)**: L2 nie pokazuje, czy granica strefy jest widoczna.
+Migotanie: w wycinku centralnym (±20°) węższe strefy nie zwiększyły metryk (tdiff/flick% spadają, bo grube
+cieniowanie rozmywa) — metryka nie ocenia utraty ostrości ani widoczności granic stref.
+
+Pozostałe pomysły (kolejność wg spodziewanego zysku):
+1. **XR_KHR_visibility_mask:** symulator jej nie ma; czy SteamVR/PSVR2 ją zgłasza — niezweryfikowane (sprawdzić
+   `xr_inventory` przy następnej sesji ze SteamVR). Do tego czasu przybliżenie elipsą (wyżej, −0.8…−0.9 ms L2).
+2. **Praca liczona dwa razy:** oko 0 jest stale droższe od oka 1 o 1.0–1.3 ms; w A/B `e_Shadows 0` obniża głównie
+   fazę oka 1 (−0.43 vs −0.10 ms), co pasuje do hipotezy, że drugie oko częściowo przelicza cienie, ale mieści się
+   w szumie ±0.3 ms. Różnicy oko0−oko1 nie tłumaczą cienie, SSDO ani zasięg (Δ się nie zmienia). Rekomendacja:
+   spis draw-calli per oko (sonda `PromptDrawCensus` / gfx census z celami shadow-map) przed jakimkolwiek
+   współdzieleniem — 1 sesja.
+3. **ReadbackDepthMode 2 vs 1:** dwie pary runów dały +2.0 i +0.07 ms — nierozstrzygnięte (szum międzyrunowy).
+   Potrzebny przełącznik w runie (klucz czytany na żywo) — rekomendacja; ewentualna okluzja bez znikania
+   (głębia z poprzedniej klatki renderowana szerszym FOV) dopiero po zmierzeniu, że tryb 2 kosztuje.
+4. **Cienie:** `e_Shadows 0` w całości to tylko −0.24 ms (A/B), `e_GsmLodsNum 2` bez zysku, jitter off −0.38 (już
+   w profilu). Rozdzielczość map/kaskady/cache dalekich kaskad mogą dać najwyżej ułamek tego — nie warto.
+5. **Post-process:** `r_PostProcessEffects` silnik blokuje (NOT applied), `r_DepthOfField` trzymany przez grę,
+   motion blur już 0, flary/aberracja ~0 ms. SSDO off −0.67 ms (A/B) to jedyny duży post — opcja w panelu (#6).
+6. **85 % + FSR1/CAS:** CAS = wyostrzanie → według naszych pomiarów zwiększa migotanie (sharpening 50 % podwajał
+   piksele migoczące) — nie polecam. FSR1 EASU bez RCAS przy 85 % (−2.2 ms) to możliwa poprawa ostrości bez
+   migotania — wymaga implementacji passu (1–2 sesje) i oceny w goglach.

@@ -101,6 +101,37 @@ int main(int argc, char** argv)
     } else {
         std::printf("no hardware D3D11 device (0x%08lX); install part skipped\n", hr);
     }
+    {   // E057: ring lists. Defaults must reproduce the two-ring map exactly; parser refuses malformed lists.
+        Zones z; z.edgeDeg[0] = 40; z.edgeDeg[1] = 55;
+        std::vector<std::uint8_t> zl(TW * TH);
+        BuildMapZones(zl.data(), TW, TH, W, H, Rendered(), LensLeft(), 0, 0, z);
+        int pal[16]; ZonePalette(z, pal);
+        int same = 0;
+        for (std::uint32_t i = 0; i < TW * TH; ++i) same += (pal[zl[i]] == 5 ? 0 : pal[zl[i]] == 8 ? 1 : 2) == left[i];
+        CHECK(same == static_cast<int>(TW * TH), "default zones differ from the two-ring map (%d of %u)", same, TW * TH);
+        Zones p;
+        CHECK(ParseZones("18:1x1,26:1x2,34:2x2,42:2x4,*:4x4", p) && p.count == 4 && p.rate[1] == 6 && p.rate[4] == 11, "valid list refused");
+        Zones c;
+        CHECK(ParseZones("45:1x1,60:2x2,*:4x4,lens:100,out:cull", c) && c.lensCull == 1.0f && c.outsideRate == 0 && c.count == 2, "lens/out tokens refused");
+        Zones q = p;
+        CHECK(!ParseZones("26:1x1,18:2x2,*:4x4", q) && !ParseZones("18:1x1,26:2x2", q) && !ParseZones("18:3x3,*:4x4", q), "invalid list accepted");
+        // Shading share on the canted 2672x2728 eye (symmetric tan 1.302 x 1.327, whole image = lens), gaze centred.
+        const Tangents canted{-1.302f, 1.302f, 1.327f, -1.327f};
+        const std::uint32_t cw = 2672, ch = 2728, ctw = (cw + 15) / 16, cth = (ch + 15) / 16;
+        std::vector<std::uint8_t> t(ctw * cth);
+        const char* lists[] = {"45:1x1,60:2x2,*:4x4", "26:1x1,42:2x2,*:4x4", "45:1x1,52:1x2,60:2x2,68:2x4,*:4x4",
+                               "35:1x1,45:1x2,55:2x2,65:2x4,*:4x4", "18:1x1,26:1x2,34:2x2,42:2x4,*:4x4", "20:1x1,30:1x2,40:2x2,50:2x4,*:4x4"};
+        for (const char* text : lists) {
+            Zones zz; ParseZones(text, zz);
+            for (float cull : {0.f, 1.0f, 1.1f}) {
+                zz.lensCull = cull; zz.outsideRate = 0;
+                BuildMapZones(t.data(), ctw, cth, cw, ch, canted, canted, 0, 0, zz);
+                int outsideTiles = 0; for (auto v : t) outsideTiles += v == kOutsideIndex;
+                std::printf("zones %-36s lensCull %.1f: shaded share %.3f, culled %.1f %%\n", text, cull,
+                            ShadedShareZones(t.data(), ctw * cth, zz), 100.0 * outsideTiles / t.size());
+            }
+        }
+    }
     std::printf(failures ? "fovea_smoke: %d FAILURES\n" : "fovea_smoke: ok\n", failures);
     return failures ? 1 : 0;
 }

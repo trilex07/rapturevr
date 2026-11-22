@@ -698,6 +698,19 @@ void Diagnose()
                     fo.abSeconds = GetPrivateProfileIntW(L"RaptureVR", L"FoveationAbSeconds", 0, ini.c_str());
                     if (fo.abSeconds > 600) fo.abSeconds = 600;
                     fo.gazeMarker = GetPrivateProfileIntW(L"RaptureVR", L"FoveationGazeMarker", 0, ini.c_str()) != 0;
+                    {   // E057: ring lists and the area outside the lens
+                        char zones[256]{};
+                        GetPrivateProfileStringA("RaptureVR", "FoveationEyeZones", "", zones, sizeof zones, std::filesystem::path(ini).string().c_str());
+                        fo.eyeZones = zones;
+                        GetPrivateProfileStringA("RaptureVR", "FoveationFixedZones", "", zones, sizeof zones, std::filesystem::path(ini).string().c_str());
+                        fo.fixedZones = zones;
+                        GetPrivateProfileStringA("RaptureVR", "FoveationAbZones", "", zones, sizeof zones, std::filesystem::path(ini).string().c_str());
+                        fo.abZones = zones;
+                        const int outside = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"FoveationOutsideRate", 11, ini.c_str()));
+                        fo.outsideRate = outside == 0 || (outside >= 5 && outside <= 11) ? outside : 11;
+                        const int cull = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"FoveationLensCull", 0, ini.c_str()));
+                        fo.lensCull = cull >= 80 && cull <= 200 ? cull / 100.f : 0.f;   // percent of the lens half-extents
+                    }
                     fflush(file);
                     fovea::Arm(logPath, fo);
                     gfx::LightClient client;

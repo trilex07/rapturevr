@@ -127,7 +127,7 @@ function Send-CvarStep([string]$name, [string]$value) {
 function Send-SimCommand([string]$text) {
     # xrsim reacts to a new write time of command.txt; one batch per write, applied atomically at the next frame.
     [System.IO.File]::WriteAllText((Join-Path $simDir 'command.txt'), "$text`r`n", [System.Text.Encoding]::ASCII)
-    "sim-cmd $(Get-Date -Format 'HH:mm:ss.fff') $text"
+    "sim-cmd $(Get-Date -Format 'HH:mm:ss.fff') tick=$([SimLaunchInput]::GetTickCount64()) $text"
     Start-Sleep -Milliseconds 120
 }
 

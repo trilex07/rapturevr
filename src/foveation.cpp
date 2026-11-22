@@ -43,11 +43,15 @@ struct EyeMap {
     float cx{}, cy{}, inner{}, outer{};
     int builtMode{-1};
     float share{};
+    int pal[16]{5, 8, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11};   // E057: viewport palette of this map
 };
 
 struct State {
     std::filesystem::path log;
     Options options;
+    Zones eyeZones, fixedZones;   // E057
+    Zones abZones, baseEye, baseFixed;
+    bool abZonesOn{};
     bool armed{}, installed{}, failed{};
     int nvStatus{};
     ID3D11Device* device{};            // identity; the game keeps it alive
@@ -119,10 +123,12 @@ int SetViewportRates(unsigned count)
     if (!count) count = 1;
     if (count > 16) count = 16;
     ViewportRate v[16]{};
+    const int* pal = s.appliedEye >= 0 ? s.eyes[s.appliedEye].pal : nullptr;
     for (unsigned i = 0; i < count; ++i) {
         v[i].enabled = TRUE;
         for (int& r : v[i].rates) r = paletteRates[2];
-        for (int p = 0; p < 3; ++p) v[i].rates[p] = paletteRates[p];
+        if (pal) for (int p = 0; p < 16; ++p) v[i].rates[p] = pal[p];
+        else for (int p = 0; p < 3; ++p) v[i].rates[p] = paletteRates[p];
     }
     Rates rates{sizeof(Rates) | (1u << 16), count, v};
     return s.setRates(s.context, &rates);
@@ -229,11 +235,13 @@ bool BuildEye(int index, int mode)
     if (mode == 2) GazeTangent(s.gaze, cx, cy);
     const float inner = mode == 2 ? s.options.eyeInnerDeg : s.options.fixedInnerDeg;
     const float outer = mode == 2 ? s.options.eyeOuterDeg : s.options.fixedOuterDeg;
+    const Zones& zones = mode == 2 ? s.eyeZones : s.fixedZones;
     const bool sameSize = m.texture[0] && m.tw == tw && m.th == th;
     if (sameSize && m.builtMode == mode && std::fabs(cx - m.cx) < 0.02f && std::fabs(cy - m.cy) < 0.02f && m.inner == inner)
         return true;
     m.tiles.resize(static_cast<size_t>(tw) * th);
-    BuildMap(m.tiles.data(), tw, th, s.sceneW, s.sceneH, m.rendered, m.lens, cx, cy, inner, outer);
+    BuildMapZones(m.tiles.data(), tw, th, s.sceneW, s.sceneH, m.rendered, m.lens, cx, cy, zones);
+    ZonePalette(zones, m.pal);
     if (!sameSize) {
         for (int k = 0; k < EyeMap::slots; ++k) { Release(m.view[k]); Release(m.texture[k]); }
         D3D11_TEXTURE2D_DESC td{};
@@ -256,7 +264,7 @@ bool BuildEye(int index, int mode)
         m.current = next;
     }
     m.cx = cx; m.cy = cy; m.inner = inner; m.outer = outer; m.builtMode = mode;
-    m.share = ShadedShare(m.tiles.data(), tw * th);
+    m.share = ShadedShareZones(m.tiles.data(), tw * th, zones);
     ++s.mapUpdates;
     return true;
 }
@@ -267,6 +275,26 @@ void Arm(const std::filesystem::path& log, const Options& options)
     s.log = log;
     s.options = options;
     s.armed = true;
+    // E057 zones: default = the two inner/outer rings (1x1 / 2x2 / 4x4), replaced by a valid ring list.
+    auto setup = [&](Zones& z, float inner, float outer, const std::string& text, const char* what) {
+        z = Zones{};
+        z.edgeDeg[0] = inner; z.edgeDeg[1] = outer;
+        z.outsideRate = static_cast<std::uint8_t>(options.outsideRate);
+        z.lensCull = options.lensCull;
+        if (!text.empty() && !ParseZones(text.c_str(), z)) Log("fovea: %s zones '%s' invalid; inner/outer rings kept\n", what, text.c_str());
+        char line[256]; int k = 0;
+        for (int i = 0; i < z.count; ++i) k += std::snprintf(line + k, sizeof line - k, "%.0f:%d ", z.edgeDeg[i], z.rate[i]);
+        std::snprintf(line + k, sizeof line - k, "*:%d outside:%d lensCull:%.2f", z.rate[z.count], z.outsideRate, z.lensCull);
+        Log("fovea: %s zones %s (NV rates: 5 1x1, 6 1x2, 8 2x2, 9 2x4, 11 4x4, 0 cull)\n", what, line);
+    };
+    setup(s.fixedZones, options.fixedInnerDeg, options.fixedOuterDeg, options.fixedZones, "fixed");
+    setup(s.eyeZones, options.eyeInnerDeg, options.eyeOuterDeg, options.eyeZones, "eye");
+    s.baseEye = s.eyeZones; s.baseFixed = s.fixedZones;
+    if (options.abSeconds && !options.abZones.empty()) {
+        setup(s.abZones, options.fixedInnerDeg, options.fixedOuterDeg, options.abZones, "A/B alternative (B)");
+        Zones probe = s.abZones;
+        s.abZonesOn = ParseZones(options.abZones.c_str(), probe);
+    }
     s.timing = options.gpuTiming;
     if (options.gazeMarker) Log("fovea: gaze marker on (eye tracked: white dot/square = gaze, green box = full-rate zone)\n");
     s.abMode = vrsettings::FoveationMode();
@@ -383,10 +411,20 @@ void OnPresent(IDXGISwapChain* chain)
     }
     const DWORD now = GetTickCount();
     int selected = s.failed ? 0 : vrsettings::FoveationMode();
-    if (s.options.abSeconds && !s.failed) {
+    if (s.options.abSeconds && !s.failed && s.abZonesOn) {
+        // E057: zones A/B (mode unchanged): phase 1 = the alternative list for both modes.
+        const int phase = static_cast<int>((now / (s.options.abSeconds * 1000u)) % 2u);
+        if (phase != s.abPhase) {
+            s.abPhase = phase;
+            s.eyeZones = phase ? s.abZones : s.baseEye;
+            s.fixedZones = phase ? s.abZones : s.baseFixed;
+            s.eyes[0].builtMode = s.eyes[1].builtMode = -1;   // rebuild both maps
+            Log("fovea: A/B zones -> %s tick=%llu\n", phase ? "B" : "A", GetTickCount64());
+        }
+    } else if (s.options.abSeconds && !s.failed) {
         const int phase = static_cast<int>((now / (s.options.abSeconds * 1000u)) % 2u);
         selected = phase ? s.abMode : 0;
-        if (phase != s.abPhase) { s.abPhase = phase; Log("fovea: A/B phase -> selected %d\n", selected); }
+        if (phase != s.abPhase) { s.abPhase = phase; Log("fovea: A/B phase -> selected %d tick=%llu\n", selected, GetTickCount64()); }
     }
     const bool fresh = GazeFresh();
     int mode = EffectiveMode(selected, fresh);
