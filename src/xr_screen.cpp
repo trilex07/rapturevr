@@ -27,7 +27,7 @@
 #include <cmath>
 
 #include <atomic>
-namespace { std::atomic<unsigned long long> projectedTotal{0}, waitMicros{0}, waitFrames{0}; }
+namespace { std::atomic<unsigned long long> projectedTotal{0}, waitMicros{0}, waitFrames{0}; std::atomic<unsigned> eyeImageW{0}, eyeImageH{0}; }
 namespace xrdiag {
 unsigned long long ProjectedFrames() { return projectedTotal.load(std::memory_order_relaxed); }
 void WaitTotals(unsigned long long& micros, unsigned long long& frames) { micros = waitMicros.load(std::memory_order_relaxed); frames = waitFrames.load(std::memory_order_relaxed); }
@@ -83,9 +83,11 @@ struct State {
     int64_t format{};
     unsigned submitted{}, skipped{};
     DWORD captureMs{}, lastCapture{};
+    bool captureAsync{}; unsigned captureMax{12};   // E059: XrCaptureAsync, XrCaptureMax
     unsigned captures{}, requestedCaptures{};
     // Per-report-window cost of each XR step, in ms: sum and maximum. [5] is the game's own time between two Submit calls.
     double stepSum[6]{}, stepMax[6]{};
+    LARGE_INTEGER prevMark{}; unsigned late12{}, late20{};   // E059: submit-to-submit intervals over 12.5 / 20 ms
     unsigned stepFrames{};
     LARGE_INTEGER lastSubmitEnd{};
     // E041: what each XR frame showed. 0 projection layer (head-tracked eyes), 1 cinema screen with an engine stereo
@@ -386,6 +388,12 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         state.stepSum[5]+=ms; if (ms>state.stepMax[5]) state.stepMax[5]=ms;
     }
     ++state.stepFrames;
+    if (state.prevMark.QuadPart) {
+        const double interval=(mark.QuadPart-state.prevMark.QuadPart)*1000.0/frequency.QuadPart;
+        if (interval>12.5) ++state.late12;
+        if (interval>20.0) ++state.late20;
+    }
+    state.prevMark=mark;
     XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO}; XrFrameState frame{XR_TYPE_FRAME_STATE};
     if (!Ok(state.WaitFrame(state.session,&wait,&frame),"wait frame")) return;
     state.period.store(frame.predictedDisplayPeriod);
@@ -559,14 +567,16 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         state.offBackAccepted=0;
         for (auto& n:state.emptyWhy) n=0;
         const double n=state.stepFrames?state.stepFrames:1;
-        Log("xr-timing: frames=%u meanMs/maxMs waitFrame=%.2f/%.2f beginFrame=%.2f/%.2f acquireWaitImages=%.2f/%.2f copyRelease=%.2f/%.2f endFrame=%.2f/%.2f gameBetweenSubmits=%.2f/%.2f\n",
+        Log("xr-timing: frames=%u meanMs/maxMs waitFrame=%.2f/%.2f beginFrame=%.2f/%.2f acquireWaitImages=%.2f/%.2f copyRelease=%.2f/%.2f endFrame=%.2f/%.2f gameBetweenSubmits=%.2f/%.2f intervals>12.5ms=%u >20ms=%u\n",
             state.stepFrames,state.stepSum[0]/n,state.stepMax[0],state.stepSum[1]/n,state.stepMax[1],state.stepSum[2]/n,state.stepMax[2],
-            state.stepSum[3]/n,state.stepMax[3],state.stepSum[4]/n,state.stepMax[4],state.stepSum[5]/n,state.stepMax[5]);
+            state.stepSum[3]/n,state.stepMax[3],state.stepSum[4]/n,state.stepMax[4],state.stepSum[5]/n,state.stepMax[5],state.late12,state.late20);
+        state.late12=state.late20=0;
         if (state.projection) { Log("xr-projection: projected=%u fallbackHeadLocked=%u\n",state.projected,state.fallback); state.projected=state.fallback=0; }
         Log("xr-frame: projection=%u screenStereoScene=%u screenFlat2d=%u noEyes=%u monoFlat=%u cutscene=%d\n",state.classFrames[0],state.classFrames[1],
             state.classFrames[2],state.classFrames[3],state.monoFrames,vrcam::CutsceneActive()?1:0);
         for (auto& count:state.classFrames) count=0;
         state.monoFrames=0;
+        if (state.captureAsync) { unsigned st{}, wr{}, dr{}; gfx::StereoCaptureCounts(st,wr,dr); Log("xr-capture: async pairs started=%u read=%u dropped=%u (max %u, every %lu ms)\n",st,wr,dr,state.captureMax,state.captureMs); }
         if (state.captureMs) {
             Log("xr-eyecompare: same/differ/uniform projection=%u/%u/%u screenStereoScene=%u/%u/%u screenFlat2d=%u/%u/%u\n",
                 state.cmpSame[0],state.cmpDiff[0],state.cmpUniform[0],state.cmpSame[1],state.cmpDiff[1],state.cmpUniform[1],
@@ -605,6 +615,11 @@ bool AheadTime(int frames, XrSpace* local, XrTime* time)
     *time=base+step*(frames<0?0:frames>4?4:frames);
     return true;
 }
+bool EyeImageSize(unsigned& width, unsigned& height)
+{
+    width=eyeImageW.load(std::memory_order_relaxed); height=eyeImageH.load(std::memory_order_relaxed);
+    return width && height;
+}
 bool RecommendedEyeSize(unsigned& width, unsigned& height)
 {
     width=recommendedW.load(); height=recommendedH.load();
@@ -618,6 +633,8 @@ void Enable(const std::filesystem::path& log) {
     const auto ini=log.parent_path()/L"RaptureVR.ini";
     const UINT seconds=GetPrivateProfileIntW(L"RaptureVR",L"XrCaptureEverySeconds",0,ini.c_str());
     state.captureMs=seconds?1000u*(seconds<5?5:seconds>60?60:seconds):0;
+    state.captureAsync=GetPrivateProfileIntW(L"RaptureVR",L"XrCaptureAsync",0,ini.c_str())!=0;
+    {   const UINT most=GetPrivateProfileIntW(L"RaptureVR",L"XrCaptureMax",12,ini.c_str()); state.captureMax=most<1?1:most>1000?1000:most; }
     state.lastCapture=GetTickCount();
     const UINT fov=GetPrivateProfileIntW(L"RaptureVR",L"XrScreenFovDegrees",52,ini.c_str());
     state.screenFovDeg=static_cast<float>(fov<20?20:fov>90?90:fov);
@@ -735,7 +752,16 @@ void Present(IDXGISwapChain* chain)
         Log("xr-screen: device changed; diagnostic stopped, restart required\n"); state.failed=true; Cleanup(); return;
     }
     if ((state.width!=desc[0].Width || state.height!=desc[0].Height) && !Resize(desc[0].Width,desc[0].Height)) { Cleanup(); return; }
-    if (state.captureMs && state.captures<12 && GetTickCount()-state.lastCapture>=state.captureMs) {
+    eyeImageW.store(desc[0].Width,std::memory_order_relaxed); eyeImageH.store(desc[0].Height,std::memory_order_relaxed);   // E059
+    if (state.captureAsync) {
+        // E059: periodic same-frame eye pairs without a stall, gameplay (projection) frames only; no start-up/class captures.
+        gfx::PollStereoCapture(context.Get());
+        if (state.frameClass==0 && state.captures<state.captureMax && GetTickCount()-state.lastCapture>=state.captureMs &&
+            gfx::CaptureStereoPairAsync(context.Get(),eyes[0].Get(),eyes[1].Get())) {
+            state.lastCapture=GetTickCount(); ++state.captures;
+            Log("xr-screen: async eye pair %u/%u started tick=%llu %ux%u\n",state.captures,state.captureMax,GetTickCount64(),desc[0].Width,desc[0].Height);
+        }
+    } else if (state.captureMs && state.captures<state.captureMax && GetTickCount()-state.lastCapture>=state.captureMs) {
         state.lastCapture=GetTickCount(); ++state.captures;
         gfx::CaptureStereoPair(context.Get(),eyes[0].Get(),eyes[1].Get(),back.Get());
     } else if (state.captureMs && state.requestedCaptures<24 && captureNow.exchange(false)) {

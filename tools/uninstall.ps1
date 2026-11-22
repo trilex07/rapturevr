@@ -45,6 +45,13 @@ foreach ($d in @($receipt.createdDirs)) {
     }
 }
 if ($receipt.runtimeLog -and -not $receipt.runtimeLog.existedBefore -and (Test-Path -LiteralPath $receipt.runtimeLog.path)) {
+    # E059: keep a copy first (E058 lost the headset session's log this way); the newest 20 are kept.
+    $logArchive = Join-Path $env:LOCALAPPDATA 'RaptureVR\logs'
+    New-Item -ItemType Directory -Force $logArchive | Out-Null
+    $stamp = (Get-Item -LiteralPath $receipt.runtimeLog.path).LastWriteTime.ToString('yyyyMMdd-HHmmss')
+    Copy-Item -LiteralPath $receipt.runtimeLog.path -Destination (Join-Path $logArchive "RaptureVR-$stamp.log") -Force
+    Get-ChildItem -LiteralPath $logArchive -Filter 'RaptureVR-*.log' | Sort-Object LastWriteTime -Descending | Select-Object -Skip 20 | Remove-Item -Confirm:$false
+    "archived $($receipt.runtimeLog.path) -> $logArchive\RaptureVR-$stamp.log"
     Remove-Item -LiteralPath $receipt.runtimeLog.path -Confirm:$false
 }
 foreach ($m in $receipt.modified) {

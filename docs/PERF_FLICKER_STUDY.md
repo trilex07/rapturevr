@@ -227,3 +227,12 @@ Pozostałe pomysły (kolejność wg spodziewanego zysku):
 6. **85 % + FSR1/CAS:** CAS = wyostrzanie → według naszych pomiarów zwiększa migotanie (sharpening 50 % podwajał
    piksele migoczące) — nie polecam. FSR1 EASU bez RCAS przy 85 % (−2.2 ms) to możliwa poprawa ostrości bez
    migotania — wymaga implementacji passu (1–2 sesje) i oceny w goglach.
+
+## Dodatek E059 (2026-11-22 03:30): kandydat 90 fps — zmierzony razem
+
+Szczegóły i dowody: `docs/ENGINE_NOTES.md` E059. Wszystko L2 (symulator, bez kosztu kompozytora SteamVR).
+- Rozmiar oczu działa od pierwszej sceny (`EyeSizeAtStart=1`); zmiana rozdzielczości w trakcie sesji nie działa (silnik odbudowuje rozmiar startowy) — panel działa od następnego startu.
+- Profil: 90 % (2408x2456 przy SteamVR 100 %), `r_SSDO 0`, `r_ShadowJittering 0`, `VrSharpening=0`, `ReadbackSmallMaxStale=60`, foveacja eye 26/42 (fixed 45/60 bez wzroku).
+- Przejście 180 s przy 90 Hz: 900/900 klatek w każdym oknie 10 s po ~40 s od startu sceny, odstępy > 20 ms 0.3–0.5 %. Turbo w ruchu: GPU 8.1–8.5 ms średnio, 3.1–8.4 % klatek > 11.1 ms (dwa przebiegi) (95 %: 9.3 ms / 11.0 %, 100 %: 9.5 ms / 12.4 %).
+- Odrzucone: view distance 35/20 (znikają dalekie domy/drzewa), `FoveationLensCull` (prawdziwa maska PSVR2: rogi są widoczne).
+- Źródło spików: wymuszone czekania odczytu 32x32 (20–77 na 10 s) → limit 60 (90 Hz: 64 → 4 czekania, okna 796–883 → 900 klatek).

@@ -1,6 +1,7 @@
 #include "vr_settings.h"
 #include "window_size.h"
 #include "render_size.h"
+#include "game_cfg.h"
 #include <windows.h>
 #include <atomic>
 #include <cstdarg>
@@ -20,6 +21,8 @@ bool (*aspectQuery)(double&){};   // E050: rendered FOV aspect (null = 16:9)
 unsigned long long (*framesQuery)(){};                       // E051: projection frames (xrdiag::ProjectedFrames)
 double (*hzQuery)(){};                                       // E051: headset refresh rate
 void (*waitQuery)(unsigned long long&, unsigned long long&){}; // E051: xrWaitFrame totals
+bool (*eyeQuery)(unsigned&, unsigned&){};                     // E059: real eye image size (xrdiag::EyeImageSize)
+bool saveForNextStart{};                                      // E059: EyeSizeAtStart=1 -> eye-size.txt
 unsigned liveRecW{}, liveRecH{};
 double liveAspect{16.0 / 9.0};
 int liveScale{100};
@@ -105,6 +108,9 @@ unsigned long long autoLastFrames{}, autoLastWaitUs{}, autoLastWaitN{};
 int autoSlow{}, autoFast{};
 void AutoStep()
 {
+    // E059: with EyeSizeAtStart the engine keeps the start size; an in-session Auto step would only cause three refused
+    // rebuild hitches. Auto then = the start scale (VrAutoStartScale), chosen by measurement for 90 Hz.
+    if (saveForNextStart) return;
     if (!framesQuery || !hzQuery || !waitQuery) return;
     const ULONGLONG now = GetTickCount64();
     if (now - autoLastTick < 1000) return;
@@ -151,11 +157,17 @@ DWORD WINAPI Watch(LPVOID)
         liveRecW = recW; liveRecH = recH; liveAspect = aspect;
         liveScale = vrsettings::RenderScalePercent();
         autoScale = 85;   // E051: Auto starts at 85 %
+        {   // E059: VrAutoStartScale (50..100) overrides the Auto start
+            const auto ini = logPath.parent_path() / L"RaptureVR.ini";
+            const int startPct = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrAutoStartScale", 85, ini.c_str()));
+            if (startPct >= 50 && startPct <= 100) autoScale = startPct;
+        }
         runtimeScale = (liveScale == 0 ? autoScale : liveScale) / 100.0;
         const rsize::Size size = rsize::FromRecommended(recW, recH, runtimeScale, aspect);
         wantW = size.width; wantH = size.height;
         Log("render-size: source=runtime recommended %ux%u per eye, RenderScale=%.2f, aspect %.3f (%s) -> %dx%d (same pixel count x scale^2) after %lu ms\n",
             recW, recH, runtimeScale, aspect, fovAspect ? "rendered FOV, square pixels" : "16:9", wantW, wantH, GetTickCount() - start);
+        if (saveForNextStart) { gamecfg::SaveEyeSize(wantW, wantH); Log("eye-size: %dx%d saved for the next start (game.cfg before the engine reads it, E059)\n", wantW, wantH); }
     }
     originalProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Proc)));
     RECT rc{};
@@ -185,6 +197,7 @@ DWORD WINAPI Watch(LPVOID)
             const rsize::Size size = rsize::FromRecommended(liveRecW, liveRecH, pct / 100.0, liveAspect);
             wantW = size.width; wantH = size.height; attempts = 0; lastAttempt = 0; autoHoldUntil = GetTickCount64() + 6000;
             Log("render-size: VR panel resolution %s %d %% -> %dx%d\n", liveScale == 0 ? "Auto, starting at" : "", pct, wantW, wantH);
+            if (saveForNextStart) { gamecfg::SaveEyeSize(wantW, wantH); Log("eye-size: %dx%d saved for the next start (in-session size changes are rebuilt to the start size, E059)\n", wantW, wantH); }
         }
         if (liveRecW && liveScale == 0) AutoStep();
         GetClientRect(window, &rc);
@@ -196,9 +209,28 @@ DWORD WINAPI Watch(LPVOID)
                 cw, ch, w, h, sizeMessages.load(), lastSizeW.load(), lastSizeH.load(), minMaxCalls.load());
             lastCw = cw; lastCh = ch; lastVw = w; lastVh = h;
         }
+        // E059: the real eye image size (what the engine renders and XR submits), logged on every change. The engine
+        // keeps its eye targets at the size game.cfg had at start: an r_Width request later is rebuilt back to it
+        // (L2 e57-base1, e58-plain1: three requests, three rebuilds at 2560x1440, each a no-eyes hitch). After three
+        // refused requests for one wanted size no more are made (no hitches); the size applies at the next start.
+        static unsigned lastEw{}, lastEh{};
+        static int refusedW{}, refusedH{};
+        unsigned ew{}, eh{};
+        if (eyeQuery && eyeQuery(ew, eh) && (ew != lastEw || eh != lastEh)) {
+            Log("eye-size: real eye images %ux%u, wanted %dx%d (%s) tick=%llu\n", ew, eh, wantW, wantH,
+                static_cast<int>(ew) == wantW && static_cast<int>(eh) == wantH ? "match" : "MISMATCH", GetTickCount64());
+            lastEw = ew; lastEh = eh;
+        }
+        const bool realMismatch = ew && eh && (static_cast<int>(ew) != wantW || static_cast<int>(eh) != wantH);
+        if (refusedW && (refusedW != wantW || refusedH != wantH)) { refusedW = refusedH = 0; attempts = 0; }
+        if (attempts >= 3 && realMismatch && !refusedW && GetTickCount() - lastAttempt > 3000) {
+            refusedW = wantW; refusedH = wantH;
+            Log("eye-size: engine kept %ux%u after 3 requests for %dx%d; no more requests (applies at the next start%s)\n",
+                ew, eh, wantW, wantH, saveForNextStart ? ", saved" : "; EyeSizeAtStart=0");
+        }
         // Any difference (also larger: a lower SteamVR slider than the size game.cfg kept from the last run).
-        const bool small = cw != wantW || ch != wantH || (w > 0 && w != wantW) || (h > 0 && h != wantH);
-        if (!small) attempts = 0;   // reached: the next mismatch (Options applied) gets fresh attempts
+        const bool small = (cw != wantW || ch != wantH || (w > 0 && w != wantW) || (h > 0 && h != wantH) || realMismatch) && !refusedW;
+        if (!small && !refusedW) attempts = 0;   // reached: the next mismatch (Options applied) gets fresh attempts
         if (small && vw && vh && attempts < 3 && GetTickCount() - lastAttempt > 3000) {
             ++attempts; lastAttempt = GetTickCount();
             int ow, oh;
@@ -223,8 +255,10 @@ void Arm(const std::filesystem::path& log, int width, int height)
 }
 
 void ArmFromRuntime(const std::filesystem::path& log, double scale, bool (*query)(unsigned&, unsigned&), bool (*aspect)(double&),
-                    unsigned long long (*frames)(), double (*hz)(), void (*wait)(unsigned long long&, unsigned long long&))
+                    unsigned long long (*frames)(), double (*hz)(), void (*wait)(unsigned long long&, unsigned long long&),
+                    bool (*eyeSize)(unsigned&, unsigned&), bool saveSize)
 {
+    eyeQuery = eyeSize; saveForNextStart = saveSize;
     logPath = log;
     if (!query) return;
     runtimeQuery = query;

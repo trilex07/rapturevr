@@ -1313,6 +1313,7 @@ struct ReadbackSlot {
 };
 struct ReadbackState {
     bool enabled{}, tinyEnabled{};
+    int tinyMaxStale{8};   // E059: ReadbackSmallMaxStale (forced 8-12 ms waits = frame spikes, L2 e59-c90-fix)
     ReadbackSlot slots[8];
     long fresh{}, stale{}, blocked{}, forced{};
     long tinyFresh{}, tinyStale{}, tinyForced{};
@@ -1389,7 +1390,7 @@ HRESULT STDMETHODCALLTYPE LightMap(ID3D11DeviceContext* self, ID3D11Resource* re
                     if (!entry.resource) {
                         slot = &entry; slot->resource = resource;
                         slot->tiny = kind == 2; slot->rows = kind == 2 ? 32 : 128;
-                slot->maxStale = kind == 2 ? 8 : readback.depthMode == 0 ? 2 : 1 << 30;
+                slot->maxStale = kind == 2 ? readback.tinyMaxStale : readback.depthMode == 0 ? 2 : 1 << 30;
                         break;
                     }
         if (slot) {
@@ -1504,7 +1505,7 @@ void MapStatsReport()
     if (readback.enabled) {
         Log("readback: fresh=%ld stale=%ld blocked=%ld forced=%ld (no-wait occlusion readback, max 2 stale in a row)\n", readback.fresh, readback.stale, readback.blocked, readback.forced);
         if (readback.tinyEnabled)
-            Log("readback-small: fresh=%ld stale=%ld forced=%ld (32x32 RGBA8 no-wait, max 8 stale in a row, E056)\n", readback.tinyFresh, readback.tinyStale, readback.tinyForced);
+            Log("readback-small: fresh=%ld stale=%ld forced=%ld (32x32 RGBA8 no-wait, max %d stale in a row, E056/E059)\n", readback.tinyFresh, readback.tinyStale, readback.tinyForced, readback.tinyMaxStale);
         if (readback.winMax >= readback.winMin)
             Log("readback-depth: mode=%d fresh min=%g max=%g top=%g bottom=%g (served far=%g in mode 2)\n", readback.depthMode, readback.winMin, readback.winMax, readback.top, readback.bottom, readback.farValue);
         readback.winMin = 1e30f; readback.winMax = -1e30f;
@@ -1911,6 +1912,124 @@ void CaptureStereoPair(ID3D11DeviceContext* context, ID3D11Texture2D* left,
     }
     Release(device);
 }
+// E059: same-frame eye pair without a render-thread stall: GPU copy into two cached staging textures at Present, rows
+// read back in chunks on later Presents with D3D11_MAP_FLAG_DO_NOT_WAIT (~1/8 eye per frame), then a worker thread
+// converts to BGRA, halves the size (2x2 box; tools/stereo_missing.py --raw resamples in tangent space) and writes
+// eyes-<pid>-<tick>-left/right.bmp. One pair in flight at a time.
+namespace {
+struct AsyncPair {
+    ID3D11Texture2D* staging[2]{};
+    UINT width{}, height{};
+    DXGI_FORMAT format{};
+    bool busy{};
+    int eye{};
+    UINT row{};
+    unsigned waits{};
+    ULONGLONG tick{}, startMs{};
+    std::vector<std::uint8_t> raw[2];
+    unsigned started{}, written{}, dropped{};
+} asyncPair;
+struct PairJob { std::vector<std::uint8_t> raw[2]; UINT width{}, height{}; DXGI_FORMAT format{}; ULONGLONG tick{}; };
+DWORD WINAPI WritePair(LPVOID p)
+{
+    PairJob* job = static_cast<PairJob*>(p);
+    const UINT w = job->width / 2, h = job->height / 2;
+    const auto folder = CaptureFolder();
+    std::error_code error;
+    std::filesystem::create_directories(folder, error);
+    const wchar_t* roles[]{L"left", L"right"};
+    std::vector<std::uint8_t> a(job->width * 4ull), b(job->width * 4ull), out(static_cast<std::size_t>(w) * h * 4);
+    for (int eye = 0; eye < 2; ++eye) {
+        for (UINT y = 0; y < h; ++y) {
+            ConvertRow(job->format, job->raw[eye].data() + (2ull * y) * job->width * 4, a.data(), job->width);
+            ConvertRow(job->format, job->raw[eye].data() + (2ull * y + 1) * job->width * 4, b.data(), job->width);
+            std::uint8_t* o = out.data() + static_cast<std::size_t>(y) * w * 4;
+            for (UINT x = 0; x < w; ++x)
+                for (int c = 0; c < 4; ++c)
+                    o[x * 4 + c] = static_cast<std::uint8_t>((a[x * 8 + c] + a[x * 8 + 4 + c] + b[x * 8 + c] + b[x * 8 + 4 + c] + 2) / 4);
+        }
+        wchar_t name[128]{};
+        swprintf_s(name, L"eyes-%lu-%llu-%ls.bmp", GetCurrentProcessId(), job->tick, roles[eye]);
+        FILE* file{};
+        if (folder.empty() || _wfopen_s(&file, (folder / name).c_str(), L"wb") || !file) { Log("gfx: async pair cannot open %ls\n", name); continue; }
+        BITMAPFILEHEADER fileHeader{};
+        BITMAPINFOHEADER info{};
+        info.biSize = sizeof info; info.biWidth = static_cast<LONG>(w); info.biHeight = -static_cast<LONG>(h);
+        info.biPlanes = 1; info.biBitCount = 32; info.biCompression = BI_RGB;
+        fileHeader.bfType = 0x4D42; fileHeader.bfOffBits = sizeof fileHeader + sizeof info;
+        fileHeader.bfSize = fileHeader.bfOffBits + static_cast<DWORD>(out.size());
+        fwrite(&fileHeader, sizeof fileHeader, 1, file); fwrite(&info, sizeof info, 1, file); fwrite(out.data(), 1, out.size(), file);
+        fclose(file);
+    }
+    Log("gfx: async eye pair written tick=%llu %ux%u (half of %ux%u) file=eyes-%lu-%llu-left/right.bmp\n", job->tick, w, h,
+        job->width, job->height, GetCurrentProcessId(), job->tick);
+    delete job;
+    return 0;
+}
+}
+
+bool CaptureStereoPairAsync(ID3D11DeviceContext* context, ID3D11Texture2D* left, ID3D11Texture2D* right)
+{
+    auto& s = asyncPair;
+    if (!context || !left || !right || left == right) return false;
+    if (s.busy) { ++s.dropped; return false; }
+    D3D11_TEXTURE2D_DESC d{};
+    left->GetDesc(&d);
+    const std::uint8_t zero[8]{};
+    std::uint8_t unused[4]{};
+    if (d.SampleDesc.Count != 1 || d.Width < 64 || d.Height < 64 || !ConvertRow(d.Format, zero, unused, 1)) return false;
+    if (!s.staging[0] || s.width != d.Width || s.height != d.Height || s.format != d.Format) {
+        Release(s.staging[0]); Release(s.staging[1]);
+        ID3D11Device* device{};
+        context->GetDevice(&device);
+        D3D11_TEXTURE2D_DESC sd = d;
+        sd.MipLevels = 1; sd.ArraySize = 1; sd.MiscFlags = 0; sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0;
+        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        const bool ok = device && SUCCEEDED(device->CreateTexture2D(&sd, nullptr, &s.staging[0])) &&
+                        SUCCEEDED(device->CreateTexture2D(&sd, nullptr, &s.staging[1]));
+        Release(device);
+        if (!ok) { Release(s.staging[0]); Release(s.staging[1]); Log("gfx: async pair staging failed\n"); return false; }
+        s.width = d.Width; s.height = d.Height; s.format = d.Format;
+    }
+    context->CopyResource(s.staging[0], left);
+    context->CopyResource(s.staging[1], right);
+    for (auto& r : s.raw) r.resize(static_cast<std::size_t>(s.width) * s.height * 4);
+    s.busy = true; s.eye = 0; s.row = 0; s.waits = 0; s.tick = GetTickCount64(); s.startMs = s.tick; ++s.started;
+    return true;
+}
+
+void PollStereoCapture(ID3D11DeviceContext* context)
+{
+    auto& s = asyncPair;
+    if (!s.busy || !context) return;
+    D3D11_MAPPED_SUBRESOURCE m{};
+    const HRESULT hr = context->Map(s.staging[s.eye], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+        if (++s.waits > 240) { s.busy = false; ++s.dropped; Log("gfx: async pair dropped (copy not finished after 240 frames)\n"); }
+        return;
+    }
+    if (FAILED(hr)) { s.busy = false; ++s.dropped; Log("gfx: async pair map failed 0x%08lx\n", static_cast<unsigned long>(hr)); return; }
+    const UINT chunk = (s.height + 7) / 8;
+    const UINT end = (std::min)(s.height, s.row + chunk);
+    for (UINT y = s.row; y < end; ++y)
+        std::memcpy(s.raw[s.eye].data() + static_cast<std::size_t>(y) * s.width * 4, static_cast<const std::uint8_t*>(m.pData) + static_cast<std::size_t>(y) * m.RowPitch, s.width * 4ull);
+    context->Unmap(s.staging[s.eye], 0);
+    s.row = end;
+    if (s.row < s.height) return;
+    if (s.eye == 0) { s.eye = 1; s.row = 0; return; }
+    auto* job = new PairJob;
+    job->raw[0].swap(s.raw[0]); job->raw[1].swap(s.raw[1]);
+    job->width = s.width; job->height = s.height; job->format = s.format; job->tick = s.tick;
+    s.busy = false; ++s.written;
+    if (HANDLE thread = CreateThread(nullptr, 0, WritePair, job, 0, nullptr)) CloseHandle(thread);
+    else delete job;
+}
+
+void StereoCaptureCounts(unsigned& started, unsigned& written, unsigned& dropped)
+{
+    started = asyncPair.started; written = asyncPair.written; dropped = asyncPair.dropped;
+}
+
 void RequestTrace() { traceRequested = true; }
 long PresentCount() { return presentCount.load(); }
 
@@ -1929,7 +2048,7 @@ void EnableStereoDecalFix()
     decalLight.enabled = true;
 }
 
-void EnableReadbackNoWait(bool tiny) { readback.enabled = true; readback.tinyEnabled = tiny; }
+void EnableReadbackNoWait(bool tiny, int tinyMaxStale) { readback.enabled = true; readback.tinyEnabled = tiny; readback.tinyMaxStale = tinyMaxStale < 1 ? 1 : tinyMaxStale; }
 void SetReadbackDepthMode(int mode, float farValue) { readback.depthMode = mode < 0 || mode > 2 ? 0 : mode; readback.farValue = farValue; }
 void EnableDrawClient(const DrawClient& client)
 {

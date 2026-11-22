@@ -26,6 +26,11 @@ void RequestCapture();
 // Call on the render owner only; the stalls invalidate performance measurements.
 void CaptureStereoPair(ID3D11DeviceContext*, ID3D11Texture2D* left,
                        ID3D11Texture2D* right, ID3D11Texture2D* back);
+// E059: the same pair without a render-thread stall (GPU copy now, chunked no-wait readback on later Presents through
+// PollStereoCapture, half-size BMPs written by a worker thread). False while a pair is in flight or for odd formats.
+bool CaptureStereoPairAsync(ID3D11DeviceContext*, ID3D11Texture2D* left, ID3D11Texture2D* right);
+void PollStereoCapture(ID3D11DeviceContext*);
+void StereoCaptureCounts(unsigned& started, unsigned& written, unsigned& dropped);
 long PresentCount();
 // Thread of the latest non-test Present (the render owner), 0 before the first one.
 unsigned long PresentThreadId();
@@ -101,7 +106,7 @@ void RequestTrace();
 // EnableCensus ran (that path carries the repair when CensusOptions::stereoDecalFix is set).
 void EnableStereoDecalFix();
 // D017: non-blocking occlusion readback; only acts on the light hook path (needs EnableStereoDecalFix, no census).
-void EnableReadbackNoWait(bool tiny = false);   // E056: tiny = also the 32x32 RGBA8 staging readback
+void EnableReadbackNoWait(bool tiny = false, int tinyMaxStale = 8);   // E056: tiny = also the 32x32 RGBA8 staging readback; E059: its stale limit
 // E056: ReadbackDepthMode 0 = max 2 stale then wait (E054), 1 = never wait, 2 = never wait + constant depth farValue.
 void SetReadbackDepthMode(int mode, float farValue);
 // D027 (foveated rendering): a client of the light hook path. Arms the light path (also without the

@@ -30,6 +30,7 @@ struct State {
     double cpuSum[Count]{}, cpuMax[Count]{};
     long cpuN[Count]{};
     long frames{}, lost{}, disjointFrames{};
+    long over10{}, over11{}, intervals{}, intervalOver11{};   // E059
     DWORD lastReport{};
     LARGE_INTEGER qpf{};
 } s;
@@ -78,11 +79,20 @@ void Collect(ID3D11DeviceContext* context)
         }
         int last = Count - 1; while (last >= 0 && !ok[last]) --last;
         int first = 0; while (first < Count && !ok[first]) ++first;
-        if (first < Count && last >= first) Add(Count, span(first, last));             // whole frame on the GPU timeline
+        if (first < Count && last >= first) {
+            const double whole = span(first, last);
+            Add(Count, whole);             // whole frame on the GPU timeline
+            if (whole > 10.0) ++s.over10;   // E059: frames over the 90 Hz budget
+            if (whole > 11.1) ++s.over11;
+        }
         if (ok[SceneStart] && s.havePrevEnd && t[SceneStart] >= s.prevEnd)
             Add(Count + 1, static_cast<double>(t[SceneStart] - s.prevEnd) * toMs);  // gap: previous end -> this scene start
-        if (ok[SceneStart] && s.prevStart && t[SceneStart] > s.prevStart)
-            Add(Count + 2, static_cast<double>(t[SceneStart] - s.prevStart) * toMs);// scene start to scene start
+        if (ok[SceneStart] && s.prevStart && t[SceneStart] > s.prevStart) {
+            const double interval = static_cast<double>(t[SceneStart] - s.prevStart) * toMs;
+            Add(Count + 2, interval);   // scene start to scene start
+            ++s.intervals;
+            if (interval > 11.1) ++s.intervalOver11;
+        }
         if (last >= 0) { s.prevEnd = t[last]; s.havePrevEnd = true; }
         s.prevStart = ok[SceneStart] ? t[SceneStart] : 0;
         for (int m = 0; m < Count - 1; ++m) {
@@ -111,6 +121,7 @@ void Report()
         if (!s.n[i]) continue;
         k += std::snprintf(line + k, sizeof line - k, " %s=%.3f/%.2f", names[i], s.sum[i] / s.n[i], s.max[i]);
     }
+    k += std::snprintf(line + k, sizeof line - k, " | over budget: gpuFrame>10.0=%ld >11.1=%ld sceneToScene>11.1=%ld/%ld", s.over10, s.over11, s.intervalOver11, s.intervals);
     k += std::snprintf(line + k, sizeof line - k, " | CPU mean/max ms:");
     for (int i = 0; i < Count - 1; ++i) {
         if (!s.cpuN[i]) continue;
@@ -120,6 +131,7 @@ void Report()
     for (auto& v : s.sum) v = 0; for (auto& v : s.max) v = 0; for (auto& v : s.n) v = 0;
     for (auto& v : s.cpuSum) v = 0; for (auto& v : s.cpuMax) v = 0; for (auto& v : s.cpuN) v = 0;
     s.frames = s.lost = s.disjointFrames = 0;
+    s.over10 = s.over11 = s.intervals = s.intervalOver11 = 0;
 }
 } // namespace
 

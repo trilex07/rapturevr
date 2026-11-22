@@ -9,6 +9,9 @@ void Present(IDXGISwapChain* chain);
 // E040/D030: the OpenXR runtime's recommended per-eye size (xrEnumerateViewConfigurationViews, PRIMARY_STEREO),
 // known once the instance/system exist (first stereo Present). Thread-safe; false until then.
 bool RecommendedEyeSize(unsigned& width, unsigned& height);
+// E059: size of the engine eye images last accepted at Present (the real eye render size, not r_Width). Thread-safe;
+// false before the first accepted eye pair.
+bool EyeImageSize(unsigned& width, unsigned& height);
 // E043: head-tracked projection frames submitted since start (gameplay frames). Thread-safe.
 unsigned long long ProjectedFrames();
 // E043: headset refresh rate from the runtime's predictedDisplayPeriod (72/90/120 Hz ...); 0 until the first frame.

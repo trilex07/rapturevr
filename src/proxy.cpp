@@ -192,7 +192,20 @@ DWORD WINAPI EarlyStereoThread(LPVOID)
         if (GetPrivateProfileIntW(L"RaptureVR", L"SafeMode", 1, ini.c_str())) return 0;
         const auto log = folder / L"RaptureVR.log";
         // E046: game.cfg VR preset by the mod itself (installers only place files in Bin64), before the engine reads it.
-        if (GetPrivateProfileIntW(L"RaptureVR", L"GameCfgPreset", 0, ini.c_str())) gamecfg::Apply(log);
+        if (GetPrivateProfileIntW(L"RaptureVR", L"GameCfgPreset", 0, ini.c_str())) {
+            // E059: the eye size goes into game.cfg before the engine reads it (the engine keeps its eye targets at the
+            // game.cfg size). Last session's wanted size (eye-size.txt, written by the size watcher) wins; without it
+            // EyeSizeFirstStart (PSVR2 at the profile's start scale). EyeSizeAtStart=0 = old behaviour (2560x1440 once).
+            int eyeW = 0, eyeH = 0;
+            if (GetPrivateProfileIntW(L"RaptureVR", L"EyeSizeAtStart", 0, ini.c_str())) {
+                if (!gamecfg::LoadEyeSize(eyeW, eyeH)) {
+                    char text[64]{};
+                    GetPrivateProfileStringA("RaptureVR", "EyeSizeFirstStart", "", text, sizeof text, std::filesystem::path(ini).string().c_str());
+                    gamecfg::ParseSize(text, eyeW, eyeH);
+                }
+            }
+            gamecfg::Apply(log, eyeW, eyeH);
+        }
         if (!GetPrivateProfileIntW(L"RaptureVR", L"StereoEarlyWrite", 0, ini.c_str())) return 0;
         const int values[3] = {
             static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"StereoWriteDevice", 1, ini.c_str())),
@@ -740,7 +753,8 @@ void Diagnose()
                     const bool fovAspect = GetPrivateProfileIntW(L"RaptureVR", L"RenderAspect", 0, ini.c_str()) == 1;
                     const bool canted = GetPrivateProfileIntW(L"RaptureVR", L"VrCameraCanted", 0, ini.c_str()) != 0;
                     winsize::ArmFromRuntime(logPath, scale, &xrdiag::RecommendedEyeSize, fovAspect ? (canted ? &xrdiag::CantedAspect : &xrdiag::CoverAspect) : nullptr,
-                                           &xrdiag::ProjectedFrames, &xrdiag::DisplayHz, &xrdiag::WaitTotals);
+                                           &xrdiag::ProjectedFrames, &xrdiag::DisplayHz, &xrdiag::WaitTotals, &xrdiag::EyeImageSize,
+                                           GetPrivateProfileIntW(L"RaptureVR", L"EyeSizeAtStart", 0, ini.c_str()) != 0);
                     fprintf(file, "winsize: size from the OpenXR runtime requested (RenderScale=%.2f); applied after XR init\n", scale);
                 }
 #endif
@@ -767,7 +781,7 @@ void Diagnose()
                 gfx::EnableStereoDecalFix();
                 if (GetPrivateProfileIntW(L"RaptureVR", L"ReadbackNoWait", 0, ini.c_str())) {
                     const bool tinyReadback = GetPrivateProfileIntW(L"RaptureVR", L"ReadbackNoWaitSmall", 0, ini.c_str()) != 0;
-                    gfx::EnableReadbackNoWait(tinyReadback);
+                    gfx::EnableReadbackNoWait(tinyReadback, static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"ReadbackSmallMaxStale", 8, ini.c_str())));
                     {
                         wchar_t farText[32]{};
                         GetPrivateProfileStringW(L"RaptureVR", L"ReadbackDepthFar", L"1.0", farText, 32, ini.c_str());

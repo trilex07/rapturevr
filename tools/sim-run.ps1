@@ -19,8 +19,8 @@ param([Parameter(Mandatory)][ValidatePattern('^[a-z0-9-]+$')][string]$EvidenceNa
       [string]$ScriptFile = '',
       [string]$RecommendedSize = '2676x2728',
       [double]$RefreshHz = 90,
-      # E057: the engine builds its eye targets at the game.cfg size and ignores an r_Width change made in the menu,
-      # so the eye size for a measurement is written into game.cfg before the start (WxH, empty = installer's 2560x1440).
+      # E057/E059: the engine keeps its eye targets at the game.cfg size; WxH = eye-size cache for this run (the mod
+      # writes it into game.cfg at start), 'first' = no cache (EyeSizeFirstStart), empty = keep the current cache.
       [string]$EyeSize = '',
       # free = 90 Hz pacing like a headset; turbo = no pacing (frame time = real cost at full GPU clocks).
       [ValidateSet('free','turbo')][string]$Pace = 'free')
@@ -144,16 +144,21 @@ try {
     [System.IO.File]::WriteAllText($manifest, '{"file_format_version":"1.0.0","runtime":{"name":"rapture-xrsim","library_path":"' + $escaped + '"}}', (New-Object System.Text.UTF8Encoding($false)))
     [System.IO.File]::WriteAllText((Join-Path $simDir 'startup.txt'), "$rec`r`nrefresh $RefreshHz`r`npace $Pace`r`n", [System.Text.Encoding]::ASCII)
     (Get-FileHash -LiteralPath $gameCfg -Algorithm SHA256).Hash | Set-Content (Join-Path $output 'game-cfg-before-sha256.txt')
+    $eyeCache = Join-Path $env:LOCALAPPDATA 'RaptureVR\eye-size.txt'
+    $eyeCacheBefore = if (Test-Path $eyeCache) { Get-Content -LiteralPath $eyeCache -Raw } else { $null }
     Copy-Item -LiteralPath $gameCfg -Destination (Join-Path $output 'game.cfg.before-run') -Force
     & "$PSScriptRoot\install.ps1" -GameRoot $gameRoot | Tee-Object -FilePath (Join-Path $output 'install.txt')
     $installed = $true
-    if ($EyeSize -and $EyeSize -ne 'keep') {   # 'keep' = the installer's game.cfg size
-        if ($EyeSize -notmatch '^(\d+)x(\d+)$') { throw 'EyeSize must be WxH' }
-        $ew = $Matches[1]; $eh = $Matches[2]
-        $cfg = Get-Content -LiteralPath $gameCfg
-        $cfg = $cfg -replace '^r_Width = .*$', "r_Width = $ew" -replace '^r_Height = .*$', "r_Height = $eh"
-        [System.IO.File]::WriteAllLines($gameCfg, $cfg, [System.Text.Encoding]::ASCII)
-        "game.cfg eye size set to ${ew}x${eh}"
+    # E059: the mod itself writes the eye size into game.cfg at process start (EyeSizeAtStart=1) from
+    # %LOCALAPPDATA%\RaptureVR\eye-size.txt (last session's wanted size), else EyeSizeFirstStart. -EyeSize WxH writes that
+    # cache for this run (the mod's own path is measured); 'first' removes it (first start after install); '' keeps it.
+    # The cache is restored after the run.
+    if ($EyeSize -eq 'first') { Remove-Item -LiteralPath $eyeCache -ErrorAction SilentlyContinue; 'eye-size cache removed (first-start path)' }
+    elseif ($EyeSize -and $EyeSize -ne 'keep') {
+        if ($EyeSize -notmatch '^(\d+)x(\d+)$') { throw 'EyeSize must be WxH, first or keep' }
+        New-Item -ItemType Directory -Force (Split-Path $eyeCache) | Out-Null
+        [System.IO.File]::WriteAllText($eyeCache, "$($Matches[1])x$($Matches[2])`r`n", [System.Text.Encoding]::ASCII)
+        "eye-size cache set to $EyeSize (mod writes it into game.cfg at start)"
     }
     $ini = Join-Path $gameRoot 'Bin64\RaptureVR.ini'
     Set-IniKey $ini 'XrRuntimeJson' $manifest
@@ -211,6 +216,11 @@ try {
         if ($p) { $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(30000)) { throw 'Game did not close; keep lease and install for recovery.' } }
         foreach ($rel in 'Game.log', 'Bin64\RaptureVR.log') { $f = Join-Path $gameRoot $rel; if (Test-Path $f) { Copy-Item $f (Join-Path $output (Split-Path $rel -Leaf)) -Force } }
         if (Test-Path $gameCfg) { Copy-Item $gameCfg (Join-Path $output 'game.cfg.after-game') -Force }
+        if ($eyeCache) {
+            if (Test-Path $eyeCache) { Copy-Item $eyeCache (Join-Path $output 'eye-size.after-game.txt') -Force }
+            if ($null -ne $eyeCacheBefore) { [System.IO.File]::WriteAllText($eyeCache, $eyeCacheBefore, [System.Text.Encoding]::ASCII) }
+            else { Remove-Item -LiteralPath $eyeCache -ErrorAction SilentlyContinue }
+        }
         if ($installed -or (Test-Path (Join-Path $env:LOCALAPPDATA 'RaptureVR\install\receipt.json'))) {
             & "$PSScriptRoot\uninstall.ps1" | Tee-Object -FilePath (Join-Path $output 'uninstall.txt')
         }
@@ -224,7 +234,7 @@ try {
 $log = Join-Path $output 'RaptureVR.log'
 if (Test-Path $log) {
     "--- RaptureVR.log summary"
-    Select-String $log -Pattern 'XrRuntimeJson|runtime recommends|render-size:|eye images resized|gpu-prof: armed' | Select-Object -First 12 | ForEach-Object { $_.Line }
+    Select-String $log -Pattern 'XrRuntimeJson|runtime recommends|render-size:|eye-size:|game-cfg:|eye images resized|gpu-prof: armed' | Select-Object -First 12 | ForEach-Object { $_.Line }
     Select-String $log -Pattern 'xr-projection: projected=|gpu-prof: frames|fovea-gpu:|xr-timing:' | Select-Object -Last 12 | ForEach-Object { $_.Line }
 }
 $simLog = Join-Path $simDir 'xrsim.log'

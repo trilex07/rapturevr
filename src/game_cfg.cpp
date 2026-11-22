@@ -6,6 +6,7 @@
 #include <fstream>
 #include <cstring>
 #include <sstream>
+#include <string>
 
 namespace gamecfg {
 namespace {
@@ -95,7 +96,7 @@ std::filesystem::path EnvPath(const wchar_t* name)
 }
 }
 
-std::string Edit(const std::string& text, bool first)
+std::string Edit(const std::string& text, bool first, int eyeW, int eyeH)
 {
     std::string out = text;
     if (first) {
@@ -108,10 +109,53 @@ std::string Edit(const std::string& text, bool first)
         out = Set(out, "r_Width", "2560");
         out = Set(out, "r_Height", "1440");
     }
+    // E059: the engine builds its eye targets at the game.cfg size and keeps them (a later r_Width change is rebuilt
+    // back to that size), so the wanted eye size has to be in game.cfg before the engine reads it.
+    if (eyeW >= 64 && eyeH >= 64) {
+        out = Set(out, "r_Width", std::to_string(eyeW).c_str());
+        out = Set(out, "r_Height", std::to_string(eyeH).c_str());
+    }
     return Set(out, "r_fullscreen", "0");
 }
 
-void Apply(const std::filesystem::path& log)
+namespace {
+std::filesystem::path EyeSizeFile()
+{
+    const auto local = EnvPath(L"LOCALAPPDATA");
+    return local.empty() ? std::filesystem::path() : local / L"RaptureVR" / L"eye-size.txt";
+}
+}
+
+bool ParseSize(const std::string& text, int& w, int& h)
+{
+    w = h = 0;
+    int a = 0, b = 0;
+    char sep[4]{};
+    if (sscanf_s(text.c_str(), "%d%3[xX ]%d", &a, sep, static_cast<unsigned>(sizeof sep), &b) != 3) return false;
+    if (a < 256 || b < 256 || a > 8192 || b > 8192) return false;
+    w = a & ~7; h = b & ~7;
+    return true;
+}
+
+bool LoadEyeSize(int& w, int& h)
+{
+    const auto p = EyeSizeFile();
+    std::string text;
+    return !p.empty() && ReadAll(p, text) && ParseSize(text, w, h);
+}
+
+void SaveEyeSize(int w, int h)
+{
+    const auto p = EyeSizeFile();
+    if (p.empty() || w < 256 || h < 256) return;
+    int ow = 0, oh = 0;
+    if (LoadEyeSize(ow, oh) && ow == (w & ~7) && oh == (h & ~7)) return;
+    std::error_code ec;
+    std::filesystem::create_directories(p.parent_path(), ec);
+    WriteAtomic(p, std::to_string(w) + "x" + std::to_string(h) + "\r\n");
+}
+
+void Apply(const std::filesystem::path& log, int eyeW, int eyeH)
 {
     const auto profile = EnvPath(L"USERPROFILE"), local = EnvPath(L"LOCALAPPDATA");
     if (profile.empty() || local.empty()) { Log(log, "game-cfg: USERPROFILE/LOCALAPPDATA unknown; nothing changed\n"); return; }
@@ -127,10 +171,11 @@ void Apply(const std::filesystem::path& log)
         Log(log, "game-cfg: backup to %ls failed (error %lu); nothing changed\n", backup.c_str(), GetLastError());
         return;
     }
-    const std::string edited = Edit(text, first);
-    if (edited == text) { Log(log, "game-cfg: already set (%s)\n", first ? "first start" : "windowed"); return; }
+    const std::string edited = Edit(text, first, eyeW, eyeH);
+    if (edited == text) { Log(log, "game-cfg: already set (%s; eye size %dx%d)\n", first ? "first start" : "windowed", eyeW, eyeH); return; }
     if (!WriteAtomic(cfg, edited)) { Log(log, "game-cfg: writing %ls failed (error %lu)\n", cfg.c_str(), GetLastError()); return; }
     Log(log, "game-cfg: %s applied to %ls%s%ls\n", first ? "VR start preset (sys_spec 1, AA 0, anisotropy 1, windowed 2560x1440)" : "windowed (r_fullscreen 0)",
         cfg.c_str(), first ? "; original kept as " : "", first ? backup.c_str() : L"");
+    if (eyeW >= 64 && eyeH >= 64) Log(log, "game-cfg: eye size %dx%d written as r_Width/r_Height before the engine reads it (E059)\n", eyeW, eyeH);
 }
 }

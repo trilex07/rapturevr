@@ -11,5 +11,8 @@ void Arm(const std::filesystem::path& log, int width, int height);
 // E050: `aspect` (optional) returns the rendered FOV aspect; null keeps 16:9.
 // E051: frames/hz/wait feed the Auto resolution (VrRenderScale 0); null disables it.
 void ArmFromRuntime(const std::filesystem::path& log, double scale, bool (*query)(unsigned&, unsigned&), bool (*aspect)(double&) = nullptr,
-                    unsigned long long (*frames)() = nullptr, double (*hz)() = nullptr, void (*wait)(unsigned long long&, unsigned long long&) = nullptr);
+                    unsigned long long (*frames)() = nullptr, double (*hz)() = nullptr, void (*wait)(unsigned long long&, unsigned long long&) = nullptr,
+                    bool (*eyeSize)(unsigned&, unsigned&) = nullptr, bool saveSize = false);
+// E059: eyeSize = the real eye image size (xrdiag::EyeImageSize; requests stop after 3 refusals), saveSize = write the
+// wanted size to eye-size.txt for game.cfg at the next start (EyeSizeAtStart=1).
 }

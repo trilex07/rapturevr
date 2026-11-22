@@ -26,6 +26,18 @@ int main()
     CHECK(bare == "sys_spec = 2\nr_fullscreen = 0\n");
     CHECK(gamecfg::Edit(bare, false) == bare);
     CHECK(gamecfg::Edit(first, true) == first);
+    // E059: eye size written on every start (first start: over the 2560x1440 preset), idempotent; 0 leaves it alone.
+    const std::string sized = gamecfg::Edit(original, true, 2400, 2448);
+    CHECK(sized.find("r_Width = 2400\r\n") != std::string::npos && sized.find("r_Height = 2448\r\n") != std::string::npos);
+    CHECK(sized.find("2560") == std::string::npos);
+    const std::string laterSized = gamecfg::Edit(original, false, 2272, 2320);
+    CHECK(laterSized.find("r_Width = 2272\r\n") != std::string::npos && laterSized.find("sys_spec_Shadows = 4") != std::string::npos);
+    CHECK(gamecfg::Edit(laterSized, false, 2272, 2320) == laterSized);
+    CHECK(gamecfg::Edit(original, false, 0, 0) == later);
+    int w = 0, h = 0;
+    CHECK(gamecfg::ParseSize("2272x2320\r\n", w, h) && w == 2272 && h == 2320);
+    CHECK(gamecfg::ParseSize("2405 2449", w, h) && w == 2400 && h == 2448);
+    CHECK(!gamecfg::ParseSize("", w, h) && !gamecfg::ParseSize("100x100", w, h) && !gamecfg::ParseSize("abc", w, h));
     std::printf(failures ? "game_cfg: %d failure(s)\n" : "game_cfg: ok\n", failures);
     return failures ? 1 : 0;
 }

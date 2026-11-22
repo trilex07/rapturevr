@@ -14,7 +14,14 @@
 
 namespace gamecfg {
 // Pure text edit (L1 tests): returns the edited game.cfg text. `first` applies the whole preset.
-std::string Edit(const std::string& text, bool first);
+// E059: eyeW/eyeH (>= 64) are written as r_Width/r_Height on every start (the engine keeps its eye targets at the
+// game.cfg size; a later r_Width change is rebuilt back to it). 0 = leave the size alone (old behaviour).
+std::string Edit(const std::string& text, bool first, int eyeW = 0, int eyeH = 0);
 // Applies the preset to the real files; appends one line per action to `log`.
-void Apply(const std::filesystem::path& log);
+void Apply(const std::filesystem::path& log, int eyeW = 0, int eyeH = 0);
+// E059: "WxH" (also "W H"), 256..8192, rounded down to a multiple of 8.
+bool ParseSize(const std::string& text, int& w, int& h);
+// E059: the eye size the mod wanted in the last session (%LOCALAPPDATA%\RaptureVR\eye-size.txt), for the next start.
+bool LoadEyeSize(int& w, int& h);
+void SaveEyeSize(int w, int h);
 }
