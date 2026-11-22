@@ -21,6 +21,12 @@ struct Options {
     bool hide{};               // skip the prompt draw
     unsigned clearFrames{6};
     unsigned censusEveryMs{};  // E048 diagnostic: one frame every N ms, log every draw into the eye images (HUD census)
+    double traceBox[4]{0.440, 0.700, 0.560, 0.930};   // E065 lab: x0,y0,x1,y1 fractions read back by the trace (PromptTraceBox)
+    // E065 HUD placement (subtitles): every other game HUD draw into the eye images in head-tracked gameplay gets a per-eye
+    // viewport/scissor so the canvas point (anchorX, anchorY) lands on a head-locked point pitchDeg below the gaze at
+    // distM metres, scaled by scale (1 = the game's pixel size). Off = the game's own placement (screen pixels).
+    bool hudPlace{};
+    double hudPitchDeg{-17}, hudDistM{2.0}, hudScale{0.6}, hudAnchorX{0.5}, hudAnchorY{0.88};
 };
 // Registers the draw client (before the first Present). Returns false if nothing was enabled.
 bool Arm(const std::filesystem::path& log, const Options& options);

@@ -126,3 +126,8 @@ target_include_directories(eye_taa_smoke PRIVATE src)
 target_compile_options(eye_taa_smoke PRIVATE /W4 /WX /permissive- /utf-8)
 target_link_libraries(eye_taa_smoke PRIVATE d3d11)
 add_test(NAME eye_taa COMMAND eye_taa_smoke)
+# E065: HUD/subtitle placement for the canted eyes (src/hud_place.h).
+add_executable(hud_place_smoke tests/hud_place_smoke.cpp)
+target_include_directories(hud_place_smoke PRIVATE src)
+target_compile_options(hud_place_smoke PRIVATE /W4 /WX /permissive- /utf-8)
+add_test(NAME hud_place COMMAND hud_place_smoke)

@@ -52,5 +52,8 @@ void RequestRecentre();
 bool TakeSceneFrame();
 // E041: a scripted camera (Track View sequence) owns the view (VrCutsceneScreen). Any thread.
 bool CutsceneActive();
+// E065: latest matched pose/FOV per eye without clearing (render thread, for the HUD placement). False before both
+// eyes were ever matched or while a cutscene owns the view.
+bool PeekRenderedViews(XrPosef pose[2], XrFovf fov[2]);
 #endif
 }

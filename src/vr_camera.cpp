@@ -717,6 +717,17 @@ void Arm(const std::filesystem::path& log, const Options& o)
 #ifdef RAPTURE_OPENXR
 void RequestRecentre() { recentreRequest.store(true); }
 bool CutsceneActive() { return cutscene.load(); }
+// E065: the latest matched pose/FOV per eye (this frame's when matched, else the previous one), without clearing.
+// Render thread (HUD draws, before the submit takes the frame).
+bool PeekRenderedViews(XrPosef pose[2], XrFovf fov[2])
+{
+    if (cutscene.load()) return false;
+    for (int eye = 0; eye < 2; ++eye) {
+        if (matched[eye].fov.angleRight - matched[eye].fov.angleLeft <= 0) return false;
+        pose[eye] = matched[eye].pose; fov[eye] = matched[eye].fov;
+    }
+    return true;
+}
 bool TakeSceneFrame()
 {
     if (!setCameraHooked.load()) return true;

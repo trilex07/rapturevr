@@ -780,7 +780,29 @@ void Diagnose()
                 pd.signal = GetPrivateProfileIntW(L"RaptureVR", L"InteractionIcon", 0, ini.c_str()) != 0;
                 pd.hide = pd.signal && GetPrivateProfileIntW(L"RaptureVR", L"InteractionPromptHide", 0, ini.c_str()) != 0;
                 pd.clearFrames = GetPrivateProfileIntW(L"RaptureVR", L"InteractionPromptClearFrames", 6, ini.c_str());
-                if (pd.traceEveryMs || pd.signal || pd.censusEveryMs) { fflush(file); promptDraws = promptdraw::Arm(logPath, pd); }
+                {   // E065 lab: trace read-back box as fractions "x0,y0,x1,y1" (default = the four-dot prompt area)
+                    wchar_t box[64]{};
+                    GetPrivateProfileStringW(L"RaptureVR", L"PromptTraceBox", L"", box, 64, ini.c_str());
+                    double b[4]{};
+                    if (swscanf_s(box, L"%lf,%lf,%lf,%lf", &b[0], &b[1], &b[2], &b[3]) == 4 && b[0] >= 0 && b[1] >= 0 && b[2] <= 1 && b[3] <= 1 &&
+                        b[2] > b[0] && b[3] > b[1])
+                        for (int i = 0; i < 4; ++i) pd.traceBox[i] = b[i];
+                }
+                {   // E065: subtitles / HUD placed below the gaze in head-tracked gameplay (HudPlace=0 = the game's screen pixels)
+                    pd.hudPlace = GetPrivateProfileIntW(L"RaptureVR", L"HudPlace", 0, ini.c_str()) != 0;
+                    auto real = [&](const wchar_t* key, double fallback, double lo, double hi) {
+                        wchar_t text[32]{};
+                        GetPrivateProfileStringW(L"RaptureVR", key, L"", text, 32, ini.c_str());
+                        double v{};
+                        return swscanf_s(text, L"%lf", &v) == 1 && v >= lo && v <= hi ? v : fallback;
+                    };
+                    pd.hudPitchDeg = -real(L"HudBelowDeg", 17.0, 0.0, 40.0);
+                    pd.hudDistM = real(L"HudDistance", 2.0, 0.5, 20.0);
+                    pd.hudScale = real(L"HudScale", 0.6, 0.2, 1.5);
+                    pd.hudAnchorX = real(L"HudAnchorX", 0.5, 0.0, 1.0);
+                    pd.hudAnchorY = real(L"HudAnchorY", 0.88, 0.0, 1.0);
+                }
+                if (pd.traceEveryMs || pd.signal || pd.censusEveryMs || pd.hudPlace) { fflush(file); promptDraws = promptdraw::Arm(logPath, pd); }
                 // E036: active art (pointing hand) while A = interact is held, as the game receives it (pad, Sense triggers via XrPad).
                 if (pd.signal) pad::SetButtonObserver([](unsigned short buttons) { xricon::SetActive((buttons & 0x1000) != 0); });
             }
