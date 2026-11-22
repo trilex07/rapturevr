@@ -166,6 +166,7 @@ void BuildEye(int eye, std::uint8_t* camera, const std::uint8_t* centre, EyeBuil
         cantHw = (view.fov.angleRight - view.fov.angleLeft) * 0.5f; cantHh = (view.fov.angleUp - view.fov.angleDown) * 0.5f;
         const vrm::Q yawQ{std::cos(-c * 0.5f), 0, std::sin(-c * 0.5f), 0}, pitchQ{std::cos(cp * 0.5f), std::sin(cp * 0.5f), 0, 0};
         cant = vrm::Normalize(vrm::Mul(yawQ, pitchQ));
+        fovea::SetViewCant(eye, c, cp);   // E061: mask cull moves the visibility loop into this frame
     }
     const vrm::Q eyeXr = vrm::Normalize(vrm::Mul(vrm::Mul(originYawInv, ToQ(view.pose.orientation)), cant));
     const vrm::V3 eyePos = ToV(view.pose.position);

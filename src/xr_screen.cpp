@@ -202,8 +202,9 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     if (!Ok(state.EnumerateInstanceExtensionProperties(nullptr,0,&count,nullptr),"extensions count")) return false;
     std::vector<XrExtensionProperties> extensions(count,{XR_TYPE_EXTENSION_PROPERTIES});
     if (!Ok(state.EnumerateInstanceExtensionProperties(nullptr,count,&count,extensions.data()),"extensions")) return false;
-    bool d3d{}, refresh{}, gaze{};
+    bool d3d{}, refresh{}, gaze{}, mask{};
     for (const auto& e : extensions) {
+        mask = mask || !std::strcmp(e.extensionName,XR_KHR_VISIBILITY_MASK_EXTENSION_NAME);
         d3d = d3d || !std::strcmp(e.extensionName,XR_KHR_D3D11_ENABLE_EXTENSION_NAME);
         refresh = refresh || !std::strcmp(e.extensionName,XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
         gaze = gaze || !std::strcmp(e.extensionName,XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
@@ -211,10 +212,13 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     if (!d3d) { state.failed = true; return false; }
     // D027: eye-tracked foveation asks for XR_EXT_eye_gaze_interaction (only when foveation is armed).
     gaze = gaze && state.pad && fovea::GazeWanted();
-    const char* names[3]{XR_KHR_D3D11_ENABLE_EXTENSION_NAME};
+    mask = mask && fovea::MaskWanted();   // E061: mask-shaped foveation cull
+    const char* names[4]{XR_KHR_D3D11_ENABLE_EXTENSION_NAME};
     uint32_t nameCount=1;
     if (refresh) names[nameCount++]=XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME;
     if (gaze) names[nameCount++]=XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME;
+    if (mask) names[nameCount++]=XR_KHR_VISIBILITY_MASK_EXTENSION_NAME;
+    if (fovea::MaskWanted()) Log("xr-screen: visibility mask extension %s\n", mask ? "requested" : "not available; mask cull off");
     xrinput::EnableGaze(gaze);
     XrInstanceCreateInfo create{XR_TYPE_INSTANCE_CREATE_INFO};
     strcpy_s(create.applicationInfo.applicationName,"RaptureVR stereo SCREEN diagnostic");
@@ -257,6 +261,22 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     XrSessionCreateInfo session{XR_TYPE_SESSION_CREATE_INFO}; session.next=&binding; session.systemId=system;
     if (!Ok(state.CreateSession(state.instance,&session,&state.session),"create session")) return false;
     state.device=device;
+    if (mask) {   // E061: the runtime's visibility mask (line loop per view) for the mask-shaped foveation cull
+        PFN_xrGetVisibilityMaskKHR getMask{};
+        Load("xrGetVisibilityMaskKHR",reinterpret_cast<PFN_xrVoidFunction*>(&getMask),state.instance);
+        for (uint32_t eye=0; getMask && eye<2; ++eye) {
+            XrVisibilityMaskKHR m{XR_TYPE_VISIBILITY_MASK_KHR};
+            if (getMask(state.session,XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,eye,XR_VISIBILITY_MASK_TYPE_LINE_LOOP_KHR,&m)!=XR_SUCCESS || m.vertexCountOutput<3) {
+                Log("xr-screen: visibility mask view %u: no line loop\n",eye); continue;
+            }
+            std::vector<XrVector2f> v(m.vertexCountOutput); std::vector<uint32_t> ix(m.indexCountOutput);
+            m.vertexCapacityInput=m.vertexCountOutput; m.vertices=v.data(); m.indexCapacityInput=m.indexCountOutput; m.indices=ix.data();
+            if (getMask(state.session,XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,eye,XR_VISIBILITY_MASK_TYPE_LINE_LOOP_KHR,&m)!=XR_SUCCESS) continue;
+            std::vector<float> xy;   // loop order = index order
+            for (uint32_t i=0; i<m.indexCountOutput; ++i) if (ix[i]<v.size()) { xy.push_back(v[ix[i]].x); xy.push_back(v[ix[i]].y); }
+            fovea::SetVisibilityLoop(static_cast<int>(eye),xy.data(),static_cast<int>(xy.size()/2));
+        }
+    }
     if (refresh) {
         Load("xrEnumerateDisplayRefreshRatesFB",reinterpret_cast<PFN_xrVoidFunction*>(&state.enumerateRates),state.instance);
         Load("xrRequestDisplayRefreshRateFB",reinterpret_cast<PFN_xrVoidFunction*>(&state.requestRate),state.instance);

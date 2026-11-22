@@ -12,7 +12,7 @@ if(NOT OPENXR_SDK)
 endif()
 add_library(rapture_xrsim64 SHARED
   src/xrsim_log.cpp src/xrsim_instance.cpp src/xrsim_session.cpp src/xrsim_frame.cpp
-  src/xrsim_actions.cpp src/xrsim_control.cpp src/xrsim_compositor.cpp src/xrsim.def)
+  src/xrsim_actions.cpp src/xrsim_control.cpp src/xrsim_compositor.cpp src/xrsim_mask.cpp src/xrsim.def)
 set_target_properties(rapture_xrsim64 PROPERTIES PREFIX "" OUTPUT_NAME "rapture_xrsim64")
 target_include_directories(rapture_xrsim64 PRIVATE src "${OPENXR_SDK}/include")
 target_compile_definitions(rapture_xrsim64 PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)

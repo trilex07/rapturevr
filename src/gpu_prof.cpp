@@ -3,6 +3,10 @@
 #include <Windows.h>
 #include <cstdarg>
 #include <cstdio>
+#include <algorithm>
+#include <map>
+#include <tuple>
+#include <vector>
 
 namespace gpuprof {
 namespace {
@@ -136,11 +140,171 @@ void Report()
 }
 } // namespace
 
-void Arm(const std::filesystem::path& log)
+// E061 segment census -------------------------------------------------------------------------------------------
+namespace {
+constexpr int kSeg = 320;
+struct Segment {
+    unsigned w{}, h{}, fmt{}, mips{}; int eye{}; bool back{}, depthOnly{}, afterBack{};
+    void* ps{};
+    long ops[OpCount]{};
+};
+struct Census {
+    bool enabled{}, sampling{}, pending{}, afterBack{};
+    ID3D11Query* disjoint{};
+    ID3D11Query* stamp[kSeg + 1]{};
+    Segment seg[kSeg];
+    int count{};          // segments opened in the sampled frame
+    bool overflow{};
+    DWORD lastSample{};
+    // aggregate by signature over the 10 s window
+    using Key = std::tuple<int, int, int, unsigned, unsigned, unsigned>;   // afterBack, eye, back, w, h, fmt
+    struct Agg { double ms{}; long draws{}, dispatches{}, copies{}, clears{}, segs{}; };
+    std::map<Key, Agg> agg;
+    long frames{}, overflows{};
+    std::vector<std::pair<Segment, double>> last;   // last collected frame, listed in full
+    double lastTotal{}, lastAfterBack{};
+} cen;
+
+void CensusCollect(ID3D11DeviceContext* context)
+{
+    if (!cen.pending) return;
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d{};
+    if (context->GetData(cen.disjoint, &d, sizeof d, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) return;
+    std::vector<UINT64> t(cen.count + 1);
+    for (int i = 0; i <= cen.count; ++i)
+        if (context->GetData(cen.stamp[i], &t[i], sizeof(UINT64), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) return;
+    cen.pending = false;
+    if (d.Disjoint || !d.Frequency) return;
+    const double toMs = 1000.0 / static_cast<double>(d.Frequency);
+    cen.last.clear();
+    cen.lastTotal = cen.lastAfterBack = 0;
+    for (int i = 0; i < cen.count; ++i) {
+        const double ms = t[i + 1] >= t[i] ? static_cast<double>(t[i + 1] - t[i]) * toMs : 0.0;
+        const Segment& g = cen.seg[i];
+        auto& a = cen.agg[Census::Key{g.afterBack, g.eye, g.back, g.w, g.h, g.fmt}];
+        a.ms += ms; a.draws += g.ops[OpDraw]; a.dispatches += g.ops[OpDispatch]; a.copies += g.ops[OpCopy]; a.clears += g.ops[OpClear]; ++a.segs;
+        cen.last.emplace_back(g, ms);
+        cen.lastTotal += ms;
+        if (g.afterBack) cen.lastAfterBack += ms;
+    }
+    ++cen.frames;
+    if (cen.overflow) ++cen.overflows;
+}
+
+void CensusReport()
+{
+    if (!cen.frames) return;
+    Log("gpu-census: frames=%ld overflow=%ld (one stereo frame per second, eye-0 scene start -> Present; ms per frame)\n", cen.frames, cen.overflows);
+    std::vector<std::pair<Census::Key, Census::Agg>> rows(cen.agg.begin(), cen.agg.end());
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.ms > b.second.ms; });
+    double afterBack = 0, total = 0;
+    for (const auto& [k, a] : rows) { total += a.ms; if (std::get<0>(k)) afterBack += a.ms; }
+    Log("gpu-census:   total=%.3f afterBackBufferBind=%.3f\n", total / cen.frames, afterBack / cen.frames);
+    int shown = 0;
+    for (const auto& [k, a] : rows) {
+        if (++shown > 40) break;
+        Log("gpu-census:   %s eye%d %s %ux%u f%u ms=%.3f segs=%.1f draws=%.1f disp=%.1f copies=%.1f clears=%.1f\n",
+            std::get<0>(k) ? "AFTER-BB" : "scene   ", std::get<1>(k), std::get<2>(k) ? "BACKBUF" : "target ", std::get<3>(k), std::get<4>(k),
+            std::get<5>(k), a.ms / cen.frames, double(a.segs) / cen.frames, double(a.draws) / cen.frames, double(a.dispatches) / cen.frames,
+            double(a.copies) / cen.frames, double(a.clears) / cen.frames);
+    }
+    // Last frame: every segment from the eye-1 scene start on (consecutive equal targets merged).
+    Log("gpu-census: last frame total=%.3f afterBB=%.3f, segments of eye 1 and after:\n", cen.lastTotal, cen.lastAfterBack);
+    int idx = 0;
+    for (size_t i = 0; i < cen.last.size();) {
+        const Segment& g = cen.last[i].first;
+        if (g.eye != 1) { ++i; ++idx; continue; }
+        double ms = 0; long ops[OpCount]{}; size_t j = i; void* ps = g.ps;
+        while (j < cen.last.size() && cen.last[j].first.afterBack == g.afterBack && cen.last[j].first.w == g.w && cen.last[j].first.h == g.h &&
+               cen.last[j].first.fmt == g.fmt && cen.last[j].first.back == g.back) {
+            ms += cen.last[j].second; for (int o = 0; o < OpCount; ++o) ops[o] += cen.last[j].first.ops[o];
+            if (!ps) ps = cen.last[j].first.ps;
+            ++j;
+        }
+        Log("gpu-census:   #%d..%d %s %s %ux%u f%u mips%u%s ms=%.3f draws=%ld disp=%ld copies=%ld clears=%ld ps=%p\n", idx, idx + int(j - i) - 1,
+            g.afterBack ? "AFTER-BB" : "eye1    ", g.back ? "BACKBUF" : "target ", g.w, g.h, g.fmt, g.mips, g.depthOnly ? " depth-only" : "", ms,
+            ops[OpDraw], ops[OpDispatch], ops[OpCopy], ops[OpClear], ps);
+        idx += int(j - i);
+        i = j;
+    }
+    cen.agg.clear();
+    cen.frames = cen.overflows = 0;
+}
+
+void CensusClose(ID3D11DeviceContext* context)
+{
+    if (!cen.sampling) return;
+    context->End(cen.stamp[cen.count]);
+    context->End(cen.disjoint);
+    cen.sampling = false;
+    cen.pending = true;
+}
+} // namespace
+
+bool CensusEnabled() { return cen.enabled && s.enabled; }
+
+void CensusTargets(ID3D11DeviceContext* context, ID3D11RenderTargetView* const* views, unsigned count, ID3D11DepthStencilView* depth,
+                   int eye, bool backBuffer)
+{
+    if (!cen.enabled || !s.enabled || !context) return;
+    if (!cen.sampling) {
+        if (eye != 0 || cen.pending) return;
+        const DWORD now = GetTickCount();
+        if (now - cen.lastSample < 1000) return;
+        if (!cen.disjoint) {
+            ID3D11Device* device{}; context->GetDevice(&device);
+            if (!device) return;
+            D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+            D3D11_QUERY_DESC t{D3D11_QUERY_TIMESTAMP, 0};
+            bool ok = SUCCEEDED(device->CreateQuery(&q, &cen.disjoint));
+            for (auto*& q2 : cen.stamp) ok = ok && SUCCEEDED(device->CreateQuery(&t, &q2));
+            device->Release();
+            if (!ok) { cen.enabled = false; Log("gpu-census: queries unavailable; off\n"); return; }
+        }
+        cen.lastSample = now;
+        cen.sampling = true; cen.count = 0; cen.overflow = false; cen.afterBack = false;
+        context->Begin(cen.disjoint);
+    }
+    if (cen.count >= kSeg) { cen.overflow = true; return; }   // the last segment absorbs the rest
+    if (backBuffer) cen.afterBack = true;
+    Segment& g = cen.seg[cen.count];
+    g = Segment{};
+    g.eye = eye; g.back = backBuffer; g.afterBack = cen.afterBack;
+    const bool colour = count && views && views[0];
+    ID3D11View* v = colour ? static_cast<ID3D11View*>(views[0]) : static_cast<ID3D11View*>(depth);
+    g.depthOnly = !colour && depth;
+    if (v) {
+        ID3D11Resource* r{}; v->GetResource(&r);
+        if (r) {
+            D3D11_RESOURCE_DIMENSION dim{}; r->GetType(&dim);
+            if (dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+                D3D11_TEXTURE2D_DESC td{}; static_cast<ID3D11Texture2D*>(r)->GetDesc(&td);
+                g.w = td.Width; g.h = td.Height; g.fmt = td.Format; g.mips = td.MipLevels;
+            }
+            r->Release();
+        }
+    }
+    context->End(cen.stamp[cen.count]);
+    ++cen.count;
+}
+
+void CensusCount(int op)
+{
+    if (cen.sampling && cen.count > 0 && op >= 0 && op < OpCount) ++cen.seg[cen.count - 1].ops[op];
+}
+
+void CensusShader(void* pixelShader)
+{
+    if (cen.sampling && cen.count > 0 && !cen.seg[cen.count - 1].ps) cen.seg[cen.count - 1].ps = pixelShader;
+}
+
+void Arm(const std::filesystem::path& log, const std::filesystem::path& ini)
 {
     s.log = log;
     s.enabled = true;
     QueryPerformanceFrequency(&s.qpf);
+    cen.enabled = GetPrivateProfileIntW(L"RaptureVR", L"GpuProfileCensus", 0, ini.c_str()) != 0;
+    if (cen.enabled) Log("gpu-census: armed (E061; segment census, one stereo frame per second)\n");
     Log("gpu-prof: armed (E057; phases eye0, eye1+post, desk (engine desktop compositor/UI), xrWait, copy, fxaa, overlays+end, mirror)\n");
 }
 
@@ -167,6 +331,7 @@ void Stamp(ID3D11DeviceContext* context, Mark m)
         s.next = (s.next + 1) % kRing;
     }
     Frame& f = s.ring[s.current];
+    if (m == PresentEntry) CensusClose(context);
     if (f.used[m]) return;   // first occurrence per frame
     f.used[m] = true;
     LARGE_INTEGER c{}; QueryPerformanceCounter(&c); f.cpu[m] = c.QuadPart;
@@ -184,6 +349,9 @@ void FrameEnd(ID3D11DeviceContext* context)
         s.current = -1;
     }
     Collect(context);
+    CensusCollect(context);
+    const DWORD before = s.lastReport;
     Report();
+    if (s.lastReport != before) CensusReport();
 }
 } // namespace gpuprof

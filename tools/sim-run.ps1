@@ -173,7 +173,7 @@ try {
     elseif ($EyeSize -and $EyeSize -ne 'keep') {
         if ($EyeSize -notmatch '^(\d+)x(\d+)$') { throw 'EyeSize must be WxH, first or keep' }
         New-Item -ItemType Directory -Force (Split-Path $eyeCache) | Out-Null
-        [System.IO.File]::WriteAllText($eyeCache, "$($Matches[1])x$($Matches[2])`r`n", [System.Text.Encoding]::ASCII)
+        [System.IO.File]::WriteAllText($eyeCache, "$($Matches[1])x$($Matches[2])`r`nprofile=1000`r`n", [System.Text.Encoding]::ASCII)   # E061: newer than any EyeSizeCacheProfile
         "eye-size cache set to $EyeSize (mod writes it into game.cfg at start)"
     }
     $ini = Join-Path $gameRoot 'Bin64\RaptureVR.ini'

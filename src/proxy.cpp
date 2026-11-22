@@ -198,6 +198,7 @@ DWORD WINAPI EarlyStereoThread(LPVOID)
             // EyeSizeFirstStart (PSVR2 at the profile's start scale). EyeSizeAtStart=0 = old behaviour (2560x1440 once).
             int eyeW = 0, eyeH = 0;
             if (GetPrivateProfileIntW(L"RaptureVR", L"EyeSizeAtStart", 0, ini.c_str())) {
+                gamecfg::SetEyeSizeCacheProfile(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"EyeSizeCacheProfile", 0, ini.c_str())));
                 if (!gamecfg::LoadEyeSize(eyeW, eyeH)) {
                     char text[64]{};
                     GetPrivateProfileStringA("RaptureVR", "EyeSizeFirstStart", "", text, sizeof text, std::filesystem::path(ini).string().c_str());
@@ -662,7 +663,7 @@ void Diagnose()
             }
             if (xrScreen) xrdiag::Enable(logPath);
             // E057: per-phase GPU/CPU frame profile (lab measurement; default off).
-            if (!safeMode && GetPrivateProfileIntW(L"RaptureVR", L"GpuProfile", 0, ini.c_str()) != 0) gpuprof::Arm(logPath);
+            if (!safeMode && GetPrivateProfileIntW(L"RaptureVR", L"GpuProfile", 0, ini.c_str()) != 0) gpuprof::Arm(logPath, ini);
             // E030: tracked controllers (PSVR2 Sense via SteamVR) as the game's pad. Needs PadLog.
             if (xrScreen && GetPrivateProfileIntW(L"RaptureVR", L"XrPad", 0, ini.c_str())) {
                 xrdiag::EnablePad(true);
@@ -723,6 +724,10 @@ void Diagnose()
                         fo.outsideRate = outside == 0 || (outside >= 5 && outside <= 11) ? outside : 11;
                         const int cull = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"FoveationLensCull", 0, ini.c_str()));
                         fo.lensCull = cull >= 80 && cull <= 200 ? cull / 100.f : 0.f;   // percent of the lens half-extents
+                        fo.maskCull = GetPrivateProfileIntW(L"RaptureVR", L"FoveationMaskCull", 0, ini.c_str()) != 0;   // E061
+                        const int margin = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"FoveationMaskMargin", 16, ini.c_str()));
+                        fo.maskMarginPx = static_cast<float>(margin < 0 ? 0 : margin > 256 ? 256 : margin);
+                        fo.maskAb = GetPrivateProfileIntW(L"RaptureVR", L"FoveationMaskAb", 0, ini.c_str()) != 0;
                     }
                     fflush(file);
                     fovea::Arm(logPath, fo);
@@ -842,7 +847,7 @@ void Diagnose()
                     if (hudList[0] && wcslen(hudList) + 1 < 511) wcscat_s(hudList, L";");
                     if (wcslen(hudList) + wcslen(holdList) < 511) wcscat_s(hudList, holdList);
                 }
-                if (hudList[0]) { fflush(file); hud::Arm(logPath, hudList); }
+                if (hudList[0]) { fflush(file); hud::SetDump(GetPrivateProfileIntW(L"RaptureVR", L"VrHoldCvarsDump", 0, ini.c_str()) != 0); hud::Arm(logPath, hudList); }
                 if (GetPrivateProfileIntW(L"RaptureVR", L"HudCursorProbe", 0, ini.c_str())) { fflush(file); hud::ArmCursorProbe(logPath); }
                 if (GetPrivateProfileIntW(L"RaptureVR", L"HideHardwareCursor", 0, ini.c_str())) { fflush(file); hud::ArmHideCursor(logPath); }
                 if (GetPrivateProfileIntW(L"RaptureVR", L"InteractionPromptProbe", 0, ini.c_str())) { fflush(file); iconprobe::Arm(logPath); }

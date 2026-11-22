@@ -17,10 +17,21 @@ enum Mark : int {
     AfterMirror,      // desktop mirror drawn (end of the mod's work in this frame)
     Count
 };
-void Arm(const std::filesystem::path& log);
+void Arm(const std::filesystem::path& log, const std::filesystem::path& ini);
 bool Enabled();
 // GPU timestamp (and CPU QPC) at this point of the current frame; the first call of a frame opens it.
 void Stamp(ID3D11DeviceContext* context, Mark m);
 // End of the frame (after the last mark): closes the frame, collects finished older frames, logs every 10 s.
 void FrameEnd(ID3D11DeviceContext* context);
+
+// E061: segment census (INI GpuProfileCensus=1, needs GpuProfile=1). One stereo frame per second is cut at every
+// render-target bind from the eye-0 scene start to Present; each segment gets a GPU timestamp, its target (size,
+// format, back buffer?), draw/dispatch/copy/clear counts and the first pixel shader. Logged every 10 s (mean per
+// segment index over the sampled frames, plus one frame listed in full).
+bool CensusEnabled();
+void CensusTargets(ID3D11DeviceContext* context, ID3D11RenderTargetView* const* views, unsigned count, ID3D11DepthStencilView* depth,
+                   int eye, bool backBuffer);
+enum CensusOp : int { OpDraw = 0, OpDispatch, OpCopy, OpClear, OpCount };
+void CensusCount(int op);
+void CensusShader(void* pixelShader);
 }

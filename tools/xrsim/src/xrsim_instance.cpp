@@ -115,7 +115,8 @@ static XrResult impl_EnumerateInstanceExtensionProperties(const char* layerName,
     // the QPC clock conversion, so the mod's pair-phase instrument (xrEndFrame
     // time against predictedDisplayTime) reads the same units here as on VDXR.
     static const char* kExts[] = {XR_KHR_D3D11_ENABLE_EXTENSION_NAME,
-                                  "XR_KHR_win32_convert_performance_counter_time"};
+                                  "XR_KHR_win32_convert_performance_counter_time",
+                                  "XR_KHR_visibility_mask"};   // RaptureVR E061: PSVR2 line loop (xrsim_mask.cpp)
     const uint32_t total = static_cast<uint32_t>(sizeof(kExts) / sizeof(kExts[0]));
 
     *countOutput = total;
@@ -151,6 +152,8 @@ static XrResult impl_CreateInstance(const XrInstanceCreateInfo* info,
             d3d11 = true;
         else if (strcmp(info->enabledExtensionNames[i], "XR_KHR_win32_convert_performance_counter_time") == 0)
             ; // 41.1: implemented below (impl_ConvertWin32PerformanceCounterToTimeKHR)
+        else if (strcmp(info->enabledExtensionNames[i], "XR_KHR_visibility_mask") == 0)
+            ; // RaptureVR E061: xrsim_mask.cpp
         else {
             XRSIM_LOG("xrsim: app asked for unsupported extension '%s'",
                       info->enabledExtensionNames[i]);
@@ -633,6 +636,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrsim_GetInstanceProcAddr(XrInstance instance, co
     XRSIM_BIND("xrBeginFrame", xrsim_BeginFrame)
     XRSIM_BIND("xrEndFrame", xrsim_EndFrame)
     XRSIM_BIND("xrLocateViews", xrsim_LocateViews)
+    XRSIM_BIND("xrGetVisibilityMaskKHR", xrsim_GetVisibilityMaskKHR)   // RaptureVR E061
 
     XRSIM_BIND("xrCreateActionSet", xrsim_CreateActionSet)
     XRSIM_BIND("xrDestroyActionSet", xrsim_DestroyActionSet)

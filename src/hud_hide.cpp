@@ -13,7 +13,7 @@ namespace hud {
 namespace {
 constexpr std::uintptr_t rvaConsoleGlobal = 0x1EBCDA8;   // IConsole* (E023)
 constexpr int maxVars = 8;
-struct Var { char name[48]{}; int value{}; void* cvar{}; long sets{}; bool reported{}; };
+struct Var { char name[48]{}; int value{}; void* cvar{}; long sets{}; bool reported{}; bool unlock{}; };
 Var vars[maxVars];
 std::atomic<bool> cursorHideSuspended{false};   // E031 VR laser holds the menu mouse
 int varCount{};
@@ -68,6 +68,7 @@ void Sections()
 int GetI(void* var) { using Fn = int(__fastcall*)(void*); return reinterpret_cast<Fn>((*reinterpret_cast<void***>(var))[0x10 / 8])(var); }
 void SetI(void* var, int v) { using Fn = void(__fastcall*)(void*, int); reinterpret_cast<Fn>((*reinterpret_cast<void***>(var))[0x38 / 8])(var, v); }
 
+bool dumpCvars = false;   // E061 VrHoldCvarsDump=1
 DWORD WINAPI Hold(LPVOID)
 {
     void* console{};
@@ -96,9 +97,40 @@ DWORD WINAPI Hold(LPVOID)
                 }
                 const auto vt = reinterpret_cast<std::uintptr_t>(*reinterpret_cast<void**>(v.cvar));
                 if (vt < rdataBegin || vt >= rdataEnd) { Log("hud: %s vtable outside .rdata; refused\n", v.name); v.cvar = nullptr; v.reported = true; v.name[0] = 0; continue; }
+                if (dumpCvars) {   // E061 read-only: vtable slots (first code bytes) and object bytes of each held variable
+                    void** vtab = *reinterpret_cast<void***>(v.cvar);
+                    Log("hud-dump: %s object %p vtable exe+0x%llX\n", v.name, v.cvar, static_cast<unsigned long long>(vt - reinterpret_cast<std::uintptr_t>(exe)));
+                    for (int slot = 0; slot < 20; ++slot) {
+                        const auto fn = reinterpret_cast<std::uintptr_t>(vtab[slot]);
+                        if (fn < textBegin || fn >= textEnd) { Log("hud-dump:   slot 0x%02X outside .text\n", slot * 8); break; }
+                        const auto* b = reinterpret_cast<const unsigned char*>(fn);
+                        char hex[3 * 24 + 1]{}; for (int k = 0; k < 24; ++k) std::snprintf(hex + 3 * k, 4, "%02X ", b[k]);
+                        Log("hud-dump:   slot 0x%02X exe+0x%llX %s\n", slot * 8, static_cast<unsigned long long>(fn - reinterpret_cast<std::uintptr_t>(exe)), hex);
+                    }
+                    const auto* o = reinterpret_cast<const unsigned char*>(v.cvar);
+                    for (int row = 0; row < 6; ++row) {
+                        char hex[3 * 16 + 1]{}; for (int k = 0; k < 16; ++k) std::snprintf(hex + 3 * k, 4, "%02X ", o[row * 16 + k]);
+                        Log("hud-dump:   +0x%02X %s\n", row * 16, hex);
+                    }
+                }
             }
             const int before = GetI(v.cvar);
             if (before == v.value) continue;
+            if (v.unlock && (*reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(v.cvar) + 0x18) & 0x800000u)) {
+                // E061: the engine refuses Set on a VF_CONST_CVAR (0x800000) variable outside dev mode. ICVar::ClearFlags is
+                // vtable slot 0x58 = `not edx; and [rcx+18h],edx; ret` in this exe; checked byte for byte before the call.
+                void** vtab = *reinterpret_cast<void***>(v.cvar);
+                const auto* code = reinterpret_cast<const unsigned char*>(vtab[0x58 / 8]);
+                static const unsigned char clearFlags[] = {0xF7, 0xD2, 0x21, 0x51, 0x18, 0xC3};
+                const auto fn = reinterpret_cast<std::uintptr_t>(code);
+                const unsigned flagsBefore = *reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(v.cvar) + 0x18);
+                if (fn >= textBegin && fn < textEnd && !std::memcmp(code, clearFlags, sizeof clearFlags)) {
+                    using ClearFn = void(__fastcall*)(void*, int);
+                    reinterpret_cast<ClearFn>(code)(v.cvar, 0x800000);
+                    Log("hud: %s flags 0x%X -> 0x%X (VF_CONST_CVAR cleared)\n", v.name, flagsBefore,
+                        *reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(v.cvar) + 0x18));
+                } else Log("hud: %s ClearFlags slot does not match; left const\n", v.name);
+            }
             SetI(v.cvar, v.value);
             const int after = GetI(v.cvar);
             ++v.sets;
@@ -268,6 +300,8 @@ void ArmCursorProbe(const std::filesystem::path& log)
     if (HANDLE thread = CreateThread(nullptr, 0, CursorProbe, nullptr, 0, nullptr)) CloseHandle(thread);
 }
 
+void SetDump(bool on) { dumpCvars = on; }
+
 void Arm(const std::filesystem::path& log, const wchar_t* list)
 {
     logPath = log;
@@ -279,6 +313,8 @@ void Arm(const std::filesystem::path& log, const wchar_t* list)
     char* context{};
     for (char* item = strtok_s(text, ";", &context); item && varCount < maxVars; item = strtok_s(nullptr, ";", &context)) {
         Var v;
+        while (*item == ' ') ++item;
+        if (*item == '!') { v.unlock = true; ++item; }   // E061: '!name value' = clear VF_CONST_CVAR first (r_DepthOfField)
         if (sscanf_s(item, " %47[A-Za-z0-9_.] %d", v.name, static_cast<unsigned>(sizeof v.name), &v.value) == 2) vars[varCount++] = v;
         else Log("hud: unreadable entry '%s'\n", item);
     }

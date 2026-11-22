@@ -17,6 +17,7 @@
 
 namespace hud {
 void Arm(const std::filesystem::path& log, const wchar_t* list);
+void SetDump(bool on);   // E061: VrHoldCvarsDump=1, read-only dump of each held variable (vtable, object bytes)
 // Read-only (HudCursorProbe=1): saves the functions referencing the hardware-mouse strings to captures\code-<pid>-<rva>.bin.
 void ArmCursorProbe(const std::filesystem::path& log);
 // Opt-in HideHardwareCursor=1: hold CHardwareMouse's hide flag (+0x51) at 1 so the engine's own

@@ -7,6 +7,7 @@
 #include <d3d11_1.h>
 #include <dxgi.h>
 #include <atomic>
+#include <mutex>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -44,6 +45,8 @@ struct EyeMap {
     int builtMode{-1};
     float share{};
     int pal[16]{5, 8, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11};   // E057: viewport palette of this map
+    int maskBuilt{-1};     // E061: mask version the tiles were built with
+    std::uint32_t maskCulled{};
 };
 
 struct State {
@@ -90,6 +93,14 @@ struct State {
     // A/B (abSeconds): selected alternates between 0 and abMode.
     int abMode{};
     int abPhase{-1};
+    // E061 mask cull
+    std::mutex maskLock;
+    std::vector<float> maskLoop[2];     // view-space tangents (guarded by maskLock)
+    std::atomic<int> maskVersion{0};    // +1 per new loop or cant change
+    std::atomic<float> cant[2][2]{};    // yaw, pitch per eye
+    std::vector<float> cantedLoop[2];   // render thread: loop in the rendered frame
+    int cantedVersion[2]{-1, -1};
+    bool maskAbOff{};                   // E061 FoveationMaskAb: phase B
 } s;
 
 void Log(const char* format, ...)
@@ -237,11 +248,42 @@ bool BuildEye(int index, int mode)
     const float outer = mode == 2 ? s.options.eyeOuterDeg : s.options.fixedOuterDeg;
     const Zones& zones = mode == 2 ? s.eyeZones : s.fixedZones;
     const bool sameSize = m.texture[0] && m.tw == tw && m.th == th;
-    if (sameSize && m.builtMode == mode && std::fabs(cx - m.cx) < 0.02f && std::fabs(cy - m.cy) < 0.02f && m.inner == inner)
+    if (sameSize && m.builtMode == mode && std::fabs(cx - m.cx) < 0.02f && std::fabs(cy - m.cy) < 0.02f && m.inner == inner &&
+        m.maskBuilt == s.maskVersion.load())
         return true;
     m.tiles.resize(static_cast<size_t>(tw) * th);
     BuildMapZones(m.tiles.data(), tw, th, s.sceneW, s.sceneH, m.rendered, m.lens, cx, cy, zones);
     ZonePalette(zones, m.pal);
+    m.maskBuilt = s.maskVersion.load();
+    m.maskCulled = 0;
+    if (s.options.maskCull && !s.maskAbOff) {   // E061: tiles outside the runtime's visibility mask are never shaded
+        const int version = m.maskBuilt;
+        if (s.cantedVersion[index] != version) {
+            std::vector<float> loop;
+            { std::lock_guard<std::mutex> g(s.maskLock); loop = s.maskLoop[index]; }
+            const float c = s.cant[index][0].load(), cp = s.cant[index][1].load();
+            std::vector<float>& out = s.cantedLoop[index];
+            out.clear();
+            for (size_t i = 0; i + 1 < loop.size(); i += 2) {
+                float ox, oy;
+                if (!ViewToCanted(loop[i], loop[i + 1], c, cp, ox, oy)) { out.clear(); break; }
+                out.push_back(ox); out.push_back(oy);
+            }
+            s.cantedVersion[index] = version;
+        }
+        const auto& out = s.cantedLoop[index];
+        if (out.size() >= 6) {
+            m.maskCulled = ApplyMaskCull(m.tiles.data(), tw, th, s.sceneW, s.sceneH, m.rendered, out.data(), static_cast<int>(out.size() / 2),
+                                         s.options.maskMarginPx);
+            static int logged[2]{};
+            if (logged[index] < 4 && (logged[index] == 0 || m.maskCulled)) {
+                ++logged[index];
+                Log("fovea: mask cull eye%d: loop %zu points, cant %.2f/%.2f deg, culled %u of %u tiles (%.1f %%), margin %.0f px\n", index,
+                    out.size() / 2, s.cant[index][0].load() * 57.29578f, s.cant[index][1].load() * 57.29578f, m.maskCulled, tw * th,
+                    100.0 * m.maskCulled / (tw * th), s.options.maskMarginPx);
+            }
+        }
+    }
     if (!sameSize) {
         for (int k = 0; k < EyeMap::slots; ++k) { Release(m.view[k]); Release(m.texture[k]); }
         D3D11_TEXTURE2D_DESC td{};
@@ -304,6 +346,21 @@ void Arm(const std::filesystem::path& log, const Options& options)
         vrsettings::FoveationMode(), options.fixedInnerDeg, options.fixedOuterDeg, options.eyeInnerDeg, options.eyeOuterDeg);
 }
 bool Armed() { return s.armed; }
+bool MaskWanted() { return s.armed && s.options.maskCull; }
+void SetVisibilityLoop(int eye, const float* xy, int count)
+{
+    if (eye < 0 || eye > 1 || !xy || count < 0) return;
+    { std::lock_guard<std::mutex> g(s.maskLock); s.maskLoop[eye].assign(xy, xy + 2 * count); }
+    s.maskVersion.fetch_add(1);
+    Log("fovea: visibility mask eye%d: line loop %d points (mask cull %s)\n", eye, count, s.options.maskCull ? "on" : "off");
+}
+void SetViewCant(int eye, float c, float cp)
+{
+    if (eye < 0 || eye > 1) return;
+    if (std::fabs(s.cant[eye][0].load() - c) < 1e-4f && std::fabs(s.cant[eye][1].load() - cp) < 1e-4f) return;
+    s.cant[eye][0].store(c); s.cant[eye][1].store(cp);
+    s.maskVersion.fetch_add(1);
+}
 bool GazeWanted() { return s.armed; }
 
 void Install(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapChain*)
@@ -369,6 +426,7 @@ void OnTargets(ID3D11DeviceContext* context, unsigned count, ID3D11RenderTargetV
             gpuprof::Stamp(context, s.eye == 0 ? gpuprof::SceneStart : gpuprof::Eye1Start);
         else if (pc && pid == s.backBuffer && s.eye == 1)
             gpuprof::Stamp(context, gpuprof::BackBufferBind);
+        if (gpuprof::CensusEnabled()) gpuprof::CensusTargets(context, views, count, depth, s.eye, pc && pid == s.backBuffer);
     }
     if (!mode && !s.timing) return;   // off and not measuring: nothing to do
     D3D11_TEXTURE2D_DESC desc{};
@@ -411,7 +469,17 @@ void OnPresent(IDXGISwapChain* chain)
     }
     const DWORD now = GetTickCount();
     int selected = s.failed ? 0 : vrsettings::FoveationMode();
-    if (s.options.abSeconds && !s.failed && s.abZonesOn) {
+    if (s.options.abSeconds && !s.failed && s.options.maskAb) {
+        // E061: mask cull A/B (zones unchanged): A = mask cull on, B = off. Same log line as the zones A/B, so
+        // tools/sim_zone_report.py reads it.
+        const int phase = static_cast<int>((now / (s.options.abSeconds * 1000u)) % 2u);
+        if (phase != s.abPhase) {
+            s.abPhase = phase;
+            s.maskAbOff = phase == 1;
+            s.maskVersion.fetch_add(1);
+            Log("fovea: A/B zones -> %s tick=%llu (mask cull %s)\n", phase ? "B" : "A", GetTickCount64(), phase ? "off" : "on");
+        }
+    } else if (s.options.abSeconds && !s.failed && s.abZonesOn) {
         // E057: zones A/B (mode unchanged): phase 1 = the alternative list for both modes.
         const int phase = static_cast<int>((now / (s.options.abSeconds * 1000u)) % 2u);
         if (phase != s.abPhase) {

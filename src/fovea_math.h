@@ -147,6 +147,71 @@ inline void BuildMapZones(std::uint8_t* tiles, std::uint32_t tw, std::uint32_t t
         }
 }
 
+// E061: mask-shaped cull. `loop` = the runtime's visibility-mask line loop (XR_KHR_visibility_mask: boundary of the
+// area seen through the lens), moved into the rendered eye frame (tangents x right, y up). A tile is culled
+// (kMaskIndex) only when its centre lies outside the loop AND farther from every loop edge than the tile's
+// half-diagonal plus `marginPx` pixels, so no tile touching the visible area is ever culled. Returns culled tiles.
+constexpr std::uint8_t kMaskIndex = 14;
+inline bool PointInLoop(float px, float py, const float* xy, int n)
+{
+    bool inside = false;
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+        const float xi = xy[2 * i], yi = xy[2 * i + 1], xj = xy[2 * j], yj = xy[2 * j + 1];
+        if ((yi > py) != (yj > py) && px < xi + (py - yi) * (xj - xi) / (yj - yi)) inside = !inside;
+    }
+    return inside;
+}
+inline float DistanceToLoop(float px, float py, const float* xy, int n, float sx, float sy)
+{
+    // distance in pixels (tangent deltas scaled by sx/sy pixels per tangent unit)
+    float best = 1e30f;
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+        const float ax = xy[2 * j] * sx, ay = xy[2 * j + 1] * sy, bx = xy[2 * i] * sx, by = xy[2 * i + 1] * sy;
+        const float qx = px * sx, qy = py * sy;
+        const float dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+        float t = l2 > 0 ? ((qx - ax) * dx + (qy - ay) * dy) / l2 : 0.f;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const float ex = ax + t * dx - qx, ey = ay + t * dy - qy;
+        const float d = std::sqrt(ex * ex + ey * ey);
+        if (d < best) best = d;
+    }
+    return best;
+}
+inline std::uint32_t ApplyMaskCull(std::uint8_t* tiles, std::uint32_t tw, std::uint32_t th, std::uint32_t w, std::uint32_t h,
+                                   const Tangents& rendered, const float* loop, int n, float marginPx)
+{
+    if (!loop || n < 3 || !w || !h) return 0;
+    const float sx = static_cast<float>(w) / (rendered.r - rendered.l), sy = static_cast<float>(h) / (rendered.u - rendered.d);
+    const float halfDiag = 8.f * 1.41421356f + marginPx;
+    std::uint32_t culled = 0;
+    for (std::uint32_t y = 0; y < th; ++y)
+        for (std::uint32_t x = 0; x < tw; ++x) {
+            const float cxp = static_cast<float>(x) * 16.f + 8.f, cyp = static_cast<float>(y) * 16.f + 8.f;
+            const float tx = rendered.l + cxp / sx, ty = rendered.u - cyp / sy;
+            if (PointInLoop(tx, ty, loop, n)) continue;
+            if (DistanceToLoop(tx, ty, loop, n, sx, sy) <= halfDiag) continue;
+            tiles[y * tw + x] = kMaskIndex;
+            ++culled;
+        }
+    return culled;
+}
+// Direction (x, y, -1) of the runtime's view frame -> tangents of the rendered frame turned by yaw `c` (about +Y,
+// + = to the right... as vr_camera's cant: rotation by -c about +Y) and pitch `cp` (about +X). False behind the eye.
+inline bool ViewToCanted(float x, float y, float c, float cp, float& ox, float& oy)
+{
+    // inverse of R = Ry(-c) * Rx(cp): first Ry(+c), then Rx(-cp)
+    float dx = x, dy = y, dz = -1.f;
+    const float cs = std::cos(c), sn = std::sin(c);
+    float rx = cs * dx + sn * dz, rz = -sn * dx + cs * dz;   // Ry(+c)
+    dx = rx; dz = rz;
+    const float cps = std::cos(-cp), cpn = std::sin(-cp);
+    const float ry = cps * dy - cpn * dz; rz = cpn * dy + cps * dz;   // Rx(-cp)
+    dy = ry; dz = rz;
+    if (dz >= -1e-4f) return false;
+    ox = dx / -dz; oy = dy / -dz;
+    return true;
+}
+
 inline float RateShare(int rate)
 {
     switch (rate) { case 0: return 0.f; case 5: return 1.f; case 6: case 7: return 0.5f; case 8: return 0.25f;
@@ -159,6 +224,7 @@ inline void ZonePalette(const Zones& z, int out[16])
     for (int i = 0; i < 16; ++i) out[i] = 11;
     for (int k = 0; k <= z.count; ++k) out[k] = z.rate[k];
     out[kOutsideIndex] = z.outsideRate;
+    out[kMaskIndex] = 0;   // E061 mask cull: never shaded
 }
 
 inline float ShadedShareZones(const std::uint8_t* tiles, std::uint32_t count, const Zones& z)

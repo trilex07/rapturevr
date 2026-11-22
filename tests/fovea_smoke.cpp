@@ -3,6 +3,7 @@
 #include "fovea_math.h"
 #include "foveation.h"
 #include "vr_settings.h"
+#include "xrsim_mask_data.h"   // E061: SteamVR PSVR2 visibility-mask line loops (tools/xrsim/src)
 #include <Windows.h>
 #include <d3d11.h>
 #include <cmath>
@@ -129,6 +130,50 @@ int main(int argc, char** argv)
                 int outsideTiles = 0; for (auto v : t) outsideTiles += v == kOutsideIndex;
                 std::printf("zones %-36s lensCull %.1f: shaded share %.3f, culled %.1f %%\n", text, cull,
                             ShadedShareZones(t.data(), ctw * cth, zz), 100.0 * outsideTiles / t.size());
+            }
+        }
+    }
+    {   // E061 mask cull on SteamVR's PSVR2 visibility mask: canted 2672x2728 eyes, nothing that touches the visible
+        // area may be culled (every culled tile sampled 9x9 incl. its edges lies outside the loop).
+        const float* loops[2] = {kMaskLoop0, kMaskLoop1};
+        const int counts[2] = {static_cast<int>(sizeof kMaskLoop0 / (2 * sizeof(float))), static_cast<int>(sizeof kMaskLoop1 / (2 * sizeof(float)))};
+        const std::uint32_t cw = 2672, ch = 2728, ctw = (cw + 15) / 16, cth = (ch + 15) / 16;
+        for (int eye = 0; eye < 2; ++eye) {
+            float l = 1e9f, r = -1e9f, u = -1e9f, dn = 1e9f;
+            for (int i = 0; i < counts[eye]; ++i) {
+                const float x = loops[eye][2 * i], y = loops[eye][2 * i + 1];
+                l = std::fmin(l, x); r = std::fmax(r, x); u = std::fmax(u, y); dn = std::fmin(dn, y);
+            }
+            const float c = (std::atan(l) + std::atan(r)) * 0.5f, hw = std::tan((std::atan(r) - std::atan(l)) * 0.5f);
+            const float hh = std::fmax(std::fabs(u), std::fabs(dn));
+            const Tangents rendered{-hw, hw, hh, -hh};
+            std::vector<float> canted;
+            float maxY = 0;
+            for (int i = 0; i < counts[eye]; ++i) {
+                float ox = 0, oy = 0;
+                CHECK(ViewToCanted(loops[eye][2 * i], loops[eye][2 * i + 1], c, 0.f, ox, oy), "mask: loop point behind the eye");
+                canted.push_back(ox); canted.push_back(oy); maxY = std::fmax(maxY, std::fabs(oy));
+            }
+            CHECK(std::fabs(maxY - 1.521f) < 0.01f, "mask eye %d: canted loop max |y| %.3f, expected 1.521 (E059)", eye, maxY);
+            for (float margin : {0.f, 16.f}) {
+                std::vector<std::uint8_t> t(ctw * cth, 0);
+                const std::uint32_t culled = ApplyMaskCull(t.data(), ctw, cth, cw, ch, rendered, canted.data(), counts[eye], margin);
+                int bad = 0;
+                for (std::uint32_t y = 0; y < cth; ++y)
+                    for (std::uint32_t x = 0; x < ctw; ++x) {
+                        if (t[y * ctw + x] != kMaskIndex) continue;
+                        for (int sy = 0; sy <= 8; ++sy)
+                            for (int sx = 0; sx <= 8; ++sx) {
+                                const float px = x * 16.f + sx * 2.f, py = y * 16.f + sy * 2.f;
+                                const float tx = rendered.l + px / cw * (rendered.r - rendered.l), ty = rendered.u - py / ch * (rendered.u - rendered.d);
+                                if (PointInLoop(tx, ty, canted.data(), counts[eye])) ++bad;
+                            }
+                    }
+                CHECK(bad == 0, "mask eye %d margin %.0f: %d visible samples in culled tiles", eye, margin, bad);
+                const double maskShare = 100.0 * culled / t.size();
+                CHECK(maskShare > 3.0 && maskShare < 7.7, "mask eye %d margin %.0f: culled %.1f %% (expected 3..7.7)", eye, margin, maskShare);
+                std::printf("mask cull eye %d (cant %.2f deg) margin %.0f px: culled %u tiles = %.1f %% of the eye image, visible samples hit %d\n",
+                            eye, c * 57.29578f, margin, culled, maskShare, bad);
             }
         }
     }

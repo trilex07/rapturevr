@@ -294,6 +294,8 @@ XRAPI_ATTR XrResult XRAPI_CALL xrsim_ReleaseSwapchainImage(XrSwapchain,
 XRAPI_ATTR XrResult XRAPI_CALL xrsim_WaitFrame(XrSession, const XrFrameWaitInfo*, XrFrameState*);
 XRAPI_ATTR XrResult XRAPI_CALL xrsim_BeginFrame(XrSession, const XrFrameBeginInfo*);
 XRAPI_ATTR XrResult XRAPI_CALL xrsim_EndFrame(XrSession, const XrFrameEndInfo*);
+XRAPI_ATTR XrResult XRAPI_CALL xrsim_GetVisibilityMaskKHR(XrSession, XrViewConfigurationType, uint32_t, XrVisibilityMaskTypeKHR,
+                                                          XrVisibilityMaskKHR*);   // RaptureVR E061
 XRAPI_ATTR XrResult XRAPI_CALL xrsim_LocateViews(XrSession, const XrViewLocateInfo*,
                                                  XrViewState*, uint32_t, uint32_t*, XrView*);
 

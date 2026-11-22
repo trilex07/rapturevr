@@ -137,11 +137,22 @@ bool ParseSize(const std::string& text, int& w, int& h)
     return true;
 }
 
+namespace { int cacheProfile = 0; }   // E061: EyeSizeCacheProfile (INI); a cache saved by an older profile is ignored once
+void SetEyeSizeCacheProfile(int profile) { cacheProfile = profile; }
+
+int CacheProfileOf(const std::string& text)
+{
+    const auto at = text.find("profile=");
+    return at == std::string::npos ? 0 : std::atoi(text.c_str() + at + 8);
+}
+
 bool LoadEyeSize(int& w, int& h)
 {
     const auto p = EyeSizeFile();
     std::string text;
-    return !p.empty() && ReadAll(p, text) && ParseSize(text, w, h);
+    if (p.empty() || !ReadAll(p, text)) return false;
+    if (CacheProfileOf(text) < cacheProfile) { w = h = 0; return false; }   // E061: older profile -> EyeSizeFirstStart
+    return ParseSize(text, w, h);
 }
 
 void SaveEyeSize(int w, int h)
@@ -152,7 +163,7 @@ void SaveEyeSize(int w, int h)
     if (LoadEyeSize(ow, oh) && ow == (w & ~7) && oh == (h & ~7)) return;
     std::error_code ec;
     std::filesystem::create_directories(p.parent_path(), ec);
-    WriteAtomic(p, std::to_string(w) + "x" + std::to_string(h) + "\r\n");
+    WriteAtomic(p, std::to_string(w) + "x" + std::to_string(h) + "\r\nprofile=" + std::to_string(cacheProfile) + "\r\n");
 }
 
 void Apply(const std::filesystem::path& log, int eyeW, int eyeH)

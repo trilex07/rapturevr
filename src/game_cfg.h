@@ -23,5 +23,9 @@ void Apply(const std::filesystem::path& log, int eyeW = 0, int eyeH = 0);
 bool ParseSize(const std::string& text, int& w, int& h);
 // E059: the eye size the mod wanted in the last session (%LOCALAPPDATA%\RaptureVR\eye-size.txt), for the next start.
 bool LoadEyeSize(int& w, int& h);
+// E061: INI EyeSizeCacheProfile. eye-size.txt carries the profile it was saved with (none = 0); a file from an older
+// profile is ignored (EyeSizeFirstStart is used) until the watcher saves a new size with the current profile.
+void SetEyeSizeCacheProfile(int profile);
+int CacheProfileOf(const std::string& text);
 void SaveEyeSize(int w, int h);
 }

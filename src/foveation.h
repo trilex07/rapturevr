@@ -39,6 +39,9 @@ struct Options {
     std::string eyeZones, fixedZones;
     std::string abZones;       // FoveationAbZones: with abSeconds, alternate the zones of BOTH modes between theirs (A) and this list (B)
     int outsideRate{11};
+    bool maskCull{};          // E061 FoveationMaskCull: cull tiles outside the runtime's visibility mask (XR_KHR_visibility_mask)
+    float maskMarginPx{16};
+    bool maskAb{};            // E061 FoveationMaskAb: with abSeconds, mask cull on (A) / off (B) alternating (L2 measurement)   // E061 FoveationMaskMargin: extra distance (pixels) between a culled tile and the visible area
     float lensCull{};         // FoveationGazeMarker: draw the gaze point + full-rate zone into both eye images (eye tracked)
 };
 // From the proxy at startup. Arms the light hook client; installs at the first Present.
@@ -63,6 +66,13 @@ bool GazeWanted();   // the OpenXR instance should enable XR_EXT_eye_gaze_intera
 // xr_screen, at Present before the eye copy: with gazeMarker and live eye tracking, marks the gaze point (dot +
 // small square) and the full-rate zone (rectangle) in the two eye source textures (ClearView, no draw state).
 void DrawGazeMarker(ID3D11DeviceContext* context, ID3D11Texture2D* left, ID3D11Texture2D* right);
+
+// E061 mask cull. xr_screen after session creation: the visibility-mask line loop of a view (view-space tangents,
+// x right, y up on z=-1). vr_camera per eye build: the cant (yaw c, pitch cp, radians, vr_camera's convention) by which
+// the rendered eye frame is turned from the runtime's view (0, 0 when not canted).
+bool MaskWanted();
+void SetVisibilityLoop(int eye, const float* xy, int count);
+void SetViewCant(int eye, float c, float cp);
 
 // Short status for the VR panel row (static strings).
 const wchar_t* StatusLabel();

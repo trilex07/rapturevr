@@ -1,4 +1,5 @@
 #include "gfx_probe.h"
+#include "gpu_prof.h"
 #ifdef RAPTURE_OPENXR
 #include "xr_screen.h"
 #endif
@@ -1191,6 +1192,7 @@ struct DecalLight {
 void STDMETHODCALLTYPE LightCopyResource(ID3D11DeviceContext* self, ID3D11Resource* destination, ID3D11Resource* source)
 {
     ++decalLight.copyCalls;
+    gpuprof::CensusCount(gpuprof::OpCopy);
     DecalFixOnCopy();
     Real<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, ID3D11Resource*)>(slotCopyResource)(self, destination, source);
 }
@@ -1226,12 +1228,14 @@ void STDMETHODCALLTYPE LightPSShader(ID3D11DeviceContext* self, ID3D11PixelShade
 {
     Real<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11PixelShader*, ID3D11ClassInstance* const*, UINT)>(slotPSShader)(self, shader, classes, count);
     if (drawClient.psShader && !ownPresent) drawClient.psShader(shader);
+    gpuprof::CensusShader(shader);
 }
 inline bool ClientSkips(ID3D11DeviceContext* self, const DrawCall& call) { return drawClient.draw && !ownPresent && drawClient.draw(self, call); }
 inline void ClientAfter(ID3D11DeviceContext* self, const DrawCall& call) { if (drawClient.after && !ownPresent) drawClient.after(self, call); }
 void STDMETHODCALLTYPE LightDrawIndexed(ID3D11DeviceContext* self, UINT a, UINT b, INT c)
 {
     const DrawCall call{0, a, 1, b, c};
+    gpuprof::CensusCount(gpuprof::OpDraw);
     if (ClientSkips(self, call)) return;
     Real<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, INT)>(slotDrawIndexed)(self, a, b, c);
     ClientAfter(self, call);
@@ -1239,6 +1243,7 @@ void STDMETHODCALLTYPE LightDrawIndexed(ID3D11DeviceContext* self, UINT a, UINT 
 void STDMETHODCALLTYPE LightDraw(ID3D11DeviceContext* self, UINT a, UINT b)
 {
     const DrawCall call{1, a, 1, b, 0};
+    gpuprof::CensusCount(gpuprof::OpDraw);
     if (ClientSkips(self, call)) return;
     Real<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT)>(slotDraw)(self, a, b);
     ClientAfter(self, call);
@@ -1246,6 +1251,7 @@ void STDMETHODCALLTYPE LightDraw(ID3D11DeviceContext* self, UINT a, UINT b)
 void STDMETHODCALLTYPE LightDrawIndexedInstanced(ID3D11DeviceContext* self, UINT a, UINT b, UINT c, INT d, UINT e)
 {
     const DrawCall call{2, a, b, c, d};
+    gpuprof::CensusCount(gpuprof::OpDraw);
     if (ClientSkips(self, call)) return;
     Real<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT, INT, UINT)>(slotDrawIndexedInstanced)(self, a, b, c, d, e);
     ClientAfter(self, call);
@@ -1253,6 +1259,7 @@ void STDMETHODCALLTYPE LightDrawIndexedInstanced(ID3D11DeviceContext* self, UINT
 void STDMETHODCALLTYPE LightDrawInstanced(ID3D11DeviceContext* self, UINT a, UINT b, UINT c, UINT d)
 {
     const DrawCall call{3, a, b, c, 0};
+    gpuprof::CensusCount(gpuprof::OpDraw);
     if (ClientSkips(self, call)) return;
     Real<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT, UINT)>(slotDrawInstanced)(self, a, b, c, d);
     ClientAfter(self, call);
@@ -1260,6 +1267,7 @@ void STDMETHODCALLTYPE LightDrawInstanced(ID3D11DeviceContext* self, UINT a, UIN
 void STDMETHODCALLTYPE LightDrawAuto(ID3D11DeviceContext* self)
 {
     const DrawCall call{4, 0, 1, 0, 0};
+    gpuprof::CensusCount(gpuprof::OpDraw);
     if (ClientSkips(self, call)) return;
     Real<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*)>(slotDrawAuto)(self);
     ClientAfter(self, call);
@@ -1267,6 +1275,7 @@ void STDMETHODCALLTYPE LightDrawAuto(ID3D11DeviceContext* self)
 void STDMETHODCALLTYPE LightDrawIndexedInstancedIndirect(ID3D11DeviceContext* self, ID3D11Buffer* buffer, UINT offset)
 {
     const DrawCall call{5, 0, 0, offset, 0};
+    gpuprof::CensusCount(gpuprof::OpDraw);
     if (ClientSkips(self, call)) return;
     Real<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Buffer*, UINT)>(slotDrawIndexedInstancedIndirect)(self, buffer, offset);
     ClientAfter(self, call);
@@ -1274,6 +1283,7 @@ void STDMETHODCALLTYPE LightDrawIndexedInstancedIndirect(ID3D11DeviceContext* se
 void STDMETHODCALLTYPE LightDrawInstancedIndirect(ID3D11DeviceContext* self, ID3D11Buffer* buffer, UINT offset)
 {
     const DrawCall call{6, 0, 0, offset, 0};
+    gpuprof::CensusCount(gpuprof::OpDraw);
     if (ClientSkips(self, call)) return;
     Real<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Buffer*, UINT)>(slotDrawInstancedIndirect)(self, buffer, offset);
     ClientAfter(self, call);
@@ -1530,6 +1540,35 @@ const HookEntry drawEntries[] = {   // E036: only with a draw client
     {slotDrawAuto, Erase(&LightDrawAuto)}, {slotDrawIndexedInstancedIndirect, Erase(&LightDrawIndexedInstancedIndirect)},
     {slotDrawInstancedIndirect, Erase(&LightDrawInstancedIndirect)}};
 
+// E061: census-only light hooks (GpuProfileCensus=1): counted, passed through unchanged.
+void STDMETHODCALLTYPE LightDispatch(ID3D11DeviceContext* self, UINT a, UINT b, UINT c)
+{
+    gpuprof::CensusCount(gpuprof::OpDispatch);
+    Real<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT)>(slotDispatch)(self, a, b, c);
+}
+void STDMETHODCALLTYPE LightCopyRegion(ID3D11DeviceContext* self, ID3D11Resource* destination, UINT a, UINT b, UINT c, UINT d,
+                                       ID3D11Resource* source, UINT e, const D3D11_BOX* box)
+{
+    gpuprof::CensusCount(gpuprof::OpCopy);
+    Real<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT, UINT, UINT, UINT, ID3D11Resource*, UINT, const D3D11_BOX*)>(
+        slotCopyRegion)(self, destination, a, b, c, d, source, e, box);
+}
+void STDMETHODCALLTYPE LightResolve(ID3D11DeviceContext* self, ID3D11Resource* destination, UINT a, ID3D11Resource* source, UINT b,
+                                    DXGI_FORMAT format)
+{
+    gpuprof::CensusCount(gpuprof::OpCopy);
+    Real<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT, ID3D11Resource*, UINT, DXGI_FORMAT)>(slotResolve)(
+        self, destination, a, source, b, format);
+}
+void STDMETHODCALLTYPE LightClearTarget(ID3D11DeviceContext* self, ID3D11RenderTargetView* view, const FLOAT colour[4])
+{
+    gpuprof::CensusCount(gpuprof::OpClear);
+    Real<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11RenderTargetView*, const FLOAT[4])>(slotClearTarget)(self, view, colour);
+}
+const HookEntry censusEntries[] = {
+    {slotDispatch, Erase(&LightDispatch)}, {slotCopyRegion, Erase(&LightCopyRegion)},
+    {slotResolve, Erase(&LightResolve)}, {slotClearTarget, Erase(&LightClearTarget)}};
+
 // The engine intended the list to be empty after the frame; finish that if a pass is pending.
 void DecalFixAbandon()
 {
@@ -1587,6 +1626,7 @@ void DecalLightAtPresent(IDXGISwapChain* chain)
             int badSlot = -1;
             std::vector<HookEntry> entries(lightEntries, lightEntries + sizeof lightEntries / sizeof lightEntries[0] - (lightClient.viewports ? 0 : 1));
             if (drawClient.draw) entries.insert(entries.end(), std::begin(drawEntries), std::end(drawEntries));
+            if (gpuprof::CensusEnabled()) entries.insert(entries.end(), std::begin(censusEntries), std::end(censusEntries));
             if (const char* refusal = BuildShadowTable(context, entries.data(), entries.size(), badSlot)) {
                 decalLight.stopped = true;
                 DecalFixAbandon();

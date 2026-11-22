@@ -38,6 +38,9 @@ int main()
     CHECK(gamecfg::ParseSize("2272x2320\r\n", w, h) && w == 2272 && h == 2320);
     CHECK(gamecfg::ParseSize("2405 2449", w, h) && w == 2400 && h == 2448);
     CHECK(!gamecfg::ParseSize("", w, h) && !gamecfg::ParseSize("100x100", w, h) && !gamecfg::ParseSize("abc", w, h));
+    // E061: eye-size cache profile (no line = 0; the size still parses with the profile line after it)
+    CHECK(gamecfg::CacheProfileOf("2408x2456\r\n") == 0 && gamecfg::CacheProfileOf("2672x2728\r\nprofile=1\r\n") == 1);
+    CHECK(gamecfg::ParseSize("2672x2728\r\nprofile=1\r\n", w, h) && w == 2672 && h == 2728);
     std::printf(failures ? "game_cfg: %d failure(s)\n" : "game_cfg: ok\n", failures);
     return failures ? 1 : 0;
 }
