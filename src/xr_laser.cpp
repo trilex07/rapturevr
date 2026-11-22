@@ -182,6 +182,8 @@ void RefreshModel()
     s.model.tilt = vrsettings::TiltMode();
     s.model.scale = vrsettings::RenderScalePercent();
     s.model.aa = vrsettings::AntiAliasing();
+    s.model.triggers = vrsettings::AdaptiveTriggers();
+    s.model.haptics = vrsettings::HapticsStrength();
     s.model.recentred = recentreTick && GetTickCount64() - recentreTick < 3000;
     if (!s.model.saveStatus || !*s.model.saveStatus) s.model.saveStatus = kAutoSave;
 }
@@ -231,6 +233,14 @@ void PanelClick(int element)
     if (result.tilt >= 0) {
         vrsettings::SetTiltMode(result.tilt);
         Log("vr-settings: VrTiltMode -> %d from the VR panel\n", vrsettings::TiltMode());
+    }
+    if (result.triggers >= 0) {
+        vrsettings::SetAdaptiveTriggers(result.triggers);
+        Log("vr-settings: VrAdaptiveTriggers -> %d from the VR panel\n", vrsettings::AdaptiveTriggers());
+    }
+    if (result.haptics >= 0) {
+        vrsettings::SetHapticsStrength(result.haptics);
+        Log("vr-settings: VrHaptics -> %d from the VR panel\n", vrsettings::HapticsStrength());
     }
     if (result.vignette >= 0) {
         vrsettings::SetVignetteMode(result.vignette);

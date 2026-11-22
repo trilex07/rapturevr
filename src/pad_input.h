@@ -45,6 +45,9 @@ void SetExternal(bool active, const External& state);
 // them, once per poll while PadLog's hook is installed. Used to show the own interaction icon as active while A
 // (interact) is held. nullptr = none.
 void SetButtonObserver(void (*observer)(unsigned short buttons));
+// E064 lab hook: `task` runs once on the game's polling (main) thread at the next slot-0 poll. Returns false while an
+// earlier task is still queued.
+bool RunOnceOnPollThread(void (*task)());
 // E044: 0..1 how much the player moves or turns with the sticks right now (slot 0 as the game receives it; left stick
 // outside a 25 % dead zone, right-stick X while not tilting, 1.0 for 0.3 s after a snap step). 0 when no poll for 0.3 s.
 float LocomotionAmount();

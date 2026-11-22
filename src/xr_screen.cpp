@@ -29,10 +29,12 @@
 #include <atomic>
 namespace { std::atomic<unsigned long long> projectedTotal{0}, waitMicros{0}, waitFrames{0}; std::atomic<unsigned> eyeImageW{0}, eyeImageH{0}; }
 namespace { std::atomic<unsigned long long> qualityNew{0}, qualityLate{0}; }   // E062: wall gaps between new images (all / late)
+namespace { std::atomic<int> frameClassNow{-1}; }   // E064: last XR frame's class (E041), read by the haptics policy
 namespace xrdiag {
 void PaceTotals(unsigned long long& newFrames, unsigned long long& late) { newFrames = qualityNew.load(std::memory_order_relaxed); late = qualityLate.load(std::memory_order_relaxed); }
 unsigned long long ProjectedFrames() { return projectedTotal.load(std::memory_order_relaxed); }
 void WaitTotals(unsigned long long& micros, unsigned long long& frames) { micros = waitMicros.load(std::memory_order_relaxed); frames = waitFrames.load(std::memory_order_relaxed); }
+int FrameClass() { return frameClassNow.load(std::memory_order_relaxed); }
 double DisplayHz();
 using Microsoft::WRL::ComPtr;
 namespace {
@@ -401,6 +403,7 @@ void NoteFrameClass(int cls)
     }
     if (state.captureMs && cls!=3) { const DWORD now=GetTickCount(); state.extraDue[0]=now|1; state.extraDue[1]=(now+1500)|1; }
     state.frameClass=cls; state.classStreak=1;
+    frameClassNow.store(cls,std::memory_order_relaxed);
 }
 void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& sources)
 {

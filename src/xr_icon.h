@@ -35,4 +35,7 @@ void SetPrompt(bool shown);
 // E049: what the game shows: 1 = interaction prompt (hand), 2 = pad-picture tutorial (own hint "L2 + right stick").
 void SetPromptKind(int kind);
 void SetActive(bool held);
+// E064: what the prompt signal last said (haptics policy).
+bool PromptShown();
+int PromptKind();
 }

@@ -10,7 +10,12 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include "haptics_policy.h"
+#include "movie_watch.h"
 #include "pad_input.h"
+#include "psvr2_triggers.h"
+#include "vr_camera.h"
+#include "xr_icon.h"
 
 namespace xrinput {
 namespace {
@@ -22,6 +27,9 @@ XrAction aMove{}, aTurn{}, aUse{}, aBack{}, aTilt{}, aFaster{}, aMenu{}, aX{}, a
 std::atomic<bool> recentreEdge{false};   // E031 L3+R3 pressed together
 XrSpace aimSpace{XR_NULL_HANDLE};   // E031 right-hand aim pose (laser)
 XrAction aAimL{};                   // E049 left-hand aim pose (tilt by hand)
+XrAction aHaptic{};                 // E064 controller vibration (both hands)
+bool hapticReady{};
+bool memoryTriggerVibration{true};  // E064 INI MemoryTriggerVibration: trigger vibration effect at a memory start
 XrSpace aimLSpace{XR_NULL_HANDLE};
 bool gazeEnabled{};                 // D027: XR_EXT_eye_gaze_interaction enabled on the instance
 XrAction aGaze{};
@@ -52,6 +60,7 @@ PFN_xrGetCurrentInteractionProfile GetProfile{};
 PFN_xrCreateActionSpace CreateActionSpace{};
 PFN_xrLocateSpace LocateSpace{};
 PFN_xrGetActionStatePose GetPose{};
+PFN_xrApplyHapticFeedback ApplyHaptic{};
 
 void Log(const char* format, ...)
 {
@@ -125,6 +134,13 @@ bool Create(PFN_xrGetInstanceProcAddr get, XrInstance inst, XrSession sess, cons
     LOADFN(GetFloat, "xrGetActionStateFloat") LOADFN(GetVec, "xrGetActionStateVector2f") LOADFN(GetProfile, "xrGetCurrentInteractionProfile")
     LOADFN(CreateActionSpace, "xrCreateActionSpace") LOADFN(LocateSpace, "xrLocateSpace") LOADFN(GetPose, "xrGetActionStatePose")
 #undef LOADFN
+    if (XR_FAILED(get(instance, "xrApplyHapticFeedback", reinterpret_cast<PFN_xrVoidFunction*>(&ApplyHaptic)))) ApplyHaptic = nullptr;
+    {
+        const std::filesystem::path ini = logPath.parent_path() / L"RaptureVR.ini";
+        memoryTriggerVibration = GetPrivateProfileIntW(L"RaptureVR", L"MemoryTriggerVibration", 1, ini.c_str()) != 0;
+        psvr2::Configure(logPath, ini);
+        moviewatch::Start(logPath, ini);
+    }
     handLeft = P("/user/hand/left");
     handRight = P("/user/hand/right");
     XrActionSetCreateInfo setInfo{XR_TYPE_ACTION_SET_CREATE_INFO};
@@ -143,6 +159,8 @@ bool Create(PFN_xrGetInstanceProcAddr get, XrInstance inst, XrSession sess, cons
         !MakeAction(aAimL, "aim_left", "Tilt by hand (left hand aim)", XR_ACTION_TYPE_POSE_INPUT, false) ||
         !MakeAction(aStickL, "stick_left_click", "Recentre (L3, with R3)", XR_ACTION_TYPE_BOOLEAN_INPUT, false) ||
         !MakeAction(aStickR, "stick_right_click", "Recentre (R3, with L3)", XR_ACTION_TYPE_BOOLEAN_INPUT, false)) return false;
+    // E064: vibration output on both hands (memory-scene pulse). A failure only loses the pulse.
+    hapticReady = ApplyHaptic && MakeAction(aHaptic, "haptic", "Vibration", XR_ACTION_TYPE_VIBRATION_OUTPUT, true);
     const Binding touch[] = {
         {&aMove, "/user/hand/left/input/thumbstick"}, {&aTurn, "/user/hand/right/input/thumbstick"},
         {&aUse, "/user/hand/right/input/trigger/value"}, {&aUse, "/user/hand/right/input/a/click"},   // E049: Cross = interact
@@ -151,16 +169,19 @@ bool Create(PFN_xrGetInstanceProcAddr get, XrInstance inst, XrSession sess, cons
         {&aX, "/user/hand/left/input/x/click"}, {&aAim, "/user/hand/right/input/aim/pose"}, {&aAimL, "/user/hand/left/input/aim/pose"},
         // E047 (user, play2): the left trigger is L2 only (tilt / resonance with the right stick); interacting through
         // it as well (e31-hmd1) sent A together with L2. Interact = right trigger.
-        {&aStickL, "/user/hand/left/input/thumbstick/click"}, {&aStickR, "/user/hand/right/input/thumbstick/click"}};
+        {&aStickL, "/user/hand/left/input/thumbstick/click"}, {&aStickR, "/user/hand/right/input/thumbstick/click"},
+        {&aHaptic, "/user/hand/left/output/haptic"}, {&aHaptic, "/user/hand/right/output/haptic"}};
     const Binding index[] = {
         {&aMove, "/user/hand/left/input/thumbstick"}, {&aTurn, "/user/hand/right/input/thumbstick"},
         {&aUse, "/user/hand/right/input/trigger/value"}, {&aUse, "/user/hand/right/input/a/click"},   // E049: Cross = interact
         {&aBack, "/user/hand/right/input/b/click"}, {&aTilt, "/user/hand/left/input/trigger/value"},
         {&aMenu, "/user/hand/left/input/b/click"},
         {&aX, "/user/hand/left/input/a/click"}, {&aAim, "/user/hand/right/input/aim/pose"}, {&aAimL, "/user/hand/left/input/aim/pose"},
-        {&aStickL, "/user/hand/left/input/thumbstick/click"}, {&aStickR, "/user/hand/right/input/thumbstick/click"}};
+        {&aStickL, "/user/hand/left/input/thumbstick/click"}, {&aStickR, "/user/hand/right/input/thumbstick/click"},
+        {&aHaptic, "/user/hand/left/output/haptic"}, {&aHaptic, "/user/hand/right/output/haptic"}};
     const Binding simple[] = {{&aUse, "/user/hand/right/input/select/click"}, {&aMenu, "/user/hand/left/input/menu/click"},
-                              {&aAim, "/user/hand/right/input/aim/pose"}};
+                              {&aAim, "/user/hand/right/input/aim/pose"},
+                              {&aHaptic, "/user/hand/left/output/haptic"}, {&aHaptic, "/user/hand/right/output/haptic"}};
     if (gazeEnabled) {
         // D027: eye gaze pose (XR_EXT_eye_gaze_interaction). A failure only loses eye-tracked foveation.
         if (MakeAction(aGaze, "eye_gaze", "Eye gaze (foveation)", XR_ACTION_TYPE_POSE_INPUT, false)) {
@@ -169,9 +190,11 @@ bool Create(PFN_xrGetInstanceProcAddr get, XrInstance inst, XrSession sess, cons
         }
     }
     // E048: counts from the arrays (E047 removed one binding from each and the fixed 13/12 read past the end: crash at start).
-    const bool any = SuggestFor("/interaction_profiles/oculus/touch_controller", touch, static_cast<int>(std::size(touch))) |
-                     SuggestFor("/interaction_profiles/valve/index_controller", index, static_cast<int>(std::size(index))) |
-                     SuggestFor("/interaction_profiles/khr/simple_controller", simple, static_cast<int>(std::size(simple)));
+    // E064: the two haptic bindings are the last entries of each list; left out when the vibration action does not exist.
+    const int noHaptic = hapticReady ? 0 : 2;
+    const bool any = SuggestFor("/interaction_profiles/oculus/touch_controller", touch, static_cast<int>(std::size(touch)) - noHaptic) |
+                     SuggestFor("/interaction_profiles/valve/index_controller", index, static_cast<int>(std::size(index)) - noHaptic) |
+                     SuggestFor("/interaction_profiles/khr/simple_controller", simple, static_cast<int>(std::size(simple)) - noHaptic);
     if (!any) return false;
     XrSessionActionSetsAttachInfo attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
     attach.countActionSets = 1;
@@ -192,6 +215,8 @@ bool Create(PFN_xrGetInstanceProcAddr get, XrInstance inst, XrSession sess, cons
         else Log("xr-input: eye gaze action ready (XR_EXT_eye_gaze_interaction)\n");
     }
     ready = true;
+    psvr2::Start();   // E064: adaptive triggers (own thread; nothing happens without the user's PSVR2 Toolkit)
+    Log("xr-input: vibration action %s\n", hapticReady ? "ready (memory-scene pulse)" : "not available");
     pad::EnableExternal();
     Log("xr-input: action set attached; Sense/Touch-style controllers drive pad slot 0 (XrPad)\n");
     return true;
@@ -256,6 +281,61 @@ void SetPointerMode(bool on) { pointerMode.store(on); }
 bool TakeRecentre() { return recentreEdge.exchange(false); }
 void RequestRecentre() { recentreEdge.store(true); }
 bool PointerTrigger() { return pointerMode.load() && pointerTrigger.load(); }
+
+namespace {
+// E064: controller feedback for this frame (render thread). Adaptive trigger wish -> psvr2 worker; memory-scene start ->
+// one soft OpenXR pulse per hand (+ optional trigger vibration). Every change is logged once.
+void Pulse(XrPath hand, const haptics::Pulse& p, XrResult& r)
+{
+    XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};
+    info.action = aHaptic;
+    info.subactionPath = hand;
+    XrHapticVibration v{XR_TYPE_HAPTIC_VIBRATION};
+    v.amplitude = p.amplitude;
+    v.duration = static_cast<XrDuration>(p.durationMs) * 1000000;
+    v.frequency = XR_FREQUENCY_UNSPECIFIED;
+    r = ApplyHaptic(session, &info, reinterpret_cast<const XrHapticBaseHeader*>(&v));
+}
+void Feedback(bool focused, bool pointer)
+{
+    haptics::State hs;
+    hs.triggersOn = vrsettings::AdaptiveTriggers() != 0;
+    hs.strength = vrsettings::HapticsStrength();
+    hs.focused = focused;
+    hs.gameplay = xrdiag::FrameClass() == 0;
+    hs.cutscene = vrcam::CutsceneActive();
+    hs.pointer = pointer;
+    hs.prompt = xricon::PromptShown() && xricon::PromptKind() == 1;
+    const haptics::TriggerCommand right = haptics::InteractTrigger(hs);
+    const char* reason = right.mode ? "prompt" : haptics::OffReason(hs);
+    static const char* lastReason{};
+    if (reason != lastReason) {
+        lastReason = reason;
+        Log("haptics: interact trigger %s (%s) strength=%d triggers=%d tick=%llu\n", right.mode ? "feedback" : "off", reason, hs.strength, hs.triggersOn ? 1 : 0, GetTickCount64());
+    }
+    psvr2::Want(1, right, reason);
+    psvr2::Want(0, haptics::TriggerOff(), "L2 not used");
+    // Memory scene start.
+    static haptics::MemoryEdge edge;
+    const bool allowed = focused && hs.strength > 0 && hs.gameplay && !hs.cutscene;
+    const unsigned long long serial = moviewatch::MemoryStarts();
+    static unsigned long long seenSerial{};
+    if (serial == seenSerial) return;
+    seenSerial = serial;
+    if (!edge.Take(serial, GetTickCount64(), allowed)) {
+        Log("haptics: memory scene '%s' start #%llu not pulsed (%s)\n", moviewatch::LastMemory().c_str(), serial,
+            !allowed ? (hs.strength <= 0 ? "haptics off" : !focused ? "not focused" : "not gameplay") : "within 8 s of the last pulse");
+        return;
+    }
+    const haptics::Pulse p = haptics::MemoryPulse(hs.strength);
+    XrResult rl = XR_ERROR_RUNTIME_FAILURE, rr = XR_ERROR_RUNTIME_FAILURE;
+    if (hapticReady && p.active()) { Pulse(handLeft, p, rl); Pulse(handRight, p, rr); }
+    const bool trig = memoryTriggerVibration && hs.triggersOn;
+    if (trig) psvr2::Burst(haptics::MemoryTrigger(hs.strength), haptics::kMemoryTriggerMs);
+    Log("haptics: memory scene '%s' start #%llu -> pulse amp %.2f %d ms (left %d, right %d)%s tick=%llu\n", moviewatch::LastMemory().c_str(), serial,
+        p.amplitude, p.durationMs, rl, rr, trig ? ", trigger vibration" : "", GetTickCount64());
+}
+}
 
 void Sync()
 {
@@ -372,6 +452,7 @@ void Sync()
         }
     }
     pad::SetExternal(active, out);
+    Feedback(sessionState.load() == XR_SESSION_STATE_FOCUSED, pointerMode.load());
     if (now - lastReport >= 10000) {
         Log("xr-input: state=%d syncs=%ld fails=%ld (last %d) activeFrames=%ld pauseLatches=%ld\n", sessionState.load(), syncs, syncFails, lastFail, activeFrames, menuLatches);
         if (gazeSpace) { Log("xr-input: gaze locates=%ld tracked=%ld\n", gazeLocates, gazeTracked); gazeLocates = gazeTracked = 0; }

@@ -232,6 +232,7 @@ void Report(DWORD now)
 }
 
 std::atomic<void (*)(unsigned short)> buttonObserver{nullptr};
+std::atomic<void (*)()> pollTask{nullptr};   // E064 lab hook
 
 float StickPart(short v)
 {
@@ -315,6 +316,7 @@ DWORD WINAPI HookGetState(DWORD index, XINPUT_STATE* state)
             if (index == 0) NoteMotion(g);
         }
         if (index == 0) if (auto observer = buttonObserver.load()) observer(connected && state ? state->Gamepad.wButtons : 0);
+        if (index == 0) if (auto task = pollTask.exchange(nullptr)) task();
     }
     if (!lastReport) lastReport = now;
     if (options.report && now - lastReport >= 10000) Report(now);
@@ -462,6 +464,7 @@ float LocomotionAmount()
     return now - motionTick.load() > 300 ? 0.f : motionAmount.load();
 }
 void SetButtonObserver(void (*observer)(unsigned short buttons)) { buttonObserver.store(observer); }
+bool RunOnceOnPollThread(void (*task)()) { void (*none)() = nullptr; return pollTask.compare_exchange_strong(none, task); }
 
 void Arm(const std::filesystem::path& log, const Options& requested)
 {

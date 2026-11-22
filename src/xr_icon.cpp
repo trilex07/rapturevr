@@ -10,6 +10,8 @@ std::atomic<int> promptKind{1};
 void SetPrompt(bool shown) { promptShown.store(shown); }
 void SetActive(bool held) { actionHeld.store(held); }
 void SetPromptKind(int kind) { promptKind.store(kind); }
+bool PromptShown() { return promptShown.load(); }
+int PromptKind() { return promptKind.load(); }
 }
 
 #ifdef RAPTURE_OPENXR

@@ -150,6 +150,18 @@ int main(int argc, char** argv)
     CHECK(vrpanel::Click(loco, vrpanel::Controls).Changed() == false && loco.controls);
     CHECK(vrpanel::CentreOf(loco, vrpanel::SharpFirst, cu, cv) && vrpanel::HitElement(loco, cu, cv) == vrpanel::None);   // page: settings hidden
     CHECK(vrpanel::Click(loco, vrpanel::VigOff).vignette == -1 && loco.vignette == 1);
+    // E064: adaptive triggers and haptics strength rows on the Controls page.
+    CHECK(centreHits(loco, vrpanel::TrigOff) && centreHits(loco, vrpanel::TrigOn) && centreHits(loco, vrpanel::HapFirst) && centreHits(loco, vrpanel::HapLast) && centreHits(loco, vrpanel::TiltHand));
+    lr = vrpanel::Click(loco, vrpanel::TrigOff);
+    CHECK(lr.triggers == 0 && loco.triggers == 0 && lr.Changed());
+    CHECK(vrpanel::Click(loco, vrpanel::TrigOff).triggers == -1);
+    lr = vrpanel::Click(loco, vrpanel::HapFirst + 3);
+    CHECK(lr.haptics == 3 && loco.haptics == 3);
+    lr = vrpanel::Click(loco, vrpanel::HapFirst);
+    CHECK(lr.haptics == 0 && loco.haptics == 0);
+    CHECK(vrpanel::Render(loco, rgba) && rgba[(size_t(843) * vrpanel::Width + 600) * 4 + 3] > 200 && rgba[(size_t(919) * vrpanel::Width + 1020) * 4 + 3] > 200);
+    vrpanel::Click(loco, vrpanel::TrigOn); vrpanel::Click(loco, vrpanel::HapFirst + 1);
+    CHECK(loco.triggers == 1 && loco.haptics == 1);
     CHECK(vrpanel::Render(loco, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-controls.bmp").c_str()));
     vrpanel::Click(loco, vrpanel::Controls);
     CHECK(!loco.controls);
@@ -249,6 +261,10 @@ int main(int argc, char** argv)
         CHECK(v.turn == 80 && v.screen == 38 && v.fovea == 2);           // BOM, spaces, no final newline
         vrsettings::Values all{2, 1, 70, 60, 190, 46};
         CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)) == all);
+        all.triggers = 0; all.haptics = 3;   // E064
+        CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)) == all);
+        CHECK(vrsettings::Valid("VrHaptics", 0) && vrsettings::Valid("VrHaptics", 3) && !vrsettings::Valid("VrHaptics", 4) && !vrsettings::Valid("VrAdaptiveTriggers", 2));
+        CHECK(vrsettings::ParseOver(base, "VrHaptics=9\nVrAdaptiveTriggers=0").haptics == 1 && vrsettings::ParseOver(base, "VrAdaptiveTriggers=0").triggers == 0);
         all.profile = 1;   // E056: the settings profile survives the round trip; a file without the key reads as profile 0
         CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)).profile == 1 && vrsettings::ParseOver(base, "VrRenderScale=115").profile == 0);
         CHECK(vrsettings::Valid("VrSettingsProfile", 1) && !vrsettings::Valid("VrSettingsProfile", -1));

@@ -150,6 +150,8 @@ bool RectOf(int element, RECT& r)
     for (const Box& b : kRes) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kAa) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kTilt) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kTrig) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kHap) if (b.element == element) { r = b.r; return true; }
     if (element == Controls) { r = kControlsBox; return true; }
     if (element == Recentre) { r = kRecentreBox; return true; }
     if (element == Reset) { r = kResetBox; return true; }
@@ -175,7 +177,12 @@ int HitElement(const Model& m, float u, float v)
     if (Inside(kHeader, x, y)) return Header;
     if (!m.expanded) return None;
     if (Inside(kControlsBox, x, y)) return Controls;
-    if (m.controls) { for (const Box& b : kTilt) if (Inside(b.r, x, y)) return b.element; return None; }   // E044/E049: header, tilt, "Back"
+    if (m.controls) {   // E044/E049/E064: header, tilt, triggers, haptics, "Back"
+        for (const Box& b : kTilt) if (Inside(b.r, x, y)) return b.element;
+        for (const Box& b : kTrig) if (Inside(b.r, x, y)) return b.element;
+        for (const Box& b : kHap) if (Inside(b.r, x, y)) return b.element;
+        return None;
+    }
     for (const Box& b : kOptions) if (Inside(b.r, x, y)) return b.element;
     if (m.foveaAvailable) for (const Box& b : kFovea) if (Inside(b.r, x, y)) return b.element;
     for (int i = 0; i < kSliderCells; ++i) if (Inside(Cell(kSpeedBar, i), x, y)) return SpeedFirst + i;
@@ -200,6 +207,10 @@ ClickResult Click(Model& m, int element)
     if (m.controls) {
         const int t = element == TiltStick ? 0 : element == TiltHand ? 1 : -1;
         if (t >= 0 && t != m.tilt) { m.tilt = t; r.tilt = t; }
+        const int tr = element == TrigOff ? 0 : element == TrigOn ? 1 : -1;
+        if (tr >= 0 && tr != m.triggers) { m.triggers = tr; r.triggers = tr; }
+        const int hp = element >= HapFirst && element <= HapLast ? element - HapFirst : -1;
+        if (hp >= 0 && hp != m.haptics) { m.haptics = hp; r.haptics = hp; }
         return r;
     }
     const int aim = AimModeOf(element);
@@ -259,6 +270,12 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         Text(dc, L"Tilt (L2):", kTiltLabel, 30, true, kText, kLeft);
         Button(dc, kTilt[0].r, L"Right stick", m.tilt == 0, m.hover == TiltStick, 30);
         Button(dc, kTilt[1].r, L"Left hand", m.tilt == 1, m.hover == TiltHand, 30);
+        Text(dc, L"Adaptive triggers (PSVR2):", kTrigLabel, 30, true, kText, kLeft);
+        Button(dc, kTrig[0].r, L"Off", m.triggers == 0, m.hover == TrigOff, 30);
+        Button(dc, kTrig[1].r, L"On", m.triggers == 1, m.hover == TrigOn, 30);
+        Text(dc, L"Haptics strength:", kHapLabel, 30, true, kText, kLeft);
+        const wchar_t* hnames[4] = {L"Off", L"Light", L"Medium", L"Strong"};
+        for (int i = 0; i < 4; ++i) Button(dc, kHap[i].r, hnames[i], m.haptics == i, m.hover == kHap[i].element, 28);
     } else if (m.expanded) {
         FillRound(dc, kBody, kPanel, kEdge, 28);
         // ---- left column: locomotion ----

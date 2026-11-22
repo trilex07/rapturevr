@@ -41,6 +41,11 @@ inline const RECT kControlsBox{16, 1010, 1136, 1084};
 // E049 Controls page: tilt input row.
 inline const RECT kTiltLabel{40, 742, 560, 790};
 inline const Box kTilt[2] = {{TiltStick, {584, 734, 852, 800}}, {TiltHand, {868, 734, 1136, 800}}};
+// E064 Controls page: adaptive triggers and haptics strength rows (under the tilt row).
+inline const RECT kTrigLabel{40, 818, 560, 866};
+inline const Box kTrig[2] = {{TrigOff, {584, 810, 852, 876}}, {TrigOn, {868, 810, 1136, 876}}};
+inline const RECT kHapLabel{40, 894, 560, 942};
+inline const Box kHap[4] = {{HapFirst, {584, 886, 713, 952}}, {HapFirst + 1, {725, 886, 854, 952}}, {HapFirst + 2, {866, 886, 995, 952}}, {HapLast, {1007, 886, 1136, 952}}};
 inline constexpr int kSliderCells = SpeedLast - SpeedFirst + 1;   // 50..200 % in 10 % cells (walk and turn)
 static_assert(TurnLast - TurnFirst + 1 == kSliderCells, "turn slider cells");
 inline RECT Cell(const RECT& bar, int i)

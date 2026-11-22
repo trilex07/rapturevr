@@ -18,6 +18,7 @@
 | Runtime isolation | `D:/projekty/preSequel/src/xr_process_runtime.cpp:204–217` | Process-local environment before loader load, never change global registry |
 | Diagnostic boundaries | `C:/Users/Trilex/Darkness2VR/src/d3d9.cpp:3944,4265,4316` | Submission/timing diagnostics; D3D9 capture/replay is not the chosen DX11 architecture |
 | Deploy/restore | `C:/Users/Trilex/vr-mods/SingularityVR/tools/deploy-singularityvr.ps1:150–172,297–325` | Backup original absence/presence, manifest hashes, stopped-game guard, verified restore |
+| PSVR2 adaptive triggers (E064) | `C:/Users/Trilex/Tiny Tina VR/src/xr/psvr2_triggers.cpp/.h`, `C:/Users/Trilex/borderlands3vr/src/vr_trigger_policy.h`, `C:/Users/Trilex/D2VR-fence/src/psvr2/TriggerEffectAbi.h` | Method only: runtime load of the user's PSVR2 Toolkit C API (Bnuuy Solutions, MIT; `psvr2_toolkit_capi_loader.dll` never shipped), 56-byte command layout re-defined in `src/haptics_policy.h`, worker thread + `__try`; policy and game signals are Rapture's own |
 | Lab ownership | `D:/projekty/preSequel/tools/lab.py:182–207` | Release lease only after original hashes restored |
 
 OpenXR API names above are reference-backed, not implemented yet. Verify exact extension/profile definitions from current official Khronos headers/specification at that phase. No imaginary engine interfaces are approved by this list.

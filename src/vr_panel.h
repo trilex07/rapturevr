@@ -33,7 +33,9 @@ enum Element : int { None = 0, Header = 1, OptHead = 2, OptController = 3, OptGa
                      // E050 resolution: vrsettings::RenderScaleChoices[0..4].
                      ResFirst = 93, ResLast = 98,   // E051: Auto + 5 percentages
                      AaOff = 99, AaFxaa = 100,      // E052 own anti-aliasing
-                     AaTaa = 101 };                 // E063 FXAA + temporal accumulation
+                     AaTaa = 101,                   // E063 FXAA + temporal accumulation
+                     // E064 Controls page: adaptive triggers Off / On, haptics strength Off / Light / Medium / Strong.
+                     TrigOff = 102, TrigOn = 103, HapFirst = 104, HapLast = 107 };
 
 struct Model {
     bool expanded{};
@@ -57,6 +59,8 @@ struct Model {
     int tilt{0};             // E049: 0 right stick, 1 left hand
     int scale{100};          // E050: resolution in % (RenderScale x 100)
     int aa{0};               // E052: 0 off, 1 FXAA
+    int triggers{1};         // E064: adaptive triggers 0 off / 1 on
+    int haptics{1};          // E064: 0 off / 1 light / 2 medium / 3 strong
     bool recentred{};        // shows "Recentred" for a moment after the button
     // D032: save state line (static strings, compared by pointer).
     const wchar_t* saveStatus{L""};
@@ -64,7 +68,7 @@ struct Model {
     {
         return expanded == o.expanded && hover == o.hover && aimMode == o.aimMode && active == o.active &&
                foveaMode == o.foveaMode && foveaAvailable == o.foveaAvailable && foveaStatus == o.foveaStatus &&
-               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg && sharpen == o.sharpen && vignette == o.vignette && controls == o.controls && tilt == o.tilt && scale == o.scale && aa == o.aa &&
+               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg && sharpen == o.sharpen && vignette == o.vignette && controls == o.controls && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics &&
                recentred == o.recentred && saveStatus == o.saveStatus;
     }
 };
@@ -73,9 +77,9 @@ inline int Height(const Model& m) { return m.expanded ? ExpandedHeight : HeaderH
 int HitElement(const Model& m, float u, float v);
 // Applies a click; returns what to set (-1 each when unchanged) and the one-shot actions.
 struct ClickResult {
-    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1}; int sharpen{-1}; int vignette{-1}; int tilt{-1}; int scale{-1}; int aa{-1};
+    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1}; int sharpen{-1}; int vignette{-1}; int tilt{-1}; int scale{-1}; int aa{-1}; int triggers{-1}; int haptics{-1};
     bool recentre{}; bool reset{};
-    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0 || sharpen >= 0 || vignette >= 0 || tilt >= 0 || scale >= 0 || aa >= 0; }
+    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0 || sharpen >= 0 || vignette >= 0 || tilt >= 0 || scale >= 0 || aa >= 0 || triggers >= 0 || haptics >= 0; }
 };
 ClickResult Click(Model& m, int element);
 int AimModeOf(int element);   // -1 for non-option elements

@@ -259,6 +259,12 @@ bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
                 Txt(g, L"Tilt (L2):", RF(kTiltLabel), 30, true, kGold, StringAlignmentNear, true);
                 Btn(g, kTilt[0].r, L"Right stick", m.tilt == 0, m.hover == TiltStick, 30);
                 Btn(g, kTilt[1].r, L"Left hand", m.tilt == 1, m.hover == TiltHand, 30);
+                Txt(g, L"Adaptive triggers (PSVR2):", RF(kTrigLabel), 30, true, kGold, StringAlignmentNear, true);
+                Btn(g, kTrig[0].r, L"Off", m.triggers == 0, m.hover == TrigOff, 30);
+                Btn(g, kTrig[1].r, L"On", m.triggers == 1, m.hover == TrigOn, 30);
+                Txt(g, L"Haptics strength:", RF(kHapLabel), 30, true, kGold, StringAlignmentNear, true);
+                const wchar_t* hnames[4] = {L"Off", L"Light", L"Medium", L"Strong"};
+                for (int i = 0; i < 4; ++i) Btn(g, kHap[i].r, hnames[i], m.haptics == i, m.hover == kHap[i].element, 28);
             } else {
                 wchar_t value[96];
                 Label(g, kAimLabel, L"Walk direction (left stick):", IWalk, kTextC);
