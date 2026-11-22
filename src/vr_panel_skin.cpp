@@ -323,8 +323,9 @@ bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
                 Btn(g, kAa[1].r, L"FXAA", m.aa == 1, m.hover == AaFxaa, 30);
                 Btn(g, kAa[2].r, L"TAA", m.aa == 2, m.hover == AaTaa, 30);
                 Txt(g, L"Quality:", RF(kFgLabel), 26, false, m.framegenAvailable ? kTextC : kDimC, StringAlignmentNear, true);
-                Btn(g, kFg[0].r, L"Repeat", m.framegen == 0 && m.framegenAvailable, m.hover == FgRepeat, 26);
-                Btn(g, kFg[1].r, L"Synth", m.framegen == 1 && m.framegenAvailable, m.hover == FgSynth, 26);
+                Btn(g, kFg[0].r, L"Repeat", m.framegen == 0 && m.framegenAvailable, m.hover == FgRepeat, 22);
+                Btn(g, kFg[1].r, L"Synth", m.framegen == 1 && m.framegenAvailable, m.hover == FgSynth, 22);
+                Btn(g, kFg[2].r, L"Extrap", m.framegen == 2 && m.framegenAvailable, m.hover == FgExtrap, 22);
                 Accent(g, kControlsBox, L"Controls", m.hover == Controls);
                 if (skin.icon[IControls]) IconAt(g, IControls, kControlsBox.left + 360.f, kControlsBox.top + 13.f, 48);
             }

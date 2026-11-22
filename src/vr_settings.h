@@ -90,9 +90,10 @@ void SetAdaptiveTriggers(int on);        // 0/1
 int HapticsStrength();
 void SetHapticsStrength(int strength);   // clamped to 0..3
 // E066 Quality mode second display period: 0 = the engine frame again (E060 repeat), 1 = a frame synthesized by txfg
-// (trilex-xr-framegen) between the last two engine frames. INI/file `XrFrameGen`, default 0; live (no restart).
+// (trilex-xr-framegen) between the last two engine frames; E068: 2 = extrapolated past the newest engine frame (no added
+// latency, experimental). INI/file `XrFrameGen`, default 0 (INI `XrFrameGenMode=extrap` turns 1 into 2); live (no restart).
 int FrameGen();
-void SetFrameGen(int on);                // 0/1
+void SetFrameGen(int mode);              // 0/1/2
 
 // ---- D032 persistence ----
 struct Values {

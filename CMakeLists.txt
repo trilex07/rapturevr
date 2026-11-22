@@ -57,16 +57,19 @@ if(RAPTURE_XR_TOOLS)
   target_include_directories(RaptureVR PRIVATE "${RAPTURE_OPENXR_INCLUDE_DIR}")
   target_compile_definitions(RaptureVR PRIVATE RAPTURE_OPENXR)
   # E066: trilex-xr-framegen (txfg, MIT, own library) for the Quality-mode synthesized frame. Static library, static CRT
-  # like the proxy, no FFX DLL, no tests. Source dir: RAPTURE_TXFG_DIR, else %TXFG_DIR%, else %USERPROFILE%/trilex-xr-framegen.
-  # Without it the proxy builds as before (xrfg::Compiled() = false, panel row greyed). Licence: THIRD_PARTY_NOTICES.md.
+  # like the proxy, no FFX DLL, no tests. Without it the proxy builds as before (xrfg::Compiled() = false, panel row greyed).
+  # Licence: THIRD_PARTY_NOTICES.md.
+  # E068: the source is PINNED to a separate checkout (git worktree of the library at a fixed commit), never the
+  # library's working directory where another session edits: RAPTURE_TXFG_DIR (cache), else %TXFG_DIR%, else
+  # <repo>/../txfg-pin (D:/projekty/txfg-pin). Moving the pin: HANDOFF.md E068 (git -C D:/projekty/txfg-pin checkout <commit>).
   option(RAPTURE_TXFG "Link trilex-xr-framegen (Quality-mode frame generation, E066)" ON)
-  set(RAPTURE_TXFG_DIR "" CACHE PATH "trilex-xr-framegen source root")
+  set(RAPTURE_TXFG_DIR "" CACHE PATH "trilex-xr-framegen source root (default: the pinned worktree ../txfg-pin)")
   set(_txfg_dir "${RAPTURE_TXFG_DIR}")
   if(NOT _txfg_dir AND DEFINED ENV{TXFG_DIR})
-    set(_txfg_dir "$ENV{TXFG_DIR}")
+    file(TO_CMAKE_PATH "$ENV{TXFG_DIR}" _txfg_dir)
   endif()
-  if(NOT _txfg_dir AND DEFINED ENV{USERPROFILE})
-    file(TO_CMAKE_PATH "$ENV{USERPROFILE}/trilex-xr-framegen" _txfg_dir)
+  if(NOT _txfg_dir)
+    get_filename_component(_txfg_dir "${CMAKE_CURRENT_SOURCE_DIR}/../txfg-pin" ABSOLUTE)
   endif()
   if(RAPTURE_TXFG AND EXISTS "${_txfg_dir}/include/txfg/txfg.h")
     set(TXFG_BUILD_TESTS OFF)
@@ -74,9 +77,25 @@ if(RAPTURE_XR_TOOLS)
     add_subdirectory("${_txfg_dir}" "${CMAKE_BINARY_DIR}/txfg" EXCLUDE_FROM_ALL)
     target_link_libraries(RaptureVR PRIVATE txfg)
     target_compile_definitions(RaptureVR PRIVATE RAPTURE_TXFG)
-    message(STATUS "RaptureVR: trilex-xr-framegen linked from ${_txfg_dir}")
+    set(_txfg_rev "unknown")
+    find_package(Git QUIET)
+    if(GIT_FOUND)
+      execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_txfg_dir}" rev-parse --short=7 HEAD OUTPUT_VARIABLE _txfg_rev
+                      OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _txfg_git)
+      execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_txfg_dir}" status --porcelain --untracked-files=no OUTPUT_VARIABLE _txfg_dirty
+                      OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+      if(NOT _txfg_git EQUAL 0)
+        set(_txfg_rev "unknown")
+      elseif(_txfg_dirty)
+        set(_txfg_rev "${_txfg_rev}-dirty")
+        message(WARNING "RaptureVR: trilex-xr-framegen checkout ${_txfg_dir} has local changes")
+      endif()
+    endif()
+    target_compile_definitions(RaptureVR PRIVATE RAPTURE_TXFG_REV="${_txfg_rev}")
+    message(STATUS "RaptureVR: trilex-xr-framegen linked from ${_txfg_dir} (commit ${_txfg_rev})")
   else()
-    message(STATUS "RaptureVR: trilex-xr-framegen not found (${_txfg_dir}); Quality mode keeps the frame repeat only")
+    message(WARNING "RaptureVR: trilex-xr-framegen not found (${_txfg_dir}); Quality mode keeps the frame repeat only. "
+                    "Create the pin: git -C %USERPROFILE%/trilex-xr-framegen worktree add ${_txfg_dir} <commit>")
   endif()
   add_executable(xr_inventory tools/xr_inventory.cpp)
   target_include_directories(xr_inventory PRIVATE "${RAPTURE_OPENXR_INCLUDE_DIR}")

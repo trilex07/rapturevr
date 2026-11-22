@@ -243,7 +243,7 @@ void PanelClick(int element)
     }
     if (result.framegen >= 0) {
         vrsettings::SetFrameGen(result.framegen);
-        Log("vr-settings: XrFrameGen -> %d (%s) from the VR panel\n", vrsettings::FrameGen(), vrsettings::FrameGen() ? "Quality: synthesized frame" : "Quality: repeat");
+        Log("vr-settings: XrFrameGen -> %d (%s) from the VR panel\n", vrsettings::FrameGen(), vrsettings::FrameGen() == 2 ? "Quality: extrapolated frame" : vrsettings::FrameGen() ? "Quality: synthesized frame" : "Quality: repeat");
     }
     if (result.haptics >= 0) {
         vrsettings::SetHapticsStrength(result.haptics);

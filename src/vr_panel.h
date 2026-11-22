@@ -37,7 +37,8 @@ enum Element : int { None = 0, Header = 1, OptHead = 2, OptController = 3, OptGa
                      // E064 Controls page: adaptive triggers Off / On, haptics strength Off / Light / Medium / Strong.
                      TrigOff = 102, TrigOn = 103, HapFirst = 104, HapLast = 107,
                      // E066 Quality mode second period: engine frame again / synthesized frame (txfg).
-                     FgRepeat = 108, FgSynth = 109 };
+                     FgRepeat = 108, FgSynth = 109,
+                     FgExtrap = 110 };              // E068 extrapolated frame (txfg t = 1.5)
 
 struct Model {
     bool expanded{};
@@ -63,7 +64,7 @@ struct Model {
     int aa{0};               // E052: 0 off, 1 FXAA
     int triggers{1};         // E064: adaptive triggers 0 off / 1 on
     int haptics{1};          // E064: 0 off / 1 light / 2 medium / 3 strong
-    int framegen{0};         // E066: 0 repeat / 1 synthesized (Quality mode)
+    int framegen{0};         // E066: 0 repeat / 1 synthesized (Quality mode); E068: 2 extrapolated
     bool framegenAvailable{};   // E066: txfg built in (row greyed otherwise)
     bool recentred{};        // shows "Recentred" for a moment after the button
     // D032: save state line (static strings, compared by pointer).

@@ -105,7 +105,7 @@ struct State {
     // time of the period that first shows the NEW engine image (repeat: period k, synthesis: period k+1).
     PFN_xrConvertWin32PerformanceCounterToTimeKHR qpcToTime{};
     double latSum{}, latMax{}; unsigned latN{};
-    unsigned fgShown{}, fgNativeFails{};
+    unsigned fgShown{}, fgExtrapShown{}, fgNativeFails{};   // E068: fgExtrapShown = second periods with an extrapolated S
     bool gazeOk{}; float gaze[3]{};
     // E041: what each XR frame showed. 0 projection layer (head-tracked eyes), 1 cinema screen with an engine stereo
     // scene (no head-tracked eyes: cutscene, not tracking yet), 2 cinema screen without a 3D scene this frame (menu,
@@ -524,8 +524,9 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         }
     }
     // E066 Quality frame generation: period k shows S(N-1, N) with interpolated poses, period k+1 shows N (below).
+    // E068 extrapolation: period k shows N, period k+1 shows S extrapolated to t = 1.5 (below).
     xrfg::Output fgOut;
-    bool fgShowNativeNext=false;
+    xrfg::Next fgNext=xrfg::Next::None;
     if (state.halfRate && copied && cls==0 && renderedOk[0] && renderedOk[1] && xrfg::Wanted() && frame.shouldRender!=XR_FALSE) {
         xrfg::Input in;
         in.eye[0]=state.images[0][index[0]].texture; in.eye[1]=state.images[1][index[1]].texture;
@@ -535,7 +536,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         in.reset=recentredNow || state.noSceneStreak>0;
         in.gazeValid=state.gazeOk; std::memcpy(in.gaze,state.gaze,sizeof in.gaze);
         in.foveaMode=vrsettings::FoveationMode();
-        fgShowNativeNext=xrfg::Synthesize(context,in,fgOut);
+        fgNext=xrfg::Synthesize(context,in,fgOut);
     } else if (state.halfRate) xrfg::NoteRepeat();
     for (unsigned eye=0;eye<2;++eye) if (acquired[eye] && waited[eye]) {
         XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
@@ -563,7 +564,8 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         const XrPosef* pose=renderedPose; const XrFovf* fov=renderedFov; const bool* ok=renderedOk;
         if (copied && ok[0] && ok[1]) {
             for (unsigned eye=0;eye<2;++eye) {
-                views[eye].pose=fgShowNativeNext?fgOut.pose[eye]:pose[eye]; views[eye].fov=fgShowNativeNext?fgOut.fov[eye]:fov[eye];
+                const bool synthFirst=fgNext==xrfg::Next::Native;
+                views[eye].pose=synthFirst?fgOut.pose[eye]:pose[eye]; views[eye].fov=synthFirst?fgOut.fov[eye]:fov[eye];
                 views[eye].subImage.swapchain=state.chains[eye];
                 views[eye].subImage.imageRect.extent={static_cast<int32_t>(state.width),static_cast<int32_t>(state.height)};
             }
@@ -632,7 +634,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
     }
     const bool endOk=Ok(state.EndFrame(state.session,&end),"end frame");
     if (endOk && copied) ++state.submitted; else ++state.skipped;
-    if (endOk && copied && projectionHeader && !fgShowNativeNext && entryTime && frame.predictedDisplayTime>entryTime) {   // E066 latency (new image now)
+    if (endOk && copied && projectionHeader && fgNext!=xrfg::Next::Native && entryTime && frame.predictedDisplayTime>entryTime) {   // E066 latency (new image now)
         const double ms=(frame.predictedDisplayTime-entryTime)/1e6; state.latSum+=ms; ++state.latN; if (ms>state.latMax) state.latMax=ms;
     }
     if (endOk && copied && projectionHeader) {   // E060: display periods between new images (gameplay frames)
@@ -663,9 +665,11 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             state.period.store(frame2.predictedDisplayPeriod);
             state.lastDisplay.store(frame2.predictedDisplayTime);
             end.displayTime=frame2.predictedDisplayTime;
-            if (fgShowNativeNext) {
+            if (fgNext!=xrfg::Next::None) {
                 // E066: period k showed the synthesized frame; now N itself, with the poses it was rendered with.
-                ++state.fgShown;
+                // E068: period k showed N; now the extrapolated S (or N again on a txfg fallback).
+                const bool native=fgNext==xrfg::Next::Native;
+                if (native) ++state.fgShown;
                 std::array<uint32_t,2> index2{}; std::array<bool,2> got{};
                 bool ok2=true;
                 for (unsigned eye=0;eye<2 && ok2;++eye) {
@@ -676,12 +680,16 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
                     ok2=Ok(state.WaitSwapchainImage(state.chains[eye],&imageWait),"wait image (native)");
                     if (!ok2) { got[eye]=false; XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO}; state.ReleaseSwapchainImage(state.chains[eye],&rel); }
                 }
-                ID3D11Texture2D* native[2]{ok2?state.images[0][index2[0]].texture:nullptr,ok2?state.images[1][index2[1]].texture:nullptr};
-                ok2=ok2 && xrfg::CopyNative(context,native);
+                ID3D11Texture2D* nativeImg[2]{ok2?state.images[0][index2[0]].texture:nullptr,ok2?state.images[1][index2[1]].texture:nullptr};
+                xrfg::Output ext;
+                ok2=ok2 && (native?xrfg::CopyNative(context,nativeImg):xrfg::SynthesizeNext(context,nativeImg,ext));
                 for (unsigned eye=0;eye<2;++eye) if (got[eye]) { XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO}; if (!Ok(state.ReleaseSwapchainImage(state.chains[eye],&rel),"release image (native)")) ok2=false; }
-                if (ok2) for (unsigned eye=0;eye<2;++eye) { views[eye].pose=renderedPose[eye]; views[eye].fov=renderedFov[eye]; }
-                else ++state.fgNativeFails;   // the synthesized frame stays for this period (no stale N-1)
-                if (ok2 && entryTime && frame2.predictedDisplayTime>entryTime) {
+                if (ok2) for (unsigned eye=0;eye<2;++eye) {
+                    views[eye].pose=ext.synthesized?ext.pose[eye]:renderedPose[eye]; views[eye].fov=ext.synthesized?ext.fov[eye]:renderedFov[eye];
+                }
+                else ++state.fgNativeFails;   // interp: the synthesized frame stays for this period (no stale N-1)
+                if (ok2 && ext.synthesized) ++state.fgExtrapShown;
+                if (ok2 && native && entryTime && frame2.predictedDisplayTime>entryTime) {
                     const double ms=(frame2.predictedDisplayTime-entryTime)/1e6; state.latSum+=ms; ++state.latN; if (ms>state.latMax) state.latMax=ms;
                 }
             }
@@ -715,10 +723,11 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         Log("xr-pace: %s new-image display gaps 1=%u 2=%u 3=%u 4+=%u periods, wall ~11/22/33/44+ ms %u/%u/%u/%u; repeats=%u repeatFails=%u\n",
             state.halfRate?"Quality (half rate)":"Performance (full rate)",state.gapHist[0],state.gapHist[1],state.gapHist[2],state.gapHist[3],
             state.wallHist[0],state.wallHist[1],state.wallHist[2],state.wallHist[3],state.repeats,state.repeatFails);
-        Log("xr-pace: new image present->display mean/max %.1f/%.1f ms (n=%u)%s; Quality second period: %s, synthesized-first frames=%u nativeFails=%u\n",
+        Log("xr-pace: new image present->display mean/max %.1f/%.1f ms (n=%u)%s; Quality second period: %s, synthesized-first frames=%u extrapolated-second frames=%u nativeFails=%u\n",
             state.latN?state.latSum/state.latN:0.0,state.latMax,state.latN,state.qpcToTime?"":" (no XR_KHR_win32_convert_performance_counter_time)",
-            !state.halfRate?"n/a":xrfg::Wanted()?"synthesized (XrFrameGen=1)":"repeat",state.fgShown,state.fgNativeFails);
-        state.latSum=state.latMax=0; state.latN=0; state.fgShown=state.fgNativeFails=0;
+            !state.halfRate?"n/a":!xrfg::Wanted()?"repeat":vrsettings::FrameGen()==2?"extrapolated (XrFrameGen=2)":"synthesized (XrFrameGen=1)",
+            state.fgShown,state.fgExtrapShown,state.fgNativeFails);
+        state.latSum=state.latMax=0; state.latN=0; state.fgShown=state.fgExtrapShown=state.fgNativeFails=0;
         if (state.halfRate) xrfg::Report();
         for (auto& g:state.gapHist) g=0;
         for (auto& g:state.wallHist) g=0;

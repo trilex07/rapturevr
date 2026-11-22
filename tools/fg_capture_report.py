@@ -7,6 +7,9 @@ There is no true intermediate frame at L2 (the game renders 45 fps), so the repo
   * PSNR(S, (P+N)/2)  - distance from a plain blend (a high value = synthesis ~ blend, i.e. little motion)
   * stereo: mean |left - right| of S vs of N (S built from the same pair for both eyes -> similar disparity level),
     and the per-eye left/right luminance difference in UI rectangles if given (--rect x0,y0,x1,y1 in eye pixels).
+E068 sets add N1 (next engine frame), C (period k+1 image from txfg_copy_newest, interpolation) and K (the E066
+private copy of N, XrFrameGenVerifyCopy=1); extrapolated sets (S at t = 1.5, shown after N) have no C/K. A second table
+gives: differing pixels C vs N and K vs N (0 = bit identical), PSNR(S,N), PSNR(S,N1) and which one S is closer to.
 Usage: python tools/fg_capture_report.py <captures-dir> [--rect x0,y0,x1,y1 ...]
 """
 import sys
@@ -60,6 +63,21 @@ def main(argv):
                 for x0, y0, x1, y1 in rects:
                     m[y0:y1, x0:x1] = True
                 line += f'   {psnr(S, N, m):6.2f}'
+            print(line)
+    print()
+    print('set                         eye   C!=N px  K!=N px   S-N    S-N1   N-N1   S closer to')
+    for s in sets:
+        for eye in ('left', 'right'):
+            f = {k: root / f'{s}-{k}-{eye}.bmp' for k in ('S', 'N', 'N1', 'C', 'K')}
+            if not f['S'].exists() or not f['N'].exists():
+                continue
+            S, N = load(f['S']), load(f['N'])
+            diff = lambda k: f"{int(np.any(load(f[k]) != N, axis=2).sum()):8d}" if f[k].exists() else '       -'
+            line = f'{s:27s} {eye:5s} {diff("C")} {diff("K")}  {psnr(S, N):6.2f}'
+            if f['N1'].exists():
+                N1 = load(f['N1'])
+                a, b = psnr(S, N), psnr(S, N1)
+                line += f' {b:6.2f} {psnr(N, N1):6.2f}   {"N1" if b > a else "N" if a > b else "="}'
             print(line)
     return 0
 

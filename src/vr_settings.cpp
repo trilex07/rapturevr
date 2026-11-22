@@ -62,7 +62,7 @@ void Apply(const Values& v)
     antiAliasing.store(v.aa >= 0 && v.aa <= 2 ? v.aa : 0);
     adaptiveTriggers.store(v.triggers ? 1 : 0);
     hapticsStrength.store(ClampHaptics(v.haptics));
-    frameGen.store(v.framegen ? 1 : 0);
+    frameGen.store(v.framegen >= 0 && v.framegen <= 2 ? v.framegen : 0);   // E068: 2 = extrapolation
 }
 
 std::filesystem::path DefaultUserFile()
@@ -131,7 +131,7 @@ bool Valid(const char* key, int v)
     if (!std::strcmp(key, "VrAntiAliasing")) return v >= 0 && v <= 2;
     if (!std::strcmp(key, "VrAdaptiveTriggers")) return v == 0 || v == 1;
     if (!std::strcmp(key, "VrHaptics")) return v >= 0 && v <= 3;
-    if (!std::strcmp(key, "XrFrameGen")) return v == 0 || v == 1;
+    if (!std::strcmp(key, "XrFrameGen")) return v >= 0 && v <= 2;
     if (!std::strcmp(key, "VrSettingsProfile")) return v >= 0 && v <= 1000;
     return false;
 }
@@ -199,7 +199,12 @@ void Load(const std::filesystem::path& ini, std::string* log)
     d.tilt = GetPrivateProfileIntW(L"RaptureVR", L"VrTiltMode", 0, ini.c_str()) == 1 ? 1 : 0;
     d.triggers = GetPrivateProfileIntW(L"RaptureVR", L"VrAdaptiveTriggers", 1, ini.c_str()) ? 1 : 0;   // E064
     d.haptics = ClampHaptics(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrHaptics", 1, ini.c_str())));
-    d.framegen = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGen", 0, ini.c_str()) == 1 ? 1 : 0;   // E066
+    {   // E066; E068: 2 = extrapolation, also XrFrameGen=1 with XrFrameGenMode=extrap (default interp)
+        const UINT f = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGen", 0, ini.c_str());
+        wchar_t mode[16]{};
+        GetPrivateProfileStringW(L"RaptureVR", L"XrFrameGenMode", L"interp", mode, 16, ini.c_str());
+        d.framegen = f == 2 ? 2 : f == 1 ? (_wcsicmp(mode, L"extrap") == 0 ? 2 : 1) : 0;
+    }
     d.vignette = ClampVignette(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrVignette", 0, ini.c_str())));
     d.sharpen = ClampSharpen(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrSharpening", -1, ini.c_str())));
     d.profile = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrSettingsProfile", 0, ini.c_str()));
@@ -265,7 +270,7 @@ void SetAdaptiveTriggers(int on) { adaptiveTriggers.store(on ? 1 : 0); }
 int HapticsStrength() { return hapticsStrength.load(); }
 void SetHapticsStrength(int strength) { hapticsStrength.store(ClampHaptics(strength)); }
 int FrameGen() { return frameGen.load(); }
-void SetFrameGen(int on) { frameGen.store(on ? 1 : 0); }
+void SetFrameGen(int mode) { frameGen.store(mode >= 0 && mode <= 2 ? mode : 0); }
 int TiltMode() { return tiltMode.load(); }
 void SetTiltMode(int mode) { tiltMode.store(mode == 1 ? 1 : 0); }
 int VignetteMode() { return vignette.load(); }

@@ -38,8 +38,9 @@ inline const Box kRes[6] = {{ResFirst, {300, 842, 434, 908}}, {ResFirst + 1, {44
 inline const RECT kAaLabel{28, 924, 296, 998};
 inline const Box kAa[3] = {{AaOff, {300, 928, 434, 994}}, {AaFxaa, {442, 928, 576, 994}}, {AaTaa, {584, 928, 718, 994}}};   // E066: narrower (Quality row)
 // E066 Quality mode second display period: Repeat (engine frame again) / Synth (txfg frame), right of the AA row.
-inline const RECT kFgLabel{726, 924, 862, 998};
-inline const Box kFg[2] = {{FgRepeat, {866, 928, 998, 994}}, {FgSynth, {1004, 928, 1136, 994}}};
+// E068: third button Extrap (extrapolated txfg frame); label and buttons narrower.
+inline const RECT kFgLabel{726, 924, 846, 998};
+inline const Box kFg[3] = {{FgRepeat, {848, 928, 942, 994}}, {FgSynth, {946, 928, 1040, 994}}, {FgExtrap, {1044, 928, 1136, 994}}};
 inline const RECT kControlsBox{16, 1010, 1136, 1084};
 // E049 Controls page: tilt input row.
 inline const RECT kTiltLabel{40, 742, 560, 790};
