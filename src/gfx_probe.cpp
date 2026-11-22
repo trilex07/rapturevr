@@ -510,6 +510,10 @@ struct DecalFix {
     std::int32_t saved{};
     int passesThisFrame{};
     long framesRepaired{}, framesSingle{}, restores{};
+    // E058: why a first-eye decal pass was not taken (list not resolvable: thread / recursion out of range; empty list;
+    // count out of range; not the first pass of the frame)
+    long skipThread{}, skipRecurse{}, skipEmpty{}, skipRange{}, skipNotFirst{}, passes{};
+    long lastThread{-1}, lastRecurse{-1};
     DWORD lastReport{};
     const char* path{"census"};  // which hook table drives the repair (N3: "light" = CopyResource + OMSetRenderTargets* only)
     std::uintptr_t testBase{};   // offline test only: a synthetic image laid out like the pinned executable
@@ -536,9 +540,11 @@ std::int32_t* DecalListCount()
 {
     __try {
         const std::uint32_t thread = *reinterpret_cast<const std::uint32_t*>(decalFix.base + decalThreadIndex);
-        if (thread > 1) return nullptr;
+        decalFix.lastThread = static_cast<long>(thread);
+        if (thread > 1) { ++decalFix.skipThread; return nullptr; }
         const std::int32_t recurse = reinterpret_cast<const std::int32_t*>(decalFix.base + decalRecurse)[thread];
-        if (recurse < 1 || recurse > 2) return nullptr;
+        decalFix.lastRecurse = recurse;
+        if (recurse < 1 || recurse > 2) { ++decalFix.skipRecurse; return nullptr; }
         return reinterpret_cast<std::int32_t*>(decalFix.base + decalLists + ((recurse - 1) + thread * 2) * 16 + 8);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return nullptr;
@@ -565,16 +571,18 @@ void DecalFixOnCopy()
         if (reinterpret_cast<std::uintptr_t>(frames[i]) == decalFix.base + decalAfterCopy) fromDecalPass = true;
     if (!fromDecalPass) return;
     ++decalFix.passesThisFrame;
+    ++decalFix.passes;
     if (decalFix.pending) {   // second pass of this frame: the engine consumes and zeroes the list itself
         decalFix.pending = false;
         ++decalFix.framesRepaired;
         return;
     }
-    if (decalFix.passesThisFrame != 1) return;
+    if (decalFix.passesThisFrame != 1) { ++decalFix.skipNotFirst; return; }
     std::int32_t* list = DecalListCount();
     if (!list) return;
     const std::int32_t value = *list;
-    if (value < 1 || value > 4096) return;
+    if (value < 1) { ++decalFix.skipEmpty; return; }
+    if (value > 4096) { ++decalFix.skipRange; return; }
     decalFix.count = list;
     decalFix.saved = value;
     decalFix.pending = true;
@@ -600,6 +608,9 @@ void DecalFixAtPresent()
         decalFix.lastReport = now;
         Log("decalfix: framesRepaired=%ld framesSingle=%ld restores=%ld lastCount=%d path=%s\n", decalFix.framesRepaired,
             decalFix.framesSingle, decalFix.restores, decalFix.saved, decalFix.path);
+        Log("decalfix-skip: passes=%ld notFirst=%ld empty=%ld range=%ld thread=%ld recurse=%ld (last thread=%ld recurse=%ld)\n",
+            decalFix.passes, decalFix.skipNotFirst, decalFix.skipEmpty, decalFix.skipRange, decalFix.skipThread, decalFix.skipRecurse,
+            decalFix.lastThread, decalFix.lastRecurse);
     }
 }
 

@@ -2,6 +2,10 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 02:40 (2026-11-22) — STEREO GATE OPEN: user (L4) sees objects in the left eye that the right eye lacks; not reproduced at L2 (E058)
+- L2 detector `tools/stereo_missing.py` (sim pairs and, `--raw`, the mod's own same-frame eye captures) finds no missing objects in 16 poses + 34 moving pairs with the shipped profile; decal repair repairs every scene frame (new `decalfix-skip:` counters). No headset log after E056 is left (lab runs replaced it) → modes of the user's session unknown.
+- Next (needs the headset): `XrCaptureEverySeconds=5` in `Bin64\RaptureVR.ini`, play to the place, quit, run the detector on `%LOCALAPPDATA%\RaptureVR\captures\eyes-*-left/right.bmp`; bisect `ReadbackNoWaitSmall=0` → `ReadbackDepthMode=1` → `InteractionPromptHide=0` → `VrCameraCanted=0`+`VrCullFovDegrees=120` → `XrMirrorLeftEye=0`; send `RaptureVR.log`. Per PHASE_PLAN: no new phase work past this gate until it is closed.
+
 ### Update 00:40 (2026-11-22) — VR emulation without the headset (L2 simulator) + Phase 4 perf/flicker study (E057)
 **How to measure without the headset (L2):** `tools/xrsim` = simulated PSVR2-shaped OpenXR runtime (x64 D3D11, own copy of the Dishonored-VR `xrsim`, zlib licence, changes marked `RaptureVR:`). It reports SteamVR's PSVR2 numbers (2676x2728 recommended per eye at 100 %, lens FOV L -61.5/+43.4/±53 deg → the mod's canted eyes 2672x2728, aspect 0.980), 90 Hz, IPD 64 mm, keeps the session FOCUSED (projection layer, Auto resolution and every XR path run as in the headset) and writes PNG captures of the submitted eyes. It does **not** include SteamVR's compositor GPU cost (distortion/reprojection), so frame times are optimistic by that amount.
 - Build once: `cmake -S tools/xrsim -B build-xrsim -G "Visual Studio 18 2026" -A x64 -DOPENXR_SDK=C:/Users/Trilex/openxr-sdk` then `cmake --build build-xrsim --config Release`.

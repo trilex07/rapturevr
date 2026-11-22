@@ -1,0 +1,39 @@
+# E058 stereo check: composited pairs (same frame, both eyes) at several head poses, while walking and mid-turn.
+4 capture size 1336 1364
+5 capture tag p0
+6 shot p0
+8 head to 0 1.6 0 30 0 0 500
+10 shot y30
+12 head to 0 1.6 0 -30 0 0 800
+14 shot ym30
+16 head to 0 1.6 0 0 -25 0 500
+18 shot pd25
+20 head to 0 1.6 0 0 20 0 500
+22 shot pu20
+24 head to 0 1.6 0 60 0 0 800
+26 shot y60
+28 head to 0 1.6 0 -60 0 0 1000
+30 shot ym60
+32 head to 0 1.6 0 0 0 0 500
+33 stick l 0 1
+38 stick l center
+40 shot w1
+42 head to 0 1.6 0 45 -10 0 500
+44 shot w1y45
+46 head to 0 1.6 0 -45 -10 0 800
+48 shot w1ym45
+49 head to 0 1.6 0 0 0 0 400
+50 stick l 0 1
+56 stick l center
+58 shot w2
+60 head to 0 1.6 0 40 0 0 500
+62 shot w2y40
+64 head to 0 1.6 0 -40 0 0 800
+66 shot w2ym40
+68 head to 0 1.6 0 0 0 0 400
+70 head to 0 1.6 0 90 0 0 600
+70.3 shot turn1
+72 head to 0 1.6 0 -90 0 0 900
+72.4 shot turn2
+72.8 shot turn3
+75 head to 0 1.6 0 0 0 0 600

@@ -1,0 +1,40 @@
+# E058 stress: continuous head yaw +-40 deg every 0.5 s while walking, a composited pair every 20 frames
+4 capture size 1336 1364
+5 stick l 0 1
+6 capture every 20
+6.0 head to 0 1.6 0 40 -8 0 500
+6.5 head to 0 1.6 0 -40 5 0 500
+7.1 head to 0 1.6 0 40 -8 0 500
+7.6 head to 0 1.6 0 -40 5 0 500
+8.2 head to 0 1.6 0 40 -8 0 500
+8.8 head to 0 1.6 0 -40 5 0 500
+9.3 head to 0 1.6 0 40 -8 0 500
+9.9 head to 0 1.6 0 -40 5 0 500
+10.4 head to 0 1.6 0 40 -8 0 500
+11.0 head to 0 1.6 0 -40 5 0 500
+11.5 head to 0 1.6 0 40 -8 0 500
+12.1 head to 0 1.6 0 -40 5 0 500
+12.6 head to 0 1.6 0 40 -8 0 500
+13.2 head to 0 1.6 0 -40 5 0 500
+13.7 head to 0 1.6 0 40 -8 0 500
+14.3 head to 0 1.6 0 -40 5 0 500
+14.8 head to 0 1.6 0 40 -8 0 500
+15.4 head to 0 1.6 0 -40 5 0 500
+15.9 head to 0 1.6 0 40 -8 0 500
+16.5 head to 0 1.6 0 -40 5 0 500
+17.0 head to 0 1.6 0 40 -8 0 500
+17.6 head to 0 1.6 0 -40 5 0 500
+18.1 head to 0 1.6 0 40 -8 0 500
+18.7 head to 0 1.6 0 -40 5 0 500
+19.2 head to 0 1.6 0 40 -8 0 500
+19.8 head to 0 1.6 0 -40 5 0 500
+20.3 head to 0 1.6 0 40 -8 0 500
+20.9 head to 0 1.6 0 -40 5 0 500
+21.4 head to 0 1.6 0 40 -8 0 500
+22.0 head to 0 1.6 0 -40 5 0 500
+22.5 head to 0 1.6 0 40 -8 0 500
+23.1 head to 0 1.6 0 -40 5 0 500
+23.6 head to 0 1.6 0 40 -8 0 500
+24 capture off
+24.5 stick l center
+25 head to 0 1.6 0 0 0 0 400
