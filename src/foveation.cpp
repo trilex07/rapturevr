@@ -362,6 +362,11 @@ void SetViewCant(int eye, float c, float cp)
     s.maskVersion.fetch_add(1);
 }
 bool GazeWanted() { return s.armed; }
+void RingDegrees(int mode, float& inner, float& outer)
+{
+    inner = mode == 2 ? s.options.eyeInnerDeg : s.options.fixedInnerDeg;
+    outer = mode == 2 ? s.options.eyeOuterDeg : s.options.fixedOuterDeg;
+}
 
 void Install(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapChain*)
 {

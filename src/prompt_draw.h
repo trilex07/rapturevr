@@ -27,7 +27,16 @@ struct Options {
     // distM metres, scaled by scale (1 = the game's pixel size). Off = the game's own placement (screen pixels).
     bool hudPlace{};
     double hudPitchDeg{-17}, hudDistM{2.0}, hudScale{0.6}, hudAnchorX{0.5}, hudAnchorY{0.88};
+    // E066 frame generation: collect the scissor rectangles of the game's HUD draws (Scaleform/Flash: subtitles, prompts)
+    // into the eye-size targets after the eye's tone map, so the synthesized frame takes those pixels from the newest
+    // native frame instead of interpolating the letters (txfg ui_rects).
+    bool uiRects{};
 };
+// E066: the HUD rectangles of the last finished frame (eye-image pixels, [x0,x1) x [y0,y1), padded, merged to at most
+// `capacity`), the same for both eyes (the HUD is drawn at the same pixels in both eye images). Render thread only.
+// Returns the rectangle count; `unbounded` is set when a HUD-like draw had no scissor (rects then incomplete).
+unsigned TakeUiRects(unsigned short (*rects)[4], unsigned capacity, bool& unbounded);
+
 // Registers the draw client (before the first Present). Returns false if nothing was enabled.
 bool Arm(const std::filesystem::path& log, const Options& options);
 }

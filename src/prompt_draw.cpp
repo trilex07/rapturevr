@@ -306,7 +306,7 @@ void OnPSResources(unsigned start, unsigned count, ID3D11ShaderResourceView* con
 }
 void OnTargets(ID3D11DeviceContext*, unsigned count, ID3D11RenderTargetView* const* views, ID3D11DepthStencilView*)
 {
-    if (options.signal || options.hudPlace) targetRes = count && views ? TargetResource(views[0]) : nullptr;
+    if (options.signal || options.hudPlace || options.uiRects) targetRes = count && views ? TargetResource(views[0]) : nullptr;
 }
 void OnPSShader(void* shader) { curShader = shader; }
 
@@ -569,19 +569,136 @@ void HudAtPresent()
     hud = HudFrame{};
 }
 
+// --- E066 HUD rectangles for frame generation ---
+// E065 census (e65-sub4): at the canted eye size the game's Scaleform HUD (kind 0 / instanced quads, BC atlases 256-1024
+// px, element scissors) is drawn into the eye-size HDR scene target (f10) and into eye-size TYPELESS targets, not into the
+// compositor inputs after the tone map; either way it lands at the same eye-image pixels. A HUD draw here = a scissored
+// draw into an eye-size target (8-bit, f10 or f26) whose PS slot 0 is a block-compressed atlas (32..2048 px) or the
+// 64x64 prompt fill texture, with a scissor smaller than 35 % of the view (light volumes / world draws use full-view or no
+// scissor and sample G-buffer or scene textures). The scissor, padded by uiPad px for the anti-aliasing blur, is merged
+// into at most 8 rectangles. False positives only shrink the interpolated area; published at Present for xr_screen
+// (which runs after the draw client's Present hook).
+constexpr unsigned kUiMax = 8;
+constexpr long uiPad = 4;
+struct UiRect { long x0, y0, x1, y1; };
+std::vector<UiRect> uiBuild;
+UiRect uiReady[kUiMax]{};
+unsigned uiReadyCount{};
+bool uiUnboundedNow{}, uiReadyUnbounded{};
+long statUiDraws{}, statUiUnbounded{}, statUiTooBig{}, statUiFrames{};
+std::unordered_map<ID3D11Resource*, bool> uiTargetOk;
+std::unordered_map<ID3D11ShaderResourceView*, bool> uiAtlasOk;
+int uiLooksLogged{};
+bool UiTarget(ID3D11DeviceContext* context)
+{
+    if (!targetRes) return false;
+    auto it = uiTargetOk.find(targetRes);
+    if (it != uiTargetOk.end()) return it->second;
+    unsigned w, h; int f; TargetDesc(context, w, h, f);
+    const bool ok = w == eyeW && h == eyeH && (f == DXGI_FORMAT_R8G8B8A8_TYPELESS || f == DXGI_FORMAT_R8G8B8A8_UNORM || f == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+                                               f == DXGI_FORMAT_B8G8R8A8_TYPELESS || f == DXGI_FORMAT_B8G8R8A8_UNORM || f == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
+                                               f == DXGI_FORMAT_R16G16B16A16_FLOAT || f == DXGI_FORMAT_R16G16B16A16_TYPELESS || f == DXGI_FORMAT_R11G11B10_FLOAT);
+    if (uiTargetOk.size() > 4096) uiTargetOk.clear();
+    uiTargetOk[targetRes] = ok;
+    return ok;
+}
+bool UiAtlas(ID3D11ShaderResourceView* view)
+{
+    if (!view) return false;
+    auto it = uiAtlasOk.find(view);
+    if (it != uiAtlasOk.end()) return it->second;
+    unsigned w, h; int f; TexDesc(view, w, h, f);
+    const bool bc = f >= DXGI_FORMAT_BC1_TYPELESS && f <= DXGI_FORMAT_BC5_SNORM;
+    const bool bc67 = f >= DXGI_FORMAT_BC6H_TYPELESS && f <= DXGI_FORMAT_BC7_UNORM_SRGB;
+    const bool ok = ((bc || bc67) && w >= 32 && w <= 2048 && h >= 32 && h <= 2048) ||
+                    (w == 64 && h == 64 && f == DXGI_FORMAT_R32G32B32A32_FLOAT);
+    if (uiAtlasOk.size() > 8192) uiAtlasOk.clear();
+    uiAtlasOk[view] = ok;
+    return ok;
+}
+long UiArea(const UiRect& r) { return (r.x1 - r.x0) * (r.y1 - r.y0); }
+UiRect UiUnion(const UiRect& a, const UiRect& b) { return {(std::min)(a.x0, b.x0), (std::min)(a.y0, b.y0), (std::max)(a.x1, b.x1), (std::max)(a.y1, b.y1)}; }
+void UiAdd(UiRect r)
+{
+    // Merge with any rectangle it touches (8 px gap), repeatedly; then, above the limit, the pair whose union grows least.
+    for (bool merged = true; merged;) {
+        merged = false;
+        for (size_t i = 0; i < uiBuild.size(); ++i) {
+            const UiRect& o = uiBuild[i];
+            if (r.x0 <= o.x1 + 8 && o.x0 <= r.x1 + 8 && r.y0 <= o.y1 + 8 && o.y0 <= r.y1 + 8) {
+                r = UiUnion(r, o); uiBuild.erase(uiBuild.begin() + static_cast<long>(i)); merged = true; break;
+            }
+        }
+    }
+    uiBuild.push_back(r);
+    while (uiBuild.size() > kUiMax) {
+        size_t bi = 0, bj = 1; long best = -1;
+        for (size_t i = 0; i < uiBuild.size(); ++i)
+            for (size_t j = i + 1; j < uiBuild.size(); ++j) {
+                const long grow = UiArea(UiUnion(uiBuild[i], uiBuild[j])) - UiArea(uiBuild[i]) - UiArea(uiBuild[j]);
+                if (best < 0 || grow < best) { best = grow; bi = i; bj = j; }
+            }
+        const UiRect u = UiUnion(uiBuild[bi], uiBuild[bj]);
+        uiBuild.erase(uiBuild.begin() + static_cast<long>(bj)); uiBuild.erase(uiBuild.begin() + static_cast<long>(bi));
+        uiBuild.push_back(u);
+    }
+}
+void CollectUi(ID3D11DeviceContext* context, const gfx::DrawCall& call)
+{
+    if (!options.uiRects || frameAllDraws < minSceneDraws || !eyeW || !targetRes) return;
+    if (call.kind == 1 && call.count <= 4) return;   // full-screen passes
+    if (!UiAtlas(curSrv[0]) || !UiTarget(context)) return;
+    ID3D11RasterizerState* rs{}; context->RSGetState(&rs);
+    D3D11_RASTERIZER_DESC rd{}; if (rs) rs->GetDesc(&rd);
+    Release(rs);
+    if (!rd.ScissorEnable) { ++statUiUnbounded; uiUnboundedNow = true; return; }
+    D3D11_RECT sc{}; UINT n = 1; context->RSGetScissorRects(&n, &sc);
+    if (!n) { ++statUiUnbounded; uiUnboundedNow = true; return; }
+    const UiRect r{(std::max)(0L, static_cast<long>(sc.left) - uiPad), (std::max)(0L, static_cast<long>(sc.top) - uiPad),
+                   (std::min)(static_cast<long>(eyeW), static_cast<long>(sc.right) + uiPad), (std::min)(static_cast<long>(eyeH), static_cast<long>(sc.bottom) + uiPad)};
+    if (r.x1 <= r.x0 || r.y1 <= r.y0) return;
+    if (UiArea(r) > static_cast<long>(0.35 * eyeW * eyeH)) { ++statUiTooBig; return; }   // not an element: scissor = the whole view
+    ++statUiDraws;
+    if (uiLooksLogged < 24) {   // what the accepted HUD draws look like (L3/L4 diagnosis)
+        ++uiLooksLogged;
+        unsigned tw, th, sw, sh; int tf, sf; TargetDesc(context, tw, th, tf); TexDesc(curSrv[0], sw, sh, sf);
+        Log("prompt-draw: ui-rect draw kind=%d count=%u srv0=%ux%u f%d -> rt f%d%s ps=%p scissor=%ld,%ld,%ld,%ld frameDraw=%ld\n", call.kind, call.count, sw, sh, sf, tf,
+            targetRes == eyeInputs[0] ? " =eye0" : targetRes == eyeInputs[1] ? " =eye1" : "", curShader, sc.left, sc.top, sc.right, sc.bottom, frameAllDraws);
+    }
+    UiAdd(r);
+}
+void UiAtPresent()
+{
+    uiReadyCount = 0;
+    for (const UiRect& r : uiBuild) if (uiReadyCount < kUiMax) uiReady[uiReadyCount++] = r;
+    uiReadyUnbounded = uiUnboundedNow;
+    if (uiReadyCount) ++statUiFrames;
+    uiBuild.clear(); uiUnboundedNow = false;
+    static DWORD last{};
+    const DWORD now = GetTickCount();
+    if (!last) last = now;
+    if (now - last >= 10000) {
+        last = now;
+        Log("prompt-draw: ui-rects frames=%ld draws=%ld unscissored=%ld fullView=%ld eye=%ux%u (E066 frame generation)\n", statUiFrames, statUiDraws,
+            statUiUnbounded, statUiTooBig, eyeW, eyeH);
+        statUiFrames = statUiDraws = statUiUnbounded = statUiTooBig = 0;
+    }
+}
+
 bool OnDraw(ID3D11DeviceContext* context, const gfx::DrawCall& call)
 {
     ++frameAllDraws;
     // E057: the engine's desktop compositor (full-screen 4-vertex draw with the learned compositor shader) is skipped
     // while the left-eye mirror replaces its picture; its inputs stay bound for xr_screen at Present.
     if (call.kind == 1 && call.count == 4 && curShader && curShader == xrdiag::DesktopCompositorToSkip()) {
-        if (options.signal || options.hudPlace) LearnCompositor();
+        if (options.signal || options.hudPlace || options.uiRects) LearnCompositor();
         ++statDeskSkipped;
         return true;
     }
     if (options.signal) NoteOtherHud(context, call);
     if (options.censusEveryMs) Census(context, call);
-    if ((options.signal || options.hudPlace) && call.kind == 1 && call.count == 4) LearnCompositor();
+    if ((options.signal || options.hudPlace || options.uiRects) && call.kind == 1 && call.count == 4) LearnCompositor();
+    CollectUi(context, call);
     if (options.signal) {
         if (call.kind == 0 && slot0Fill && targetRes && (targetRes == eyeInputs[0] || targetRes == eyeInputs[1] || EyeSizedTarget(context)) &&
             frameAllDraws >= minSceneDraws) {
@@ -698,7 +815,8 @@ void OnPresent(IDXGISwapChain*)
         if (now - censusLast >= options.censusEveryMs) { censusLast = now; censusFrame = true; censusLogged = 0; ++censusEvent; }
     }
     if (options.signal) SignalAtPresent();
-    if (options.signal || options.hudPlace) CommitCompositorAtPresent();
+    if (options.uiRects) UiAtPresent();
+    if (options.signal || options.hudPlace || options.uiRects) CommitCompositorAtPresent();
     HudAtPresent();
     framePromptDraws = 0;
     frameAllDraws = 0;
@@ -719,12 +837,23 @@ void OnPresent(IDXGISwapChain*)
 }
 }
 
+unsigned TakeUiRects(unsigned short (*rects)[4], unsigned capacity, bool& unbounded)
+{
+    unbounded = uiReadyUnbounded;
+    unsigned n = 0;
+    for (unsigned i = 0; i < uiReadyCount && n < capacity; ++i, ++n) {
+        rects[n][0] = static_cast<unsigned short>(uiReady[i].x0); rects[n][1] = static_cast<unsigned short>(uiReady[i].y0);
+        rects[n][2] = static_cast<unsigned short>(uiReady[i].x1); rects[n][3] = static_cast<unsigned short>(uiReady[i].y1);
+    }
+    return n;
+}
+
 bool Arm(const std::filesystem::path& log, const Options& o)
 {
     logPath = log;
     options = o;
     boxX0 = o.traceBox[0]; boxY0 = o.traceBox[1]; boxX1 = o.traceBox[2]; boxY1 = o.traceBox[3];
-    if (!options.traceEveryMs && !options.signal && !options.censusEveryMs && !options.hudPlace) return false;
+    if (!options.traceEveryMs && !options.signal && !options.censusEveryMs && !options.hudPlace && !options.uiRects) return false;
     gfx::DrawClient client;
     client.install = &OnInstall;
     client.psResources = &OnPSResources;

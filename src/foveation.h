@@ -62,6 +62,8 @@ void SetEye(int eye, float renderedL, float renderedR, float renderedU, float re
 // xr_screen frame loop: gaze direction in VIEW space (-Z forward), valid or not this frame.
 void SetGaze(const float direction[3], bool valid);
 bool GazeWanted();   // the OpenXR instance should enable XR_EXT_eye_gaze_interaction
+// E066: the ring angles (degrees from the gaze / lens centre) of mode 1 (fixed) or 2 (eye tracked), for the frame-generation foveation.
+void RingDegrees(int mode, float& inner, float& outer);
 
 // xr_screen, at Present before the eye copy: with gazeMarker and live eye tracking, marks the gaze point (dot +
 // small square) and the full-rate zone (rectangle) in the two eye source textures (ClearView, no draw state).

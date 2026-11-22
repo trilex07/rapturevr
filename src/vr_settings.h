@@ -89,18 +89,23 @@ int AdaptiveTriggers();
 void SetAdaptiveTriggers(int on);        // 0/1
 int HapticsStrength();
 void SetHapticsStrength(int strength);   // clamped to 0..3
+// E066 Quality mode second display period: 0 = the engine frame again (E060 repeat), 1 = a frame synthesized by txfg
+// (trilex-xr-framegen) between the last two engine frames. INI/file `XrFrameGen`, default 0; live (no restart).
+int FrameGen();
+void SetFrameGen(int on);                // 0/1
 
 // ---- D032 persistence ----
 struct Values {
     int aim{0}, fovea{0}, walk{100}, snap{0}, turn{100}, screen{52}, sharpen{-1}, vignette{0}, tilt{0}, scale{100}, aa{0};
     int triggers{1}, haptics{1};   // E064
+    int framegen{0};               // E066
     // E056: settings profile of the file (INI VrSettingsProfile). A file from an older profile keeps every choice except
     // VrRenderScale, which falls back to the INI default (a new performance default reaches users with a saved file).
     // Not part of operator==.
     int profile{0};
     bool operator==(const Values& o) const
     {
-        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics;
+        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen;
     }
 };
 // Pure helpers (no files, no globals; tests/laser_smoke.cpp covers them at L1).

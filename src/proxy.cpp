@@ -802,7 +802,11 @@ void Diagnose()
                     pd.hudAnchorX = real(L"HudAnchorX", 0.5, 0.0, 1.0);
                     pd.hudAnchorY = real(L"HudAnchorY", 0.88, 0.0, 1.0);
                 }
-                if (pd.traceEveryMs || pd.signal || pd.censusEveryMs || pd.hudPlace) { fflush(file); promptDraws = promptdraw::Arm(logPath, pd); }
+#ifdef RAPTURE_TXFG
+                // E066: HUD scissor rectangles for the Quality-mode synthesized frame (XrFrameGenUi=0: no rectangles).
+                pd.uiRects = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenUi", 1, ini.c_str()) == 1 || GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenUi", 1, ini.c_str()) == 2;
+#endif
+                if (pd.traceEveryMs || pd.signal || pd.censusEveryMs || pd.hudPlace || pd.uiRects) { fflush(file); promptDraws = promptdraw::Arm(logPath, pd); }
                 // E036: active art (pointing hand) while A = interact is held, as the game receives it (pad, Sense triggers via XrPad).
                 if (pd.signal) pad::SetButtonObserver([](unsigned short buttons) { xricon::SetActive((buttons & 0x1000) != 0); });
             }

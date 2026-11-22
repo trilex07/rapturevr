@@ -1952,6 +1952,16 @@ void CaptureStereoPair(ID3D11DeviceContext* context, ID3D11Texture2D* left,
     }
     Release(device);
 }
+// E066: one texture as a BMP under %LOCALAPPDATA%\RaptureVR\captures (synchronous readback; diagnostic runs only).
+bool SaveTextureBmp(ID3D11DeviceContext* context, ID3D11Texture2D* texture, const wchar_t* name)
+{
+    if (!context || !texture || !name) return false;
+    ID3D11Device* device{};
+    context->GetDevice(&device);
+    const bool saved = device && SaveTexture(device, context, texture, name);
+    Release(device);
+    return saved;
+}
 // E059: same-frame eye pair without a render-thread stall: GPU copy into two cached staging textures at Present, rows
 // read back in chunks on later Presents with D3D11_MAP_FLAG_DO_NOT_WAIT (~1/8 eye per frame), then a worker thread
 // converts to BGRA, halves the size (2x2 box; tools/stereo_missing.py --raw resamples in tangent space) and writes

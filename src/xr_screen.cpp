@@ -17,6 +17,7 @@
 #include "xr_vignette.h"
 #include "foveation.h"
 #include "vr_settings.h"
+#include "xr_framegen.h"
 #include <atomic>
 #include <wrl/client.h>
 #include <array>
@@ -99,6 +100,13 @@ struct State {
     LARGE_INTEGER lastNewWall{}; unsigned wallHist[4]{};   // wall clock between new images: <16.7, <27.8, <38.9, more ms
     unsigned stepFrames{};
     LARGE_INTEGER lastSubmitEnd{};
+    // E066: Quality frame generation. fgShown = projection frames whose first period showed a synthesized frame;
+    // latency = Present entry (QPC -> XrTime, XR_KHR_win32_convert_performance_counter_time) to the predicted display
+    // time of the period that first shows the NEW engine image (repeat: period k, synthesis: period k+1).
+    PFN_xrConvertWin32PerformanceCounterToTimeKHR qpcToTime{};
+    double latSum{}, latMax{}; unsigned latN{};
+    unsigned fgShown{}, fgNativeFails{};
+    bool gazeOk{}; float gaze[3]{};
     // E041: what each XR frame showed. 0 projection layer (head-tracked eyes), 1 cinema screen with an engine stereo
     // scene (no head-tracked eyes: cutscene, not tracking yet), 2 cinema screen without a 3D scene this frame (menu,
     // splash, loading card, video), 3 no eye textures.
@@ -206,22 +214,24 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     if (!Ok(state.EnumerateInstanceExtensionProperties(nullptr,0,&count,nullptr),"extensions count")) return false;
     std::vector<XrExtensionProperties> extensions(count,{XR_TYPE_EXTENSION_PROPERTIES});
     if (!Ok(state.EnumerateInstanceExtensionProperties(nullptr,count,&count,extensions.data()),"extensions")) return false;
-    bool d3d{}, refresh{}, gaze{}, mask{};
+    bool d3d{}, refresh{}, gaze{}, mask{}, qpc{};
     for (const auto& e : extensions) {
         mask = mask || !std::strcmp(e.extensionName,XR_KHR_VISIBILITY_MASK_EXTENSION_NAME);
         d3d = d3d || !std::strcmp(e.extensionName,XR_KHR_D3D11_ENABLE_EXTENSION_NAME);
         refresh = refresh || !std::strcmp(e.extensionName,XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
         gaze = gaze || !std::strcmp(e.extensionName,XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
+        qpc = qpc || !std::strcmp(e.extensionName,XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME);   // E066 latency
     }
     if (!d3d) { state.failed = true; return false; }
     // D027: eye-tracked foveation asks for XR_EXT_eye_gaze_interaction (only when foveation is armed).
     gaze = gaze && state.pad && fovea::GazeWanted();
     mask = mask && fovea::MaskWanted();   // E061: mask-shaped foveation cull
-    const char* names[4]{XR_KHR_D3D11_ENABLE_EXTENSION_NAME};
+    const char* names[5]{XR_KHR_D3D11_ENABLE_EXTENSION_NAME};
     uint32_t nameCount=1;
     if (refresh) names[nameCount++]=XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME;
     if (gaze) names[nameCount++]=XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME;
     if (mask) names[nameCount++]=XR_KHR_VISIBILITY_MASK_EXTENSION_NAME;
+    if (qpc) names[nameCount++]=XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME;
     if (fovea::MaskWanted()) Log("xr-screen: visibility mask extension %s\n", mask ? "requested" : "not available; mask cull off");
     xrinput::EnableGaze(gaze);
     XrInstanceCreateInfo create{XR_TYPE_INSTANCE_CREATE_INFO};
@@ -233,6 +243,7 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
 #define LOAD(name) if (!Load("xr" #name,reinterpret_cast<PFN_xrVoidFunction*>(&state.name),state.instance)) return false;
     XR_FUNCTIONS(LOAD)
 #undef LOAD
+    if (qpc && XR_FAILED(state.get(state.instance,"xrConvertWin32PerformanceCounterToTimeKHR",reinterpret_cast<PFN_xrVoidFunction*>(&state.qpcToTime)))) state.qpcToTime=nullptr;
     XrSystemGetInfo get{XR_TYPE_SYSTEM_GET_INFO}; get.formFactor=XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
     XrSystemId system{};
     if (!Ok(state.GetSystem(state.instance,&get,&system),"get HMD")) return false;
@@ -309,6 +320,7 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     xricon::Configure(state.log);
     eyeaa::Configure(state.log);
     xrvignette::Configure(state.log);
+    xrfg::Configure(state.log);   // E066
     xrvignette::Create(state.get, state.instance, state.session, device, state.format);
     if (xricon::Enabled()) xricon::Create(state.get, state.instance, state.session, device, state.format);
     Log("xr-screen: ready %ux%u per eye; TWO NATIVE EYE SCREEN layers, head-locked, NO game camera tracking\n",width,height);
@@ -427,6 +439,8 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         if (interval>20.0) ++state.late20;
     }
     state.prevMark=mark;
+    XrTime entryTime{};   // E066: XrTime of this Present (latency to the display of the new image)
+    if (state.qpcToTime && XR_FAILED(state.qpcToTime(state.instance,&mark,&entryTime))) entryTime=0;
     XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO}; XrFrameState frame{XR_TYPE_FRAME_STATE};
     if (!Ok(state.WaitFrame(state.session,&wait,&frame),"wait frame")) return;
     state.period.store(frame.predictedDisplayPeriod);
@@ -436,8 +450,11 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         float gazeDir[3]{};
         const bool gazeOk = xrinput::LocateGaze(state.viewSpace, frame.predictedDisplayTime, gazeDir);
         fovea::SetGaze(gazeDir, gazeOk);
-    }
+        state.gazeOk=gazeOk; std::memcpy(state.gaze,gazeDir,sizeof state.gaze);   // E066 frame-generation foveation
+    } else state.gazeOk=false;
+    bool recentredNow=false;
     if (state.pad && xrinput::TakeRecentre()) {
+        recentredNow=true;
         // E031: L3+R3 recentres the head-tracked view (vr_camera, like F8) and re-anchors the cinema screen ahead.
         if (state.projection) vrcam::RequestRecentre();
         state.anchored=false;
@@ -506,6 +523,20 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             ++state.monoFrames;
         }
     }
+    // E066 Quality frame generation: period k shows S(N-1, N) with interpolated poses, period k+1 shows N (below).
+    xrfg::Output fgOut;
+    bool fgShowNativeNext=false;
+    if (state.halfRate && copied && cls==0 && renderedOk[0] && renderedOk[1] && xrfg::Wanted() && frame.shouldRender!=XR_FALSE) {
+        xrfg::Input in;
+        in.eye[0]=state.images[0][index[0]].texture; in.eye[1]=state.images[1][index[1]].texture;
+        in.format=state.format;
+        for (unsigned eye=0;eye<2;++eye) { in.pose[eye]=renderedPose[eye]; in.fov[eye]=renderedFov[eye]; }
+        in.displayTime=frame.predictedDisplayTime;
+        in.reset=recentredNow || state.noSceneStreak>0;
+        in.gazeValid=state.gazeOk; std::memcpy(in.gaze,state.gaze,sizeof in.gaze);
+        in.foveaMode=vrsettings::FoveationMode();
+        fgShowNativeNext=xrfg::Synthesize(context,in,fgOut);
+    } else if (state.halfRate) xrfg::NoteRepeat();
     for (unsigned eye=0;eye<2;++eye) if (acquired[eye] && waited[eye]) {
         XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         if (!Ok(state.ReleaseSwapchainImage(state.chains[eye],&release),"release image")) copied=false;
@@ -532,7 +563,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         const XrPosef* pose=renderedPose; const XrFovf* fov=renderedFov; const bool* ok=renderedOk;
         if (copied && ok[0] && ok[1]) {
             for (unsigned eye=0;eye<2;++eye) {
-                views[eye].pose=pose[eye]; views[eye].fov=fov[eye];
+                views[eye].pose=fgShowNativeNext?fgOut.pose[eye]:pose[eye]; views[eye].fov=fgShowNativeNext?fgOut.fov[eye]:fov[eye];
                 views[eye].subImage.swapchain=state.chains[eye];
                 views[eye].subImage.imageRect.extent={static_cast<int32_t>(state.width),static_cast<int32_t>(state.height)};
             }
@@ -601,6 +632,9 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
     }
     const bool endOk=Ok(state.EndFrame(state.session,&end),"end frame");
     if (endOk && copied) ++state.submitted; else ++state.skipped;
+    if (endOk && copied && projectionHeader && !fgShowNativeNext && entryTime && frame.predictedDisplayTime>entryTime) {   // E066 latency (new image now)
+        const double ms=(frame.predictedDisplayTime-entryTime)/1e6; state.latSum+=ms; ++state.latN; if (ms>state.latMax) state.latMax=ms;
+    }
     if (endOk && copied && projectionHeader) {   // E060: display periods between new images (gameplay frames)
         const XrTime p=frame.predictedDisplayPeriod;
         if (state.lastNewDisplay && p>0 && frame.predictedDisplayTime-state.lastNewDisplay<p*30) {
@@ -629,6 +663,28 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             state.period.store(frame2.predictedDisplayPeriod);
             state.lastDisplay.store(frame2.predictedDisplayTime);
             end.displayTime=frame2.predictedDisplayTime;
+            if (fgShowNativeNext) {
+                // E066: period k showed the synthesized frame; now N itself, with the poses it was rendered with.
+                ++state.fgShown;
+                std::array<uint32_t,2> index2{}; std::array<bool,2> got{};
+                bool ok2=true;
+                for (unsigned eye=0;eye<2 && ok2;++eye) {
+                    XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+                    got[eye]=ok2=Ok(state.AcquireSwapchainImage(state.chains[eye],&acquire,&index2[eye]),"acquire image (native)");
+                    if (!ok2) break;
+                    XrSwapchainImageWaitInfo imageWait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; imageWait.timeout=XR_INFINITE_DURATION;
+                    ok2=Ok(state.WaitSwapchainImage(state.chains[eye],&imageWait),"wait image (native)");
+                    if (!ok2) { got[eye]=false; XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO}; state.ReleaseSwapchainImage(state.chains[eye],&rel); }
+                }
+                ID3D11Texture2D* native[2]{ok2?state.images[0][index2[0]].texture:nullptr,ok2?state.images[1][index2[1]].texture:nullptr};
+                ok2=ok2 && xrfg::CopyNative(context,native);
+                for (unsigned eye=0;eye<2;++eye) if (got[eye]) { XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO}; if (!Ok(state.ReleaseSwapchainImage(state.chains[eye],&rel),"release image (native)")) ok2=false; }
+                if (ok2) for (unsigned eye=0;eye<2;++eye) { views[eye].pose=renderedPose[eye]; views[eye].fov=renderedFov[eye]; }
+                else ++state.fgNativeFails;   // the synthesized frame stays for this period (no stale N-1)
+                if (ok2 && entryTime && frame2.predictedDisplayTime>entryTime) {
+                    const double ms=(frame2.predictedDisplayTime-entryTime)/1e6; state.latSum+=ms; ++state.latN; if (ms>state.latMax) state.latMax=ms;
+                }
+            }
             if (Ok(state.EndFrame(state.session,&end),"end frame (repeat)")) ++state.repeats; else ++state.repeatFails;
         } else ++state.repeatFails;
     }
@@ -659,6 +715,11 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         Log("xr-pace: %s new-image display gaps 1=%u 2=%u 3=%u 4+=%u periods, wall ~11/22/33/44+ ms %u/%u/%u/%u; repeats=%u repeatFails=%u\n",
             state.halfRate?"Quality (half rate)":"Performance (full rate)",state.gapHist[0],state.gapHist[1],state.gapHist[2],state.gapHist[3],
             state.wallHist[0],state.wallHist[1],state.wallHist[2],state.wallHist[3],state.repeats,state.repeatFails);
+        Log("xr-pace: new image present->display mean/max %.1f/%.1f ms (n=%u)%s; Quality second period: %s, synthesized-first frames=%u nativeFails=%u\n",
+            state.latN?state.latSum/state.latN:0.0,state.latMax,state.latN,state.qpcToTime?"":" (no XR_KHR_win32_convert_performance_counter_time)",
+            !state.halfRate?"n/a":xrfg::Wanted()?"synthesized (XrFrameGen=1)":"repeat",state.fgShown,state.fgNativeFails);
+        state.latSum=state.latMax=0; state.latN=0; state.fgShown=state.fgNativeFails=0;
+        if (state.halfRate) xrfg::Report();
         for (auto& g:state.gapHist) g=0;
         for (auto& g:state.wallHist) g=0;
         state.repeats=state.repeatFails=0;

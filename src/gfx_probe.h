@@ -29,6 +29,8 @@ void CaptureStereoPair(ID3D11DeviceContext*, ID3D11Texture2D* left,
 // E059: the same pair without a render-thread stall (GPU copy now, chunked no-wait readback on later Presents through
 // PollStereoCapture, half-size BMPs written by a worker thread). False while a pair is in flight or for odd formats.
 bool CaptureStereoPairAsync(ID3D11DeviceContext*, ID3D11Texture2D* left, ID3D11Texture2D* right);
+// E066: one texture saved as <name> (BMP) in the captures folder; synchronous readback (stalls), diagnostic only.
+bool SaveTextureBmp(ID3D11DeviceContext*, ID3D11Texture2D* texture, const wchar_t* name);
 void PollStereoCapture(ID3D11DeviceContext*);
 void StereoCaptureCounts(unsigned& started, unsigned& written, unsigned& dropped);
 long PresentCount();

@@ -149,6 +149,7 @@ bool RectOf(int element, RECT& r)
     for (const Box& b : kVig) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kRes) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kAa) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kFg) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kTilt) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kTrig) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kHap) if (b.element == element) { r = b.r; return true; }
@@ -193,6 +194,7 @@ int HitElement(const Model& m, float u, float v)
     for (const Box& b : kVig) if (Inside(b.r, x, y)) return b.element;
     for (const Box& b : kRes) if (Inside(b.r, x, y)) return b.element;
     for (const Box& b : kAa) if (Inside(b.r, x, y)) return b.element;
+    if (m.framegenAvailable) for (const Box& b : kFg) if (Inside(b.r, x, y)) return b.element;
     if (Inside(kRecentreBox, x, y)) return Recentre;
     if (Inside(kResetBox, x, y)) return Reset;
     return None;
@@ -232,6 +234,7 @@ ClickResult Click(Model& m, int element)
         if (sc != m.scale) { m.scale = sc; r.scale = sc; }
     }
     if (element == AaOff || element == AaFxaa || element == AaTaa) { const int a = element == AaTaa ? 2 : element == AaFxaa ? 1 : 0; if (a != m.aa) { m.aa = a; r.aa = a; } }
+    if ((element == FgRepeat || element == FgSynth) && m.framegenAvailable) { const int f = element == FgSynth ? 1 : 0; if (f != m.framegen) { m.framegen = f; r.framegen = f; } }
     const int vig = VignetteOf(element);
     if (vig >= 0 && vig != m.vignette) { m.vignette = vig; r.vignette = vig; }
     r.recentre = element == Recentre;
@@ -346,6 +349,9 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         Button(dc, kAa[0].r, L"Off", m.aa == 0, m.hover == AaOff, 30);
         Button(dc, kAa[1].r, L"FXAA", m.aa == 1, m.hover == AaFxaa, 30);
         Button(dc, kAa[2].r, L"TAA", m.aa == 2, m.hover == AaTaa, 30);
+        Text(dc, L"Quality:", kFgLabel, 26, false, m.framegenAvailable ? kText : kDim, kLeft);
+        Button(dc, kFg[0].r, L"Repeat", m.framegen == 0 && m.framegenAvailable, m.hover == FgRepeat, 26);
+        Button(dc, kFg[1].r, L"Synth", m.framegen == 1 && m.framegenAvailable, m.hover == FgSynth, 26);
         AccentButton(dc, kControlsBox, L"Controls", m.hover == Controls);
     }
     GdiFlush();

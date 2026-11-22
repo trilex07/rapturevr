@@ -23,6 +23,7 @@
 #include "foveation.h"
 #include "xr_input.h"
 #include "xr_screen.h"
+#include "xr_framegen.h"
 
 namespace xrlaser {
 using Microsoft::WRL::ComPtr;
@@ -184,6 +185,8 @@ void RefreshModel()
     s.model.aa = vrsettings::AntiAliasing();
     s.model.triggers = vrsettings::AdaptiveTriggers();
     s.model.haptics = vrsettings::HapticsStrength();
+    s.model.framegen = vrsettings::FrameGen();
+    s.model.framegenAvailable = xrfg::Compiled();
     s.model.recentred = recentreTick && GetTickCount64() - recentreTick < 3000;
     if (!s.model.saveStatus || !*s.model.saveStatus) s.model.saveStatus = kAutoSave;
 }
@@ -237,6 +240,10 @@ void PanelClick(int element)
     if (result.triggers >= 0) {
         vrsettings::SetAdaptiveTriggers(result.triggers);
         Log("vr-settings: VrAdaptiveTriggers -> %d from the VR panel\n", vrsettings::AdaptiveTriggers());
+    }
+    if (result.framegen >= 0) {
+        vrsettings::SetFrameGen(result.framegen);
+        Log("vr-settings: XrFrameGen -> %d (%s) from the VR panel\n", vrsettings::FrameGen(), vrsettings::FrameGen() ? "Quality: synthesized frame" : "Quality: repeat");
     }
     if (result.haptics >= 0) {
         vrsettings::SetHapticsStrength(result.haptics);

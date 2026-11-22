@@ -65,6 +65,14 @@ int main(int argc, char** argv)
     CHECK(vrpanel::Click(m, vrpanel::OptHead).aim == 1 && m.aimMode == 1);
     CHECK(vrpanel::Click(m, vrpanel::OptHead).aim == -1);
     CHECK(vrpanel::Click(m, vrpanel::OptGame).aim == 0);
+    // E066 Quality row: Repeat / Synth; no hits or clicks while txfg is not built in; AA buttons still hit themselves.
+    CHECK(hitsItself(vrpanel::AaOff) && hitsItself(vrpanel::AaFxaa) && hitsItself(vrpanel::AaTaa));
+    CHECK(vrpanel::CentreOf(m, vrpanel::FgSynth, cu, cv) && vrpanel::HitElement(m, cu, cv) == vrpanel::None);
+    CHECK(vrpanel::Click(m, vrpanel::FgSynth).framegen == -1 && m.framegen == 0);
+    m.framegenAvailable = true;
+    CHECK(hitsItself(vrpanel::FgRepeat) && hitsItself(vrpanel::FgSynth));
+    CHECK(vrpanel::Click(m, vrpanel::FgSynth).framegen == 1 && m.framegen == 1 && vrpanel::Click(m, vrpanel::FgSynth).framegen == -1);
+    CHECK(vrpanel::Click(m, vrpanel::FgRepeat).framegen == 0 && m.framegen == 0);
     // Foveation row: no hits or clicks while unavailable; Off / Fixed / Eye tracked once available.
     CHECK(vrpanel::CentreOf(m, vrpanel::FovFixed, cu, cv) && vrpanel::HitElement(m, cu, cv) == vrpanel::None);
     CHECK(vrpanel::Click(m, vrpanel::FovFixed).fovea == -1 && m.foveaMode == 0);
@@ -265,6 +273,9 @@ int main(int argc, char** argv)
         CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)) == all);
         CHECK(vrsettings::Valid("VrHaptics", 0) && vrsettings::Valid("VrHaptics", 3) && !vrsettings::Valid("VrHaptics", 4) && !vrsettings::Valid("VrAdaptiveTriggers", 2));
         CHECK(vrsettings::ParseOver(base, "VrHaptics=9\nVrAdaptiveTriggers=0").haptics == 1 && vrsettings::ParseOver(base, "VrAdaptiveTriggers=0").triggers == 0);
+        all.framegen = 1;   // E066
+        CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)) == all && vrsettings::ParseOver(base, "XrFrameGen=2").framegen == 0);
+        CHECK(vrsettings::Valid("XrFrameGen", 1) && !vrsettings::Valid("XrFrameGen", 2));
         all.profile = 1;   // E056: the settings profile survives the round trip; a file without the key reads as profile 0
         CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)).profile == 1 && vrsettings::ParseOver(base, "VrRenderScale=115").profile == 0);
         CHECK(vrsettings::Valid("VrSettingsProfile", 1) && !vrsettings::Valid("VrSettingsProfile", -1));
