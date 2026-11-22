@@ -123,12 +123,12 @@ void IconAt(Graphics& g, int icon, float x, float y, float size, float alpha = 1
 }
 
 // Label with an icon in front (icon -1: none).
-void Label(Graphics& g, const RECT& r, const wchar_t* text, int icon, const Color& c)
+void Label(Graphics& g, const RECT& r, const wchar_t* text, int icon, const Color& c, float size = 30)
 {
     float x = static_cast<float>(r.left);
     const float h = static_cast<float>(r.bottom - r.top);
     if (icon >= 0 && skin.icon[icon]) { IconAt(g, icon, x - 6, r.top + (h - 40) / 2, 40, c.GetValue() == kDimC.GetValue() ? 0.5f : 1.f); x += 42; }
-    Txt(g, text, RectF(x, static_cast<REAL>(r.top), r.right - x, h), 30, false, c, StringAlignmentNear);
+    Txt(g, text, RectF(x, static_cast<REAL>(r.top), r.right - x, h), size, false, c, StringAlignmentNear);
 }
 
 void Btn(Graphics& g, const RECT& r, const wchar_t* name, bool selected, bool hovered, float size = 32, bool disabled = false)
@@ -310,8 +310,8 @@ bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
                 Label(g, kVigLabel, L"Comfort vignette (when moving):", IVignette, kTextC);
                 const wchar_t* vnames[3] = {L"Off", L"Low", L"High"};
                 for (int i = 0; i < 3; ++i) Btn(g, kVig[i].r, vnames[i], VignetteOf(kVig[i].element) == m.vignette, m.hover == kVig[i].element);
-                Label(g, kResLabel, L"Resolution:", IScreen, kTextC);
-                for (int i = 0; i < 6; ++i) { if (vrsettings::RenderScaleChoices[i] == 0) swprintf_s(value, L"Auto"); else swprintf_s(value, L"%d %%", vrsettings::RenderScaleChoices[i]); Btn(g, kRes[i].r, value, vrsettings::RenderScaleChoices[i] == m.scale, m.hover == kRes[i].element, 28); }
+                Label(g, kResLabel, L"Resolution\n(from next start)", IScreen, kTextC, 22);   // E060: the engine keeps the start size
+                for (int i = 0; i < 6; ++i) { const int sc = vrsettings::RenderScaleChoices[i]; if (sc == 0) swprintf_s(value, L"Perform."); else if (sc == vrsettings::RenderScaleQuality) swprintf_s(value, L"Quality"); else swprintf_s(value, L"%d %%", sc); Btn(g, kRes[i].r, value, vrsettings::RenderScaleChoices[i] == m.scale, m.hover == kRes[i].element, 28); }
                 Label(g, kAaLabel, L"Anti-aliasing:", ISharpen, kTextC);
                 Btn(g, kAa[0].r, L"Off", m.aa == 0, m.hover == AaOff, 30);
                 Btn(g, kAa[1].r, L"FXAA", m.aa == 1, m.hover == AaFxaa, 30);

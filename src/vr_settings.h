@@ -72,12 +72,16 @@ void SetTiltMode(int mode);              // clamped to 0..1
 // `RenderScale`, file key `VrRenderScale`. The VR panel offers RenderScaleChoices; window_size applies it live.
 // E051: 0 = Auto (window_size keeps the headset refresh rate: lower by 10 below 90 % of it for 3 s, higher by 5 with
 // headroom for 15 s, 50..100 %). Choices in panel order: Auto, 70, 85, 100, 115, 130.
-constexpr int RenderScaleChoices[6] = {0, 70, 85, 100, 115, 130};
-int RenderScalePercent();                 // 0 = Auto
+// E060: 0 = Performance (the former Auto: full headset rate, start size VrAutoStartScale), 1 = Quality (half the headset
+// rate, start size VrQualityScale; xr_screen repeats each submitted frame for the next display period). Both, like every
+// size choice, take effect at the next start (E059: the engine keeps the start size).
+constexpr int RenderScaleQuality = 1;
+constexpr int RenderScaleChoices[6] = {0, RenderScaleQuality, 80, 90, 100, 110};   // E060: start sizes >= ~3200 px (120 %+) blocked START from the menu (L2 + L3 e60-plainq130)
+int RenderScalePercent();                 // 0 = Performance (Auto), 1 = Quality
 // E052 own anti-aliasing on the eye images (src/eye_aa.cpp): 0 off, 1 FXAA. INI/file `VrAntiAliasing`.
 int AntiAliasing();
 void SetAntiAliasing(int mode);
-void SetRenderScalePercent(int percent); // 0 (Auto) or clamped to 25..200
+void SetRenderScalePercent(int percent); // 0 (Performance), 1 (Quality) or clamped to 25..200
 
 // ---- D032 persistence ----
 struct Values {

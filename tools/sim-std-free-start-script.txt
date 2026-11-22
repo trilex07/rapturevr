@@ -1,0 +1,14 @@
+# E060: std script for runs that start in free pace (menu at 90 Hz); turbo from the scene start as in the std script
+0 pace turbo
+40 pace free
+44 raw 768 only
+45 capture tag static
+46 capture next 24
+50 capture tag yaw
+51 head to 0 1.6 0 6 0 0 3000
+51.5 capture next 24
+56 raw off
+57 capture size 1336 1364
+57.5 capture tag full
+58 shot full
+60 head to 0 1.6 0 0 0 0 500

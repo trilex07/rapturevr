@@ -88,6 +88,11 @@ struct State {
     // Per-report-window cost of each XR step, in ms: sum and maximum. [5] is the game's own time between two Submit calls.
     double stepSum[6]{}, stepMax[6]{};
     LARGE_INTEGER prevMark{}; unsigned late12{}, late20{};   // E059: submit-to-submit intervals over 12.5 / 20 ms
+    // E060 Quality mode: every submitted frame is submitted again (same layers, same images) for the next display period,
+    // so new eye images arrive exactly every second period. gapHist: display periods between frames with NEW images
+    // (from predictedDisplayTime, projection frames only), [0] = 1, [1] = 2, [2] = 3, [3] = 4+; repeats = repeat submissions.
+    bool halfRate{}; XrTime lastNewDisplay{}; unsigned gapHist[4]{}, repeats{}, repeatFails{};
+    LARGE_INTEGER lastNewWall{}; unsigned wallHist[4]{};   // wall clock between new images: <16.7, <27.8, <38.9, more ms
     unsigned stepFrames{};
     LARGE_INTEGER lastSubmitEnd{};
     // E041: what each XR frame showed. 0 projection layer (head-tracked eyes), 1 cinema screen with an engine stereo
@@ -181,6 +186,9 @@ void Cleanup()
 bool Initialise(ID3D11Device* device, UINT width, UINT height)
 {
     state.thread = GetCurrentThreadId();
+    // E060: Quality = half the headset rate for this session (the panel choice applies at the next start, like the size).
+    state.halfRate = vrsettings::RenderScalePercent()==vrsettings::RenderScaleQuality;
+    if (state.halfRate) Log("xr-pace: Quality mode: each frame is shown for two display periods (half rate, E060)\n");
     // App-local loader deployed by receipt, never a path from the working dir.
     wchar_t executable[MAX_PATH]{}; GetModuleFileNameW(nullptr, executable, MAX_PATH);
     const auto loaderPath = std::filesystem::path(executable).parent_path() / L"openxr_loader.dll";
@@ -551,7 +559,36 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         if (end.layers!=all.data()) { for (uint32_t i=0;i<end.layerCount;++i) all[i]=end.layers[i]; end.layers=all.data(); }
         all[end.layerCount++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&iconLayer);
     }
-    if (Ok(state.EndFrame(state.session,&end),"end frame") && copied) ++state.submitted; else ++state.skipped;
+    const bool endOk=Ok(state.EndFrame(state.session,&end),"end frame");
+    if (endOk && copied) ++state.submitted; else ++state.skipped;
+    if (endOk && copied && projectionHeader) {   // E060: display periods between new images (gameplay frames)
+        const XrTime p=frame.predictedDisplayPeriod;
+        if (state.lastNewDisplay && p>0 && frame.predictedDisplayTime-state.lastNewDisplay<p*30) {
+            const long long gap=(frame.predictedDisplayTime-state.lastNewDisplay+p/2)/p;
+            ++state.gapHist[gap<=1?0:gap==2?1:gap==3?2:3];
+        }
+        state.lastNewDisplay=frame.predictedDisplayTime;
+        LARGE_INTEGER nowWall{}; QueryPerformanceCounter(&nowWall);
+        if (state.lastNewWall.QuadPart) {
+            const double ms=(nowWall.QuadPart-state.lastNewWall.QuadPart)*1000.0/frequency.QuadPart;
+            if (ms<1000.0) ++state.wallHist[ms<16.7?0:ms<27.8?1:ms<38.9?2:3];
+        }
+        state.lastNewWall=nowWall;
+    }
+    if (state.halfRate && endOk && copied && projectionHeader) {   // gameplay only: menus/cinema screen stay at full rate
+        // E060 Quality: the same layers (poses unchanged, swapchain images not re-acquired = the images just released)
+        // once more for the next display period. SteamVR reprojects them to the head pose of that period; the game's
+        // next frame starts after this wait, so its new images land two periods after these. Not AFR: both eyes
+        // still come from one engine frame.
+        XrFrameWaitInfo wait2{XR_TYPE_FRAME_WAIT_INFO}; XrFrameState frame2{XR_TYPE_FRAME_STATE};
+        XrFrameBeginInfo begin2{XR_TYPE_FRAME_BEGIN_INFO};
+        if (Ok(state.WaitFrame(state.session,&wait2,&frame2),"wait frame (repeat)") && Ok(state.BeginFrame(state.session,&begin2),"begin frame (repeat)")) {
+            state.period.store(frame2.predictedDisplayPeriod);
+            state.lastDisplay.store(frame2.predictedDisplayTime);
+            end.displayTime=frame2.predictedDisplayTime;
+            if (Ok(state.EndFrame(state.session,&end),"end frame (repeat)")) ++state.repeats; else ++state.repeatFails;
+        } else ++state.repeatFails;
+    }
     step(4);
     gpuprof::Stamp(context,gpuprof::AfterSubmit);
     state.lastSubmitEnd=mark;
@@ -576,6 +613,12 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             state.classFrames[2],state.classFrames[3],state.monoFrames,vrcam::CutsceneActive()?1:0);
         for (auto& count:state.classFrames) count=0;
         state.monoFrames=0;
+        Log("xr-pace: %s new-image display gaps 1=%u 2=%u 3=%u 4+=%u periods, wall ~11/22/33/44+ ms %u/%u/%u/%u; repeats=%u repeatFails=%u\n",
+            state.halfRate?"Quality (half rate)":"Performance (full rate)",state.gapHist[0],state.gapHist[1],state.gapHist[2],state.gapHist[3],
+            state.wallHist[0],state.wallHist[1],state.wallHist[2],state.wallHist[3],state.repeats,state.repeatFails);
+        for (auto& g:state.gapHist) g=0;
+        for (auto& g:state.wallHist) g=0;
+        state.repeats=state.repeatFails=0;
         if (state.captureAsync) { unsigned st{}, wr{}, dr{}; gfx::StereoCaptureCounts(st,wr,dr); Log("xr-capture: async pairs started=%u read=%u dropped=%u (max %u, every %lu ms)\n",st,wr,dr,state.captureMax,state.captureMs); }
         if (state.captureMs) {
             Log("xr-eyecompare: same/differ/uniform projection=%u/%u/%u screenStereoScene=%u/%u/%u screenFlat2d=%u/%u/%u\n",
@@ -839,6 +882,7 @@ namespace xrdiag {
 void* DesktopCompositorToSkip() { return state.deskShader.load(std::memory_order_relaxed); }
 // E043: the GPU guard compares gameplay frames with the headset rate, not a fixed 90.
 double DisplayHz() { const XrTime p = state.period.load(); return p > 0 ? 1e9 / static_cast<double>(p) : 0.0; }
+double TargetHz() { return state.halfRate ? DisplayHz() / 2.0 : DisplayHz(); }
 }
 
 namespace xrdiag {

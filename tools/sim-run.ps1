@@ -23,7 +23,10 @@ param([Parameter(Mandatory)][ValidatePattern('^[a-z0-9-]+$')][string]$EvidenceNa
       # writes it into game.cfg at start), 'first' = no cache (EyeSizeFirstStart), empty = keep the current cache.
       [string]$EyeSize = '',
       # free = 90 Hz pacing like a headset; turbo = no pacing (frame time = real cost at full GPU clocks).
-      [ValidateSet('free','turbo')][string]$Pace = 'free')
+      [ValidateSet('free','turbo')][string]$Pace = 'free',
+      # E060: 'fx,fy' = park the cursor at this fraction of the game's client area before START (e.g. 0.32,0.10 =
+      # KONTYNUUJ); at eye sizes >= 3208 px the hovered item overrode the keyboard selection. Empty = cursor to (0,0).
+      [string]$StartHover = '')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $gameRoot = 'D:\SteamLibrary\steamapps\common\Rapture'
@@ -57,6 +60,11 @@ public static class SimLaunchInput {
  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
  [DllImport("kernel32.dll")] public static extern ulong GetTickCount64();
+ [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+ [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+ [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+ [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+ [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
 }
 '@
 function Focus-Game {
@@ -83,6 +91,14 @@ function Press-Enter {
         # (KONTYNUUJ) with the simulated left stick, then A. No keyboard Enter here (it could confirm WYJSCIE).
         # e57-sim4: the stick did not move it, A confirmed the hovered item. Keyboard Up x4 (to KONTYNUUJ), then Enter.
         Focus-Game
+        # E060: with eyes >= ~3200 px the hovered item under the cursor overrode the keyboard selection (e60-q120/-f120:
+        # NOWA GRA stayed selected). The scaled left-eye mirror keeps (0,0) in the black margin, away from menu items.
+        if ($StartHover -match '^([\d.]+),([\d.]+)$') {
+            $h = (Get-Process Rapture_Release).MainWindowHandle; $rc = New-Object SimLaunchInput+RECT; $pt = New-Object SimLaunchInput+POINT
+            [SimLaunchInput]::GetClientRect($h, [ref]$rc) | Out-Null; [SimLaunchInput]::ClientToScreen($h, [ref]$pt) | Out-Null
+            [SimLaunchInput]::SetCursorPos([int]($pt.X + [double]$Matches[1] * $rc.Right), [int]($pt.Y + [double]$Matches[2] * $rc.Bottom)) | Out-Null
+        } else { [SimLaunchInput]::SetCursorPos(0, 0) | Out-Null }
+        Start-Sleep -Milliseconds 150
         for ($i = 0; $i -lt 4; ++$i) {
             [SimLaunchInput]::keybd_event(0x26, 0x48, 1, [UIntPtr]::Zero); Start-Sleep -Milliseconds 120
             [SimLaunchInput]::keybd_event(0x26, 0x48, 3, [UIntPtr]::Zero); Start-Sleep -Milliseconds 350

@@ -29,7 +29,7 @@ std::atomic<int> vignette{0};
 std::atomic<int> tiltMode{0};
 std::atomic<int> renderScale{100};
 std::atomic<int> antiAliasing{0};
-int ClampScale(int v) { return v == 0 ? 0 : v < 25 ? 25 : v > 200 ? 200 : v; }   // E051: 0 = Auto
+int ClampScale(int v) { return v == 0 || v == RenderScaleQuality ? v : v < 25 ? 25 : v > 200 ? 200 : v; }   // E051: 0 = Auto; E060: 1 = Quality
 int ClampVignette(int v) { return v < 0 ? 0 : v > 2 ? 2 : v; }
 int ClampSharpen(int v) { return v < -1 ? -1 : v > 100 ? 100 : v; }
 std::mutex fileLock;   // defaults + path + file writes
@@ -120,7 +120,7 @@ bool Valid(const char* key, int v)
     if (!std::strcmp(key, "VrSharpening")) return v >= 0 && v <= 100;
     if (!std::strcmp(key, "VrVignette")) return v >= 0 && v <= 2;
     if (!std::strcmp(key, "VrTiltMode")) return v == 0 || v == 1;
-    if (!std::strcmp(key, "VrRenderScale")) return v == 0 || (v >= 25 && v <= 200);
+    if (!std::strcmp(key, "VrRenderScale")) return v == 0 || v == RenderScaleQuality || (v >= 25 && v <= 200);
     if (!std::strcmp(key, "VrAntiAliasing")) return v == 0 || v == 1;
     if (!std::strcmp(key, "VrSettingsProfile")) return v >= 0 && v <= 1000;
     return false;
@@ -180,7 +180,7 @@ void Load(const std::filesystem::path& ini, std::string* log)
         const double v = _wtof(t);
         d.scale = ClampScale(v >= 0.25 && v <= 2.0 ? static_cast<int>(v * 100 + 0.5) : 100);
         const int iniChoice = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrRenderScale", -1, ini.c_str()));   // E051: 0 = Auto
-        if (iniChoice == 0 || (iniChoice >= 25 && iniChoice <= 200)) d.scale = iniChoice;
+        if (iniChoice == 0 || iniChoice == RenderScaleQuality || (iniChoice >= 25 && iniChoice <= 200)) d.scale = iniChoice;
     }
     d.aa = GetPrivateProfileIntW(L"RaptureVR", L"VrAntiAliasing", 0, ini.c_str()) == 1 ? 1 : 0;
     d.tilt = GetPrivateProfileIntW(L"RaptureVR", L"VrTiltMode", 0, ini.c_str()) == 1 ? 1 : 0;

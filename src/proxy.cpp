@@ -753,7 +753,7 @@ void Diagnose()
                     const bool fovAspect = GetPrivateProfileIntW(L"RaptureVR", L"RenderAspect", 0, ini.c_str()) == 1;
                     const bool canted = GetPrivateProfileIntW(L"RaptureVR", L"VrCameraCanted", 0, ini.c_str()) != 0;
                     winsize::ArmFromRuntime(logPath, scale, &xrdiag::RecommendedEyeSize, fovAspect ? (canted ? &xrdiag::CantedAspect : &xrdiag::CoverAspect) : nullptr,
-                                           &xrdiag::ProjectedFrames, &xrdiag::DisplayHz, &xrdiag::WaitTotals, &xrdiag::EyeImageSize,
+                                           &xrdiag::ProjectedFrames, &xrdiag::TargetHz, &xrdiag::WaitTotals, &xrdiag::EyeImageSize,
                                            GetPrivateProfileIntW(L"RaptureVR", L"EyeSizeAtStart", 0, ini.c_str()) != 0);
                     fprintf(file, "winsize: size from the OpenXR runtime requested (RenderScale=%.2f); applied after XR init\n", scale);
                 }

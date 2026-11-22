@@ -1,6 +1,7 @@
 # E059 stability walk in the run's own pace (turbo = GPU cost per frame), walking forward with a right-stick turn every 12 s and slow
 # head swings (+-30 deg yaw over 2 s); counts frames over budget at headset pacing (gpu-prof over budget, xr-timing intervals).
 2 stick l 0 1
+0 pace turbo
 4.0 head to 0 1.6 0 30 -5 0 2000
 8.0 head to 0 1.6 0 -30 3 0 2000
 9.0 stick r 1 0

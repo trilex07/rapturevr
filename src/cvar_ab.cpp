@@ -122,7 +122,7 @@ bool GpuBehind()
     const unsigned long long frames = xrdiag::ProjectedFrames();
     const double rate = (frames - lastFrames) * 1000.0 / static_cast<double>(now - lastTick);
     lastFrames = frames; lastTick = now;
-    const double hz = xrdiag::DisplayHz();
+    const double hz = xrdiag::TargetHz();   // E060: half rate in the Quality mode
     const double limit = hz > 0 ? guardShare * hz : 0.0;
     if (limit > 0 && rate >= 30.0 && rate < limit) ++slow; else slow = 0;
     if (slow == guardSeconds) Log("spec-guard: %d s below %.1f fps (%.0f %% of %.1f Hz) in gameplay (last %.1f fps)\n", guardSeconds, limit, guardShare * 100, hz, rate);

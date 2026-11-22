@@ -252,6 +252,9 @@ int main(int argc, char** argv)
         all.profile = 1;   // E056: the settings profile survives the round trip; a file without the key reads as profile 0
         CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)).profile == 1 && vrsettings::ParseOver(base, "VrRenderScale=115").profile == 0);
         CHECK(vrsettings::Valid("VrSettingsProfile", 1) && !vrsettings::Valid("VrSettingsProfile", -1));
+        // E060: 0 = Performance, 1 = Quality (half rate) survive a file round trip; 2..24 stay invalid.
+        CHECK(vrsettings::ParseOver(base, "VrRenderScale=1").scale == vrsettings::RenderScaleQuality && vrsettings::ParseOver(base, "VrRenderScale=0").scale == 0);
+        CHECK(vrsettings::Valid("VrRenderScale", 1) && !vrsettings::Valid("VrRenderScale", 2) && !vrsettings::Valid("VrRenderScale", 24));
         CHECK(vrsettings::Valid("VrTurnSpeed", 50) && !vrsettings::Valid("VrTurnSpeed", 40) && !vrsettings::Valid("VrTurnSpeed", 105));
         CHECK(vrsettings::Valid("XrScreenFovDegrees", 20) && !vrsettings::Valid("XrScreenFovDegrees", 91) && !vrsettings::Valid("Nope", 1));
 

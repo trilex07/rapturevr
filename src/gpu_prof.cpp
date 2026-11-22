@@ -30,7 +30,7 @@ struct State {
     double cpuSum[Count]{}, cpuMax[Count]{};
     long cpuN[Count]{};
     long frames{}, lost{}, disjointFrames{};
-    long over10{}, over11{}, intervals{}, intervalOver11{};   // E059
+    long over10{}, over11{}, over22{}, intervals{}, intervalOver11{};   // E059 (over22: E060 Quality budget)
     DWORD lastReport{};
     LARGE_INTEGER qpf{};
 } s;
@@ -84,6 +84,7 @@ void Collect(ID3D11DeviceContext* context)
             Add(Count, whole);             // whole frame on the GPU timeline
             if (whole > 10.0) ++s.over10;   // E059: frames over the 90 Hz budget
             if (whole > 11.1) ++s.over11;
+            if (whole > 22.2) ++s.over22;
         }
         if (ok[SceneStart] && s.havePrevEnd && t[SceneStart] >= s.prevEnd)
             Add(Count + 1, static_cast<double>(t[SceneStart] - s.prevEnd) * toMs);  // gap: previous end -> this scene start
@@ -121,7 +122,7 @@ void Report()
         if (!s.n[i]) continue;
         k += std::snprintf(line + k, sizeof line - k, " %s=%.3f/%.2f", names[i], s.sum[i] / s.n[i], s.max[i]);
     }
-    k += std::snprintf(line + k, sizeof line - k, " | over budget: gpuFrame>10.0=%ld >11.1=%ld sceneToScene>11.1=%ld/%ld", s.over10, s.over11, s.intervalOver11, s.intervals);
+    k += std::snprintf(line + k, sizeof line - k, " | over budget: gpuFrame>10.0=%ld >11.1=%ld >22.2=%ld sceneToScene>11.1=%ld/%ld", s.over10, s.over11, s.over22, s.intervalOver11, s.intervals);
     k += std::snprintf(line + k, sizeof line - k, " | CPU mean/max ms:");
     for (int i = 0; i < Count - 1; ++i) {
         if (!s.cpuN[i]) continue;
@@ -131,7 +132,7 @@ void Report()
     for (auto& v : s.sum) v = 0; for (auto& v : s.max) v = 0; for (auto& v : s.n) v = 0;
     for (auto& v : s.cpuSum) v = 0; for (auto& v : s.cpuMax) v = 0; for (auto& v : s.cpuN) v = 0;
     s.frames = s.lost = s.disjointFrames = 0;
-    s.over10 = s.over11 = s.intervals = s.intervalOver11 = 0;
+    s.over10 = s.over11 = s.over22 = s.intervals = s.intervalOver11 = 0;
 }
 } // namespace
 

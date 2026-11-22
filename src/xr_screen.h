@@ -16,6 +16,8 @@ bool EyeImageSize(unsigned& width, unsigned& height);
 unsigned long long ProjectedFrames();
 // E043: headset refresh rate from the runtime's predictedDisplayPeriod (72/90/120 Hz ...); 0 until the first frame.
 double DisplayHz();
+// E060: the frame rate the mod aims for: DisplayHz, or half of it in the Quality mode (guards and Auto compare to this).
+double TargetHz();
 // E051: total time spent in xrWaitFrame (+ input sync) and frames counted, for the auto resolution (headroom).
 void WaitTotals(unsigned long long& micros, unsigned long long& frames);
 // E050: width/height of the symmetric cover FOV over both eyes (what vrcam renders with VrCameraSymmetricFov=1);

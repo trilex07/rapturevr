@@ -323,8 +323,8 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         Text(dc, L"Comfort vignette (when moving):", kVigLabel, 32, false, kText, kLeft);
         const wchar_t* vnames[3] = {L"Off", L"Low", L"High"};
         for (int i = 0; i < 3; ++i) Button(dc, kVig[i].r, vnames[i], VignetteOf(kVig[i].element) == m.vignette, m.hover == kVig[i].element);
-        Text(dc, L"Resolution:", kResLabel, 32, false, kText, kLeft);
-        for (int i = 0; i < 6; ++i) { if (vrsettings::RenderScaleChoices[i] == 0) swprintf_s(value, L"Auto"); else swprintf_s(value, L"%d %%", vrsettings::RenderScaleChoices[i]); Button(dc, kRes[i].r, value, vrsettings::RenderScaleChoices[i] == m.scale, m.hover == kRes[i].element, 28); }
+        Text(dc, L"Resolution (next start):", kResLabel, 22, false, kText, kLeft);
+        for (int i = 0; i < 6; ++i) { const int sc = vrsettings::RenderScaleChoices[i]; if (sc == 0) swprintf_s(value, L"Perform."); else if (sc == vrsettings::RenderScaleQuality) swprintf_s(value, L"Quality"); else swprintf_s(value, L"%d %%", sc); Button(dc, kRes[i].r, value, vrsettings::RenderScaleChoices[i] == m.scale, m.hover == kRes[i].element, 28); }
         Text(dc, L"Anti-aliasing:", kAaLabel, 32, false, kText, kLeft);
         Button(dc, kAa[0].r, L"Off", m.aa == 0, m.hover == AaOff, 30);
         Button(dc, kAa[1].r, L"FXAA", m.aa == 1, m.hover == AaFxaa, 30);

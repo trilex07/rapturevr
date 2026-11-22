@@ -103,6 +103,8 @@ void SetI(void* var, int v) { using Fn = void(__fastcall*)(void*, int); reinterp
 // -> 10 points lower (min 50); at >= 97 % with >= 3 ms mean xrWaitFrame (GPU/CPU headroom) for 15 s -> 5 points higher
 // (max 100). 6 s hold after every change (the eye images are rebuilt; that hitch must not count).
 int autoScale{85};
+int qualityScale{120};   // E060: VrQualityScale (start size of the half-rate Quality mode)
+int PctFor(int choice) { return choice == 0 ? autoScale : choice == vrsettings::RenderScaleQuality ? qualityScale : choice; }
 ULONGLONG autoHoldUntil{}, autoLastTick{};
 unsigned long long autoLastFrames{}, autoLastWaitUs{}, autoLastWaitN{};
 int autoSlow{}, autoFast{};
@@ -161,8 +163,10 @@ DWORD WINAPI Watch(LPVOID)
             const auto ini = logPath.parent_path() / L"RaptureVR.ini";
             const int startPct = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrAutoStartScale", 85, ini.c_str()));
             if (startPct >= 50 && startPct <= 100) autoScale = startPct;
+            const int q = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrQualityScale", 120, ini.c_str()));
+            if (q >= 50 && q <= 200) qualityScale = q;
         }
-        runtimeScale = (liveScale == 0 ? autoScale : liveScale) / 100.0;
+        runtimeScale = PctFor(liveScale) / 100.0;
         const rsize::Size size = rsize::FromRecommended(recW, recH, runtimeScale, aspect);
         wantW = size.width; wantH = size.height;
         Log("render-size: source=runtime recommended %ux%u per eye, RenderScale=%.2f, aspect %.3f (%s) -> %dx%d (same pixel count x scale^2) after %lu ms\n",
@@ -193,10 +197,10 @@ DWORD WINAPI Watch(LPVOID)
         }
         if (liveRecW && vrsettings::RenderScalePercent() != liveScale && inGameplay) {
             liveScale = vrsettings::RenderScalePercent();
-            const int pct = liveScale == 0 ? autoScale : liveScale;
+            const int pct = PctFor(liveScale);
             const rsize::Size size = rsize::FromRecommended(liveRecW, liveRecH, pct / 100.0, liveAspect);
             wantW = size.width; wantH = size.height; attempts = 0; lastAttempt = 0; autoHoldUntil = GetTickCount64() + 6000;
-            Log("render-size: VR panel resolution %s %d %% -> %dx%d\n", liveScale == 0 ? "Auto, starting at" : "", pct, wantW, wantH);
+            Log("render-size: VR panel resolution %s %d %% -> %dx%d\n", liveScale == 0 ? "Performance, starting at" : liveScale == vrsettings::RenderScaleQuality ? "Quality (half rate)" : "", pct, wantW, wantH);
             if (saveForNextStart) { gamecfg::SaveEyeSize(wantW, wantH); Log("eye-size: %dx%d saved for the next start (in-session size changes are rebuilt to the start size, E059)\n", wantW, wantH); }
         }
         if (liveRecW && liveScale == 0) AutoStep();
