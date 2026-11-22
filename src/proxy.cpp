@@ -206,6 +206,9 @@ DWORD WINAPI EarlyStereoThread(LPVOID)
                 }
             }
             gamecfg::Apply(log, eyeW, eyeH);
+            // E062: create the window at the eye size (Windows clamps a captioned window to the screen's track height).
+            if (eyeW > 0 && eyeH > 0 && GetPrivateProfileIntW(L"RaptureVR", L"WindowEarlyMaxTrack", 0, ini.c_str()))
+                winsize::ArmEarlyMaxTrack(log, eyeW, eyeH, mainThreadId);
         }
         if (!GetPrivateProfileIntW(L"RaptureVR", L"StereoEarlyWrite", 0, ini.c_str())) return 0;
         const int values[3] = {
@@ -757,6 +760,7 @@ void Diagnose()
                     // E050: RenderAspect=1 -> the rendered FOV aspect (square pixels); 0 / absent -> 16:9 (D019).
                     const bool fovAspect = GetPrivateProfileIntW(L"RaptureVR", L"RenderAspect", 0, ini.c_str()) == 1;
                     const bool canted = GetPrivateProfileIntW(L"RaptureVR", L"VrCameraCanted", 0, ini.c_str()) != 0;
+                    winsize::SetPaceQuery(&xrdiag::PaceTotals);   // E062
                     winsize::ArmFromRuntime(logPath, scale, &xrdiag::RecommendedEyeSize, fovAspect ? (canted ? &xrdiag::CantedAspect : &xrdiag::CoverAspect) : nullptr,
                                            &xrdiag::ProjectedFrames, &xrdiag::TargetHz, &xrdiag::WaitTotals, &xrdiag::EyeImageSize,
                                            GetPrivateProfileIntW(L"RaptureVR", L"EyeSizeAtStart", 0, ini.c_str()) != 0);

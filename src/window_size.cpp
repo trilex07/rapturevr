@@ -2,6 +2,8 @@
 #include "window_size.h"
 #include "render_size.h"
 #include "game_cfg.h"
+#include "menu_pointer.h"
+#include "res_adapt.h"
 #include <windows.h>
 #include <atomic>
 #include <cstdarg>
@@ -28,6 +30,8 @@ double liveAspect{16.0 / 9.0};
 int liveScale{100};
 double runtimeScale{1.0};
 HWND window{};
+HWND earlyWindow{};                 // E062: window subclassed at creation (early max-track)
+std::atomic<long> createCalls{0};   // E062: CreateWindowEx calls seen by the import hook
 WNDPROC originalProc{};
 std::atomic<long> minMaxCalls{0}, sizeMessages{0};
 std::atomic<long> lastSizeW{0}, lastSizeH{0};
@@ -54,6 +58,7 @@ void OuterFor(int w, int h, int& ow, int& oh)
 
 LRESULT CALLBACK Proc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
+    menuptr::ParkMouseMessage(hwnd, message, lParam);   // E062 (no-op unless MenuCursorPark and the window is oversized)
     const LRESULT result = CallWindowProcW(originalProc, hwnd, message, wParam, lParam);
     if (message == WM_GETMINMAXINFO) {
         auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
@@ -105,6 +110,91 @@ void SetI(void* var, int v) { using Fn = void(__fastcall*)(void*, int); reinterp
 int autoScale{85};
 int qualityScale{120};   // E060: VrQualityScale (start size of the half-rate Quality mode)
 int PctFor(int choice) { return choice == 0 ? autoScale : choice == vrsettings::RenderScaleQuality ? qualityScale : choice; }
+
+// E062 res-adapt (res_adapt.h): the start size of Performance and Quality follows the user's GPU. Each 10 s window of
+// running gameplay (>= 80 % of the mode's target frames) counts; it is late when > 2 % of its new eye images came late.
+// Decisions (logged "res-adapt:") change res-adapt.txt and eye-size.txt for the NEXT start only; one per session.
+void (*paceQuery)(unsigned long long&, unsigned long long&){};
+resadapt::State adaptState;
+resadapt::Limits perfLimits{70, 100, 10, 10, 2, 5}, qualityLimits{100, 150, 10, 10, 2, 5};
+bool adaptOn{true}, adaptDecided{};
+int adaptMode{-1};   // 0 Performance, 1 Quality (the start mode); fixed panel sizes do not adapt
+resadapt::Session adaptSession;
+unsigned long long aLastNew{}, aLastLate{}, aLastFrames{};
+ULONGLONG aLastTick{};
+void SaveAdapt(int scale)
+{
+    gamecfg::SaveResAdaptText(resadapt::Format(adaptState));
+    const rsize::Size size = rsize::FromRecommended(liveRecW, liveRecH, scale / 100.0, liveAspect);
+    if (size.width > 0) gamecfg::SaveEyeSize(size.width, size.height);
+}
+void AdaptStep()
+{
+    if (!adaptOn || adaptDecided || adaptMode < 0 || !paceQuery || !framesQuery || !hzQuery || !saveForNextStart) return;
+    const ULONGLONG now = GetTickCount64();
+    if (aLastTick && now - aLastTick < 10000) return;
+    {   // Only a session that really runs at the mode's size is evidence for it (first start after a mode change: the
+        // engine still has the previous size). 16 px tolerance (SteamVR's recommendation can move the rounding).
+        unsigned ew{}, eh{};
+        if (!eyeQuery || !eyeQuery(ew, eh)) return;
+        const int dw = static_cast<int>(ew) - wantW, dh = static_cast<int>(eh) - wantH;
+        if (dw < -16 || dw > 16 || dh < -16 || dh > 16) {
+            adaptDecided = true;
+            Log("res-adapt: eye images %ux%u are not this mode's size %dx%d (applies at the next start); no decision this session\n", ew, eh, wantW, wantH);
+            return;
+        }
+    }
+    unsigned long long n{}, late{};
+    paceQuery(n, late);
+    const unsigned long long frames = framesQuery();
+    if (aLastTick) {
+        const double secs = (now - aLastTick) / 1000.0, hz = hzQuery();   // TargetHz: half in Quality
+        const unsigned long long dn = n - aLastNew, dl = late - aLastLate, df = frames - aLastFrames;
+        if (hz > 0 && df >= 0.8 * hz * secs && dn > 0) {
+            const bool bad = dl * 50 > dn;   // > 2 % of the new images late
+            ++adaptSession.windows; adaptSession.images += dn; adaptSession.late += dl;
+            if (bad) ++adaptSession.lateWindows;
+            if (bad || adaptSession.windows % 6 == 1)
+                Log("res-adapt: %s %d %%: window %d: %llu new images, %llu late%s; late windows %d, late images %.2f %% so far\n",
+                    adaptMode ? "Quality" : "Performance", PctFor(liveScale), adaptSession.windows, dn, dl, bad ? " LATE" : "",
+                    adaptSession.lateWindows, adaptSession.images ? 100.0 * adaptSession.late / adaptSession.images : 0.0);
+        }
+    }
+    aLastTick = now; aLastNew = n; aLastLate = late; aLastFrames = frames;
+    resadapt::ModeState& cur = adaptMode ? adaptState.quality : adaptState.perf;
+    const resadapt::Limits& lim = adaptMode ? qualityLimits : perfLimits;
+    resadapt::ModeState now0 = cur; now0.scale = PctFor(liveScale);
+    const resadapt::Decision d = resadapt::Decide(now0, adaptSession, lim);
+    using resadapt::Kind;
+    if (d.kind == Kind::None) return;
+    adaptDecided = true;
+    const char* mode = adaptMode ? "Quality" : "Performance";
+    const double latePct = adaptSession.images ? 100.0 * adaptSession.late / adaptSession.images : 0.0;
+    cur = d.next;
+    switch (d.kind) {
+    case Kind::Down:
+        Log("res-adapt: %s %d %% too slow (%d of %d windows late, %.2f %% late images) -> next start %d %%\n", mode, now0.scale,
+            adaptSession.lateWindows, adaptSession.windows, latePct, d.next.scale);
+        break;
+    case Kind::AtFloor:
+        Log("res-adapt: %s %d %% too slow (%d of %d windows late) but at the floor %d %%; nothing lower\n", mode, now0.scale,
+            adaptSession.lateWindows, adaptSession.windows, lim.min);
+        break;
+    case Kind::Up:
+        Log("res-adapt: %s %d %% held the rate (%d windows, %.2f %% late images); good sessions reached -> next start %d %% (probe)\n",
+            mode, now0.scale, adaptSession.windows, latePct, d.next.scale);
+        break;
+    case Kind::Blocked:
+        Log("res-adapt: %s %d %% good session (%d windows, %.2f %% late); %d %% missed before, retry after %d good sessions (%d so far)\n",
+            mode, now0.scale, adaptSession.windows, latePct, now0.scale + lim.upStep, lim.retryAfter, d.next.sinceFail);
+        break;
+    default:
+        Log("res-adapt: %s %d %% good session %d of %d (%d windows, %.2f %% late images)%s\n", mode, now0.scale, d.next.good, lim.goodNeeded,
+            adaptSession.windows, latePct, now0.scale >= lim.max ? "; at the maximum" : "");
+        break;
+    }
+    SaveAdapt(d.next.scale);
+}
 ULONGLONG autoHoldUntil{}, autoLastTick{};
 unsigned long long autoLastFrames{}, autoLastWaitUs{}, autoLastWaitN{};
 int autoSlow{}, autoFast{};
@@ -142,6 +232,15 @@ DWORD WINAPI Watch(LPVOID)
     for (int i = 0; i < 600 && !f.best; ++i) { Sleep(500); EnumWindows(EnumProc, reinterpret_cast<LPARAM>(&f)); }
     if (!f.best) { Log("winsize: game window never appeared\n"); return 0; }
     window = f.best;
+    {   // E062: park the real cursor while the window extends past the desktop (needs the GetCursorPos import hook)
+        const auto ini = logPath.parent_path() / L"RaptureVR.ini";
+        if (GetPrivateProfileIntW(L"RaptureVR", L"MenuCursorPark", 1, ini.c_str())) {
+            const bool hooked = menuptr::Arm(logPath);
+            menuptr::SetWindow(window);
+            menuptr::EnablePark(hooked);
+            Log("winsize: menu cursor park %s (MenuCursorPark=1)\n", hooked ? "on" : "refused (GetCursorPos hook unavailable)");
+        }
+    }
     if (runtimeQuery) {
         // The XR instance/system exist only after the first stereo Present (xr_screen), i.e. after the engine has
         // created its renderer at the game.cfg size; the size is therefore applied as a resize (D030).
@@ -165,6 +264,25 @@ DWORD WINAPI Watch(LPVOID)
             if (startPct >= 50 && startPct <= 100) autoScale = startPct;
             const int q = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrQualityScale", 120, ini.c_str()));
             if (q >= 50 && q <= 200) qualityScale = q;
+            // E062 res-adapt: limits from the INI, saved scales from res-adapt.txt (same profile rule as eye-size.txt).
+            auto rd = [&](const wchar_t* key, int def) { return static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", key, def, ini.c_str())); };
+            adaptOn = rd(L"ResAdapt", 1) != 0;
+            perfLimits = {rd(L"ResAdaptPerfMin", 70), rd(L"ResAdaptPerfMax", 100), rd(L"ResAdaptUpStep", 10), rd(L"ResAdaptDownStep", 10),
+                          rd(L"ResAdaptGoodSessions", 2), rd(L"ResAdaptRetryAfter", 5)};
+            qualityLimits = perfLimits;
+            qualityLimits.min = rd(L"ResAdaptQualityMin", 100); qualityLimits.max = rd(L"ResAdaptQualityMax", 150);
+            if (adaptOn) {
+                adaptState = resadapt::Parse(gamecfg::LoadResAdaptText());
+                if (adaptState.profile < gamecfg::EyeSizeCacheProfile()) adaptState = resadapt::State{};
+                adaptState.profile = gamecfg::EyeSizeCacheProfile();
+                autoScale = resadapt::StartScale(adaptState.perf, autoScale, perfLimits);
+                qualityScale = resadapt::StartScale(adaptState.quality, qualityScale, qualityLimits);
+                adaptState.perf.scale = autoScale; adaptState.quality.scale = qualityScale;
+                adaptMode = liveScale == 0 ? 0 : liveScale == vrsettings::RenderScaleQuality ? 1 : -1;
+            }
+            Log("res-adapt: %s; start Performance %d %% (%d..%d), Quality %d %% (%d..%d); this start: %s\n", adaptOn ? "on" : "off (ResAdapt=0)",
+                autoScale, perfLimits.min, perfLimits.max, qualityScale, qualityLimits.min, qualityLimits.max,
+                liveScale == 0 ? "Performance" : liveScale == vrsettings::RenderScaleQuality ? "Quality" : "fixed size (no adapt)");
         }
         runtimeScale = PctFor(liveScale) / 100.0;
         const rsize::Size size = rsize::FromRecommended(recW, recH, runtimeScale, aspect);
@@ -176,6 +294,7 @@ DWORD WINAPI Watch(LPVOID)
     originalProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Proc)));
     RECT rc{};
     GetClientRect(window, &rc);
+    Log("winsize: window thread %lu, early max-track subclass %s, CreateWindowEx calls seen %ld\n", GetWindowThreadProcessId(window, nullptr), earlyWindow == window ? "on this window" : earlyWindow ? "on another window" : "none", createCalls.load());
     Log("winsize: window %p client %ldx%ld; allowing %dx%d (subclassed=%d)\n", window, rc.right, rc.bottom, wantW, wantH, originalProc != nullptr);
     int lastCw = -1, lastCh = -1, lastVw = -1, lastVh = -1, attempts = 0;
     DWORD lastAttempt = GetTickCount();
@@ -197,6 +316,7 @@ DWORD WINAPI Watch(LPVOID)
         }
         if (liveRecW && vrsettings::RenderScalePercent() != liveScale && inGameplay) {
             liveScale = vrsettings::RenderScalePercent();
+            adaptDecided = true;   // E062: this session's windows belong to the start mode/size; no decision after a change
             const int pct = PctFor(liveScale);
             const rsize::Size size = rsize::FromRecommended(liveRecW, liveRecH, pct / 100.0, liveAspect);
             wantW = size.width; wantH = size.height; attempts = 0; lastAttempt = 0; autoHoldUntil = GetTickCount64() + 6000;
@@ -204,6 +324,7 @@ DWORD WINAPI Watch(LPVOID)
             if (saveForNextStart) { gamecfg::SaveEyeSize(wantW, wantH); Log("eye-size: %dx%d saved for the next start (in-session size changes are rebuilt to the start size, E059)\n", wantW, wantH); }
         }
         if (liveRecW && liveScale == 0) AutoStep();
+        if (liveRecW) AdaptStep();
         GetClientRect(window, &rc);
         void* vw = CVar("r_Width");
         void* vh = CVar("r_Height");
@@ -247,6 +368,118 @@ DWORD WINAPI Watch(LPVOID)
         }
     }
 }
+}
+
+namespace {
+// E062 early max-track hook (see window_size.h).
+int earlyW{}, earlyH{};
+HHOOK earlyHook{};
+WNDPROC earlyOriginal{};
+std::atomic<long> earlyMinMax{0};
+std::filesystem::path earlyLog;
+LRESULT CALLBACK EarlyProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    const LRESULT result = CallWindowProcW(earlyOriginal, hwnd, message, wParam, lParam);
+    if (message == WM_GETMINMAXINFO && earlyW > 0) {
+        RECT r{0, 0, earlyW, earlyH};
+        AdjustWindowRectEx(&r, static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE)), FALSE, static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE)));
+        // Style bits may not be set yet during creation: one caption + thick frame of slack.
+        const LONG ow = r.right - r.left + 32, oh = r.bottom - r.top + 64;
+        auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
+        if (info->ptMaxTrackSize.x < ow) info->ptMaxTrackSize.x = ow;
+        if (info->ptMaxTrackSize.y < oh) info->ptMaxTrackSize.y = oh;
+        if (info->ptMaxSize.x < ow) info->ptMaxSize.x = ow;
+        if (info->ptMaxSize.y < oh) info->ptMaxSize.y = oh;
+        ++earlyMinMax;
+        return 0;
+    }
+    return result;
+}
+LRESULT CALLBACK EarlyCbt(int code, WPARAM wParam, LPARAM lParam)
+{
+    if (code == HCBT_CREATEWND && !earlyWindow) {
+        const auto* create = reinterpret_cast<CBT_CREATEWNDW*>(lParam)->lpcs;
+        const HWND hwnd = reinterpret_cast<HWND>(wParam);
+        if (create && !(create->style & WS_CHILD) && !create->hwndParent && create->cx >= 640) {
+            earlyWindow = hwnd;
+            earlyOriginal = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(EarlyProc)));
+            FILE* file{};
+            if (!_wfopen_s(&file, earlyLog.c_str(), L"a") && file) {
+                fprintf(file, "winsize: early max-track: window %p created %dx%d style 0x%08lX thread %lu, subclassed=%d (track size raised for %dx%d client)\n",
+                        static_cast<void*>(hwnd), create->cx, create->cy, static_cast<unsigned long>(create->style), GetCurrentThreadId(),
+                        earlyOriginal != nullptr, earlyW, earlyH);
+                fclose(file);
+            }
+        }
+    }
+    return CallNextHookEx(earlyHook, code, wParam, lParam);
+}
+}
+
+void SetPaceQuery(void (*query)(unsigned long long&, unsigned long long&)) { paceQuery = query; }
+
+namespace {
+// e62-q130a: a CBT hook on the initial thread never saw the window (another thread creates it). The exe's imports of
+// CreateWindowExW/A are swapped instead (verified original address, as menu_pointer does for GetCursorPos); the wrapper
+// puts the CBT hook on the thread that is creating a window, for the duration of the call only.
+using CreateWFn = HWND(WINAPI*)(DWORD, LPCWSTR, LPCWSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+using CreateAFn = HWND(WINAPI*)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+CreateWFn realCreateW{};
+CreateAFn realCreateA{};
+HHOOK HookThisThread() { ++createCalls; return earlyWindow ? nullptr : SetWindowsHookExW(WH_CBT, EarlyCbt, nullptr, GetCurrentThreadId()); }
+HWND WINAPI HookCreateW(DWORD ex, LPCWSTR cls, LPCWSTR name, DWORD style, int x, int y, int w, int h, HWND parent, HMENU menu, HINSTANCE inst, LPVOID param)
+{
+    const HHOOK hook = HookThisThread();
+    if (hook) earlyHook = hook;
+    const HWND r = realCreateW(ex, cls, name, style, x, y, w, h, parent, menu, inst, param);
+    if (hook) UnhookWindowsHookEx(hook);
+    return r;
+}
+HWND WINAPI HookCreateA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style, int x, int y, int w, int h, HWND parent, HMENU menu, HINSTANCE inst, LPVOID param)
+{
+    const HHOOK hook = HookThisThread();
+    if (hook) earlyHook = hook;
+    const HWND r = realCreateA(ex, cls, name, style, x, y, w, h, parent, menu, inst, param);
+    if (hook) UnhookWindowsHookEx(hook);
+    return r;
+}
+bool Swap(const char* name, void* real, void* hook)
+{
+    void** slot = menuptr::FindImportSlot(GetModuleHandleW(nullptr), "user32.dll", name, real);
+    if (!slot) return false;
+    DWORD old{};
+    if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) return false;
+    const bool ok = InterlockedCompareExchangePointer(slot, hook, real) == real;
+    VirtualProtect(slot, sizeof(void*), old, &old);
+    return ok;
+}
+DWORD WINAPI EarlyImportThread(LPVOID)
+{
+    // The import table is usable once the game's protection has unpacked it; poll briefly until the slots verify.
+    bool w = false, a = false;
+    const DWORD start = GetTickCount();
+    while (!(w && a) && GetTickCount() - start < 60000 && !earlyWindow) {
+        if (!w) w = Swap("CreateWindowExW", reinterpret_cast<void*>(realCreateW), reinterpret_cast<void*>(&HookCreateW));
+        if (!a) a = Swap("CreateWindowExA", reinterpret_cast<void*>(realCreateA), reinterpret_cast<void*>(&HookCreateA));
+        if (w || a) { if (GetTickCount() - start > 50) break; }   // one found; give the other 50 ms
+        Sleep(1);
+    }
+    Log("winsize: early max-track for %dx%d: exe imports CreateWindowExW %s, CreateWindowExA %s after %lu ms\n", earlyW, earlyH,
+        w ? "hooked" : "not found", a ? "hooked" : "not found", GetTickCount() - start);
+    return 0;
+}
+}
+
+bool ArmEarlyMaxTrack(const std::filesystem::path& log, int width, int height, unsigned long)
+{
+    earlyLog = log; logPath = log; earlyW = width; earlyH = height;
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (!user32) user32 = LoadLibraryW(L"user32.dll");
+    realCreateW = user32 ? reinterpret_cast<CreateWFn>(GetProcAddress(user32, "CreateWindowExW")) : nullptr;
+    realCreateA = user32 ? reinterpret_cast<CreateAFn>(GetProcAddress(user32, "CreateWindowExA")) : nullptr;
+    if (!realCreateW || !realCreateA) { Log("winsize: early max-track: user32 CreateWindowEx missing; refused\n"); return false; }
+    if (HANDLE t = CreateThread(nullptr, 0, EarlyImportThread, nullptr, 0, nullptr)) { CloseHandle(t); return true; }
+    return false;
 }
 
 void Arm(const std::filesystem::path& log, int width, int height)

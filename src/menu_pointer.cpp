@@ -16,6 +16,8 @@ std::atomic<long> clientX{0}, clientY{0};
 using GetCursorPosFn = BOOL(WINAPI*)(LPPOINT);
 GetCursorPosFn realGetCursorPos{};
 void** slot{};
+std::atomic<bool> park{false};
+std::atomic<long> parks{0};
 long moves{}, clicks{};
 
 void Log(const char* format, ...)
@@ -29,12 +31,36 @@ void Log(const char* format, ...)
     fclose(file);
 }
 
+bool Oversized(HWND w, RECT& wr)
+{
+    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    return GetWindowRect(w, &wr) && (wr.left < vx || wr.top < vy || wr.right > vx + vw || wr.bottom > vy + vh);
+}
+std::atomic<long> cursorCalls{0};
 BOOL WINAPI HookGetCursorPos(LPPOINT point)
 {
     const HWND w = window.load();
+    if (cursorCalls.fetch_add(1) < 3) {   // E062 diagnostic: who reads the cursor, and where it is
+        POINT real{}; realGetCursorPos(&real); RECT wr{}; GetWindowRect(w, &wr);
+        Log("menu-pointer: GetCursorPos call %ld: real (%ld,%ld), window rect (%ld,%ld)-(%ld,%ld), laser active=%d park=%d\n",
+            cursorCalls.load(), real.x, real.y, wr.left, wr.top, wr.right, wr.bottom, active.load() ? 1 : 0, park.load() ? 1 : 0);
+    }
     if (active.load() && w && point) {
         POINT p{clientX.load(), clientY.load()};
         if (ClientToScreen(w, &p)) { *point = p; return TRUE; }
+    }
+    if (park.load() && w && point) {   // E062: window larger than the desktop -> the real cursor maps onto a menu item
+        RECT wr{};
+        if (Oversized(w, wr)) {
+            POINT p{0, 0};
+            if (ClientToScreen(w, &p)) {
+                if (parks.fetch_add(1) == 0)
+                    Log("menu-pointer: window %ldx%ld at (%ld,%ld) extends past the desktop: real cursor answered as client (0,0) while the laser is off the menu (E062)\n",
+                        wr.right - wr.left, wr.bottom - wr.top, wr.left, wr.top);
+                *point = p; return TRUE;
+            }
+        }
     }
     return realGetCursorPos(point);
 }
@@ -143,6 +169,7 @@ void** FindImportSlot(HMODULE module, const char* dll, const char* function, voi
 
 bool Arm(const std::filesystem::path& log)
 {
+    if (slot) return true;   // E062: armed by the laser or by the cursor park, once
     logPath = log;
     HMODULE user32 = GetModuleHandleW(L"user32.dll");
     realGetCursorPos = user32 ? reinterpret_cast<GetCursorPosFn>(GetProcAddress(user32, "GetCursorPos")) : nullptr;
@@ -213,4 +240,18 @@ void Release()
 }
 
 bool Active() { return active.load(); }
+void EnablePark(bool on) { park.store(on); }
+std::atomic<long> moveMsgs{0}, parkedMsgs{0};
+bool ParkMouseMessage(HWND hwnd, UINT message, LPARAM& lParam)
+{
+    if (message != WM_MOUSEMOVE && message != WM_LBUTTONDOWN && message != WM_LBUTTONUP) return false;
+    const long n = moveMsgs.fetch_add(1);
+    RECT wr{};
+    const bool parkIt = park.load() && !active.load() && Oversized(hwnd, wr);
+    if (n < 5) Log("menu-pointer: mouse message 0x%X at client (%d,%d)%s\n", message, static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)), parkIt ? " -> parked at (0,0)" : "");
+    if (!parkIt) return false;
+    if (parkedMsgs.fetch_add(1) == 0) Log("menu-pointer: window larger than the desktop: real mouse messages parked at client (0,0) while the laser is off the menu (E062)\n");
+    lParam = 0;
+    return true;
+}
 }

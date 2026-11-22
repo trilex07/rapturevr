@@ -23,6 +23,14 @@ void Point(float u, float v);
 void Button(bool down);
 void Release();
 bool Active();
+// E062: while the laser does not point at the menu, answer GetCursorPos with the client's top-left corner (the
+// menu's black margin) whenever the game window extends past the virtual screen. Cause of the >= 120 % START block
+// (L2 e62-q130*): the window is larger than the desktop, so the real cursor can only sit inside the visible part
+// of it, which maps to the middle of the menu (NOWA GRA); the hovered item overrides the keyboard/pad selection.
+void EnablePark(bool on);
+// E062: called from the game window's subclass (window_size) for real mouse messages; rewrites lParam to client (0,0)
+// under the same condition as the GetCursorPos park. Returns true when it did.
+bool ParkMouseMessage(HWND hwnd, UINT message, LPARAM& lParam);
 // Test hook (no game): the slot search on an arbitrary module's import table. Returns the slot or nullptr.
 void** FindImportSlot(HMODULE module, const char* dll, const char* function, void* expected);
 }

@@ -76,7 +76,7 @@ void SetTiltMode(int mode);              // clamped to 0..1
 // rate, start size VrQualityScale; xr_screen repeats each submitted frame for the next display period). Both, like every
 // size choice, take effect at the next start (E059: the engine keeps the start size).
 constexpr int RenderScaleQuality = 1;
-constexpr int RenderScaleChoices[6] = {0, RenderScaleQuality, 80, 90, 100, 110};   // E060: start sizes >= ~3200 px (120 %+) blocked START from the menu (L2 + L3 e60-plainq130)
+constexpr int RenderScaleChoices[6] = {0, RenderScaleQuality, 80, 100, 120, 140};   // E062: 120 %+ start works again (menu cursor park); fixed sizes run at the full headset rate
 int RenderScalePercent();                 // 0 = Performance (Auto), 1 = Quality
 // E052 own anti-aliasing on the eye images (src/eye_aa.cpp): 0 off, 1 FXAA. INI/file `VrAntiAliasing`.
 int AntiAliasing();

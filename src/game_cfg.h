@@ -28,4 +28,9 @@ bool LoadEyeSize(int& w, int& h);
 void SetEyeSizeCacheProfile(int profile);
 int CacheProfileOf(const std::string& text);
 void SaveEyeSize(int w, int h);
+// E062: res-adapt state file (%LOCALAPPDATA%\RaptureVR\res-adapt.txt, format in res_adapt.h). Empty = none.
+std::string LoadResAdaptText();
+void SaveResAdaptText(const std::string& text);
+// The EyeSizeCacheProfile set by the proxy (res-adapt state from an older profile is ignored too).
+int EyeSizeCacheProfile();
 }

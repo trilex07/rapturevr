@@ -204,7 +204,7 @@ try {
     $deadline = (Get-Date).AddSeconds(240 + $SceneSeconds); $stable = $null; $lastResume = (Get-Date).AddSeconds(-60); $next = 0
     while ((Get-Date) -lt $deadline) {
         if (-not (Get-Process -Id $ownedPid -ErrorAction SilentlyContinue)) { throw 'Game exited before the scene window completed.' }
-        $text = Get-Content $gameLog -Raw
+        $text = [string](Get-Content $gameLog -Raw -ErrorAction SilentlyContinue)
         if (-not $text) { $text = '' }   # Game.log can be momentarily empty/locked (s2-sharp25)
         $mmrm = [Math]::Max($text.LastIndexOf('MMRM: done'), $text.LastIndexOf('Serializing scenic route manager'))
         $last = [regex]::Matches($text, 'e_Render = ([01])') | Select-Object -Last 1

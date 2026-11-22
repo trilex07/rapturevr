@@ -18,6 +18,9 @@ unsigned long long ProjectedFrames();
 double DisplayHz();
 // E060: the frame rate the mod aims for: DisplayHz, or half of it in the Quality mode (guards and Auto compare to this).
 double TargetHz();
+// E062: projection frames since start with a measured wall gap between new eye images, and how many of those gaps were
+// late (>= 1.5 display periods at full rate, >= 2.5 in Quality: 16.7 / 27.8 ms at 90 Hz). Thread-safe.
+void PaceTotals(unsigned long long& newFrames, unsigned long long& late);
 // E051: total time spent in xrWaitFrame (+ input sync) and frames counted, for the auto resolution (headroom).
 void WaitTotals(unsigned long long& micros, unsigned long long& frames);
 // E050: width/height of the symmetric cover FOV over both eyes (what vrcam renders with VrCameraSymmetricFov=1);

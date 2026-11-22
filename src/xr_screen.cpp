@@ -28,7 +28,9 @@
 
 #include <atomic>
 namespace { std::atomic<unsigned long long> projectedTotal{0}, waitMicros{0}, waitFrames{0}; std::atomic<unsigned> eyeImageW{0}, eyeImageH{0}; }
+namespace { std::atomic<unsigned long long> qualityNew{0}, qualityLate{0}; }   // E062: wall gaps between new images (all / late)
 namespace xrdiag {
+void PaceTotals(unsigned long long& newFrames, unsigned long long& late) { newFrames = qualityNew.load(std::memory_order_relaxed); late = qualityLate.load(std::memory_order_relaxed); }
 unsigned long long ProjectedFrames() { return projectedTotal.load(std::memory_order_relaxed); }
 void WaitTotals(unsigned long long& micros, unsigned long long& frames) { micros = waitMicros.load(std::memory_order_relaxed); frames = waitFrames.load(std::memory_order_relaxed); }
 double DisplayHz();
@@ -592,6 +594,9 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         if (state.lastNewWall.QuadPart) {
             const double ms=(nowWall.QuadPart-state.lastNewWall.QuadPart)*1000.0/frequency.QuadPart;
             if (ms<1000.0) ++state.wallHist[ms<16.7?0:ms<27.8?1:ms<38.9?2:3];
+            if (ms<1000.0) {   // late: 1.5 display periods (2.5 in Quality)
+                const double periodMs=frame.predictedDisplayPeriod>0?frame.predictedDisplayPeriod/1e6:11.1;
+                qualityNew.fetch_add(1,std::memory_order_relaxed); if (ms>=periodMs*(state.halfRate?2.5:1.5)) qualityLate.fetch_add(1,std::memory_order_relaxed); }
         }
         state.lastNewWall=nowWall;
     }

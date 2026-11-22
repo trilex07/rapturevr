@@ -166,6 +166,33 @@ void SaveEyeSize(int w, int h)
     WriteAtomic(p, std::to_string(w) + "x" + std::to_string(h) + "\r\nprofile=" + std::to_string(cacheProfile) + "\r\n");
 }
 
+namespace {
+std::filesystem::path ResAdaptFile()
+{
+    const auto local = EnvPath(L"LOCALAPPDATA");
+    return local.empty() ? std::filesystem::path() : local / L"RaptureVR" / L"res-adapt.txt";
+}
+}
+
+std::string LoadResAdaptText()
+{
+    const auto p = ResAdaptFile();
+    std::string text;
+    if (p.empty() || !ReadAll(p, text)) return {};
+    return text;
+}
+
+void SaveResAdaptText(const std::string& text)
+{
+    const auto p = ResAdaptFile();
+    if (p.empty()) return;
+    std::error_code ec;
+    std::filesystem::create_directories(p.parent_path(), ec);
+    WriteAtomic(p, text);
+}
+
+int EyeSizeCacheProfile() { return cacheProfile; }
+
 void Apply(const std::filesystem::path& log, int eyeW, int eyeH)
 {
     const auto profile = EnvPath(L"USERPROFILE"), local = EnvPath(L"LOCALAPPDATA");

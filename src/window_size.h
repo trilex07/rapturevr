@@ -15,4 +15,12 @@ void ArmFromRuntime(const std::filesystem::path& log, double scale, bool (*query
                     bool (*eyeSize)(unsigned&, unsigned&) = nullptr, bool saveSize = false);
 // E059: eyeSize = the real eye image size (xrdiag::EyeImageSize; requests stop after 3 refusals), saveSize = write the
 // wanted size to eye-size.txt for game.cfg at the next start (EyeSizeAtStart=1).
+// E062: the window must be created at the eye size. Windows clamps a captioned window to SM_CYMAXTRACK (virtual
+// screen height + frame, ~1257 px here) inside CreateWindowEx; from ~120 % the engine's window came up 3208x1061 and
+// the main menu kept that client size (selection stuck on NOWA GRA). A WH_CBT hook on `thread` (the initial thread)
+// subclasses the first top-level window at HCBT_CREATEWND, before WM_GETMINMAXINFO, and raises the track size to the
+// frame for width x height. Returns false (logged) if the hook cannot be installed.
+// E062: new-image pace counters (xrdiag::PaceTotals) for res-adapt (res_adapt.h, window_size.cpp).
+void SetPaceQuery(void (*query)(unsigned long long&, unsigned long long&));
+bool ArmEarlyMaxTrack(const std::filesystem::path& log, int width, int height, unsigned long thread);
 }
