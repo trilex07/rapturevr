@@ -51,6 +51,8 @@ struct Input {
     bool gazeValid{};            // gaze direction in the head VIEW space (-Z forward), this frame
     float gaze[3]{};
     int foveaMode{};             // vrsettings::FoveationMode()
+    bool haveWorldRot{};         // E071: left eye's rotation in the game world (vrcam::RenderedWorldRotation, row-major 3x3)
+    float worldRot[9]{};         //   a jump > XrFrameGenTurnResetDeg between engine frames (snap turn) = TXFG_FRAME_RESET
 };
 struct Output {
     bool synthesized{};          // eye[] holds S: submit with pose[]/fov[]; false: eye[] holds N (submit N, repeat next)

@@ -40,7 +40,7 @@ constexpr const char* kTxfgRev = RAPTURE_TXFG_REV;   // E068: pinned library che
 constexpr const char* kTxfgRev = "unknown";
 #endif
 struct Window {   // per 10 s report
-    unsigned native{}, synthesized{}, extrap{}, fallback{}, repeatOnly{}, resets{}, errors{}, copyFails{};
+    unsigned native{}, synthesized{}, extrap{}, fallback{}, repeatOnly{}, resets{}, errors{}, copyFails{}, turnResets{};
     unsigned reason[6]{};          // txfg_fallback_reason 0..4, [5] = error
     double gpuSum{}, gpuMax{}; unsigned gpuN{};
     double cpuSum{}, cpuMax{}; unsigned cpuN{};
@@ -75,6 +75,9 @@ struct State {
     bool disabled{}; const char* disabledWhy{""};
     unsigned slowStreak{}, errorsTotal{};
     XrPosef prevPose{}; bool havePrev{};
+    float prevWorldRot[9]{}; bool havePrevWorld{};   // E071 snap-turn reset
+    float turnResetDeg{20.f};      // E071 XrFrameGenTurnResetDeg (0 = off)
+    bool imageRotation{true};      // E071 XrFrameGenImageRotation (0 -> TXFG_CREATE_NO_IMAGE_ROTATION)
     XrTime prevDisplay{};          // E070: display time of the previous pushed N
     bool extrapGuard{true};        // E070 XrFrameGenExtrapGuard
     std::atomic<double> gpuTake{0}; std::atomic<unsigned> gpuTakeN{0};   // E070: for TakeGpu
@@ -177,7 +180,7 @@ bool Create(ID3D11DeviceContext* context, const Input& in)
     if (s.ctx && s.width == d.Width && s.height == d.Height && s.format == in.format) return true;
     if (s.ctx) { txfg_destroy(s.ctx); s.ctx = nullptr; Log("xr-fg: eye images %ux%u -> %ux%u: context recreated\n", s.width, s.height, d.Width, d.Height); }
     for (auto& slot : s.verify) for (auto& t : slot) t.Reset();
-    s.chain = false; s.pushed = false; s.havePrev = false; s.ext.armed = false; s.cap = Cap::Idle;
+    s.chain = false; s.pushed = false; s.havePrev = false; s.havePrevWorld = false; s.ext.armed = false; s.cap = Cap::Idle;
     ComPtr<ID3D11Device> device;
     context->GetDevice(&device);
     if (!device) return false;
@@ -189,6 +192,7 @@ bool Create(ID3D11DeviceContext* context, const Input& in)
     ci.color_format = static_cast<uint32_t>(in.format);
     ci.engine = TXFG_ENGINE_NATIVE;
     ci.max_multiplier = 2;
+    if (!s.imageRotation) ci.flags |= TXFG_CREATE_NO_IMAGE_ROTATION;   // E071: A/B of the library's stick-turn rotation search (07a4151)
     const txfg_result r = txfg_create(&ci, &s.ctx);
     if (r != TXFG_OK || !s.ctx) {
         Log("xr-fg: txfg_create %ux%u format %lld failed: %s\n", d.Width, d.Height, static_cast<long long>(in.format), txfg_result_string(r));
@@ -322,10 +326,13 @@ void Configure(const std::filesystem::path& log)
     s.captureDelay = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenCaptureDelay", 0, ini.c_str());
     if (s.captureDelay > 600) s.captureDelay = 600;
     s.captureUiOnly = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenCaptureUi", 0, ini.c_str()) != 0;
+    const UINT td = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenTurnResetDeg", 20, ini.c_str());
+    s.turnResetDeg = td > 90 ? 90.f : static_cast<float>(td);
+    s.imageRotation = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenImageRotation", 1, ini.c_str()) != 0;
     s.configured = true;
-    Log("xr-fg: configured (setting XrFrameGen=%d = %s, ui=%d foveation=%d maxMs=%.0f capture=%u every %u s verifyCopy=%d; txfg API v%u commit %s, MIT)\n",
+    Log("xr-fg: configured (setting XrFrameGen=%d = %s, ui=%d foveation=%d maxMs=%.0f capture=%u every %u s verifyCopy=%d turnReset=%.0f deg imageRotation=%d; txfg API v%u commit %s, MIT)\n",
         vrsettings::FrameGen(), vrsettings::FrameGen() == 2 ? "extrapolate t=1.5" : vrsettings::FrameGen() == 1 ? "interpolate t=0.5" : "repeat", s.uiMode,
-        s.foveation ? 1 : 0, s.maxMs, s.captureMax, s.captureSeconds, s.verifyCopy ? 1 : 0, txfg_api_version(), kTxfgRev);
+        s.foveation ? 1 : 0, s.maxMs, s.captureMax, s.captureSeconds, s.verifyCopy ? 1 : 0, s.turnResetDeg, s.imageRotation ? 1 : 0, txfg_api_version(), kTxfgRev);
 }
 
 bool Compiled() { return true; }
@@ -365,6 +372,18 @@ Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out)
                     dz = in.pose[0].position.z - s.prevPose.position.z;
         if (dx * dx + dy * dy + dz * dz > 0.25f || AngleDeg(Of(in.pose[0].orientation), Of(s.prevPose.orientation)) > 30.f) { reset = true; }
     }
+    // E071: snap turn (D028) turns the game world, not the headset pose: the library's image rotation search covers +-15 deg
+    // per frame (07a4151), a 30-60 deg step is a discontinuity. Angle between the eye's game-world rotations of N-1 and N.
+    if (in.haveWorldRot) {
+        if (!reset && s.havePrevWorld && s.turnResetDeg > 0) {
+            float tr = 0;
+            for (int i = 0; i < 9; ++i) tr += s.prevWorldRot[i] * in.worldRot[i];   // trace(R_prev^T R)
+            const float c = (tr - 1.f) * 0.5f;
+            const float deg = std::acos(c > 1.f ? 1.f : c < -1.f ? -1.f : c) * 57.29578f;
+            if (deg > s.turnResetDeg) { reset = true; ++s.w.turnResets; }
+        }
+        std::memcpy(s.prevWorldRot, in.worldRot, sizeof s.prevWorldRot); s.havePrevWorld = true;
+    } else s.havePrevWorld = false;
     for (int e = 0; e < 2; ++e) {
         f.color[e] = {in.eye[e], 0, 0};
         f.pose[e] = Pose(in.pose[e]);
@@ -542,10 +561,10 @@ void Report()
     if (!w.native && !w.synthesized && !w.fallback && !w.repeatOnly && !w.errors) { w = Window{}; return; }
     const unsigned pairs = w.synthesized + w.fallback;
     const bool extrap = vrsettings::FrameGen() == 2;
-    Log("xr-fg: native=%u synthesized=%u (extrapolated=%u) fallback=%u (noPair=%u reset=%u eyeMismatch=%u disabled=%u error=%u) repeatOnly=%u resets=%u copyFails=%u "
+    Log("xr-fg: native=%u synthesized=%u (extrapolated=%u) fallback=%u (noPair=%u reset=%u eyeMismatch=%u disabled=%u error=%u) repeatOnly=%u resets=%u (snap turn %u) copyFails=%u "
         "gpuMs mean/max %.2f/%.2f (n=%u) cpuMs mean/max %.2f/%.2f ui rects frames=%u mean=%.1f unscissored=%u fovea tiles full/reduced %llu/%llu gazeUv=%u "
         "poseRatio=%.2f (%s)%s%s\n",
-        w.native, w.synthesized, w.extrap, w.fallback, w.reason[1], w.reason[2], w.reason[3], w.reason[4], w.reason[5], w.repeatOnly, w.resets, w.copyFails,
+        w.native, w.synthesized, w.extrap, w.fallback, w.reason[1], w.reason[2], w.reason[3], w.reason[4], w.reason[5], w.repeatOnly, w.resets, w.turnResets, w.copyFails,
         w.gpuN ? w.gpuSum / w.gpuN : 0.0, w.gpuMax, w.gpuN, pairs ? w.cpuSum / pairs : 0.0, w.cpuMax, w.uiFrames, w.uiFrames ? static_cast<double>(w.rectSum) / w.uiFrames : 0.0,
         w.unbounded, w.tilesFull, w.tilesReduced, w.gazeUv, w.ratioN ? w.ratioSum / w.ratioN : 0.0,
         extrap ? "S from N-1 / step, t expected" : "S from N / step, 0.5 expected", ExtrapNote(w).c_str(), s.disabled ? " DISABLED: " : "", s.disabled ? s.disabledWhy : "");

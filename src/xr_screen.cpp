@@ -554,6 +554,10 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         in.reset=recentredNow || state.noSceneStreak>0;
         in.gazeValid=state.gazeOk; std::memcpy(in.gaze,state.gaze,sizeof in.gaze);
         in.foveaMode=vrsettings::FoveationMode();
+        {   // E071: game-world eye rotation for the snap-turn reset
+            float wr[2][9]{}; bool wok[2]{};
+            if (vrcam::RenderedWorldRotation(wr,wok) && wok[0]) { in.haveWorldRot=true; std::memcpy(in.worldRot,wr[0],sizeof in.worldRot); }
+        }
         fgNext=xrfg::Synthesize(context,in,fgOut);
     } else if (state.halfRate) xrfg::NoteRepeat();
     for (unsigned eye=0;eye<2;++eye) if (acquired[eye] && waited[eye]) {
