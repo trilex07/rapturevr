@@ -80,6 +80,8 @@ struct State {
     bool imageRotation{true};      // E071 XrFrameGenImageRotation (0 -> TXFG_CREATE_NO_IMAGE_ROTATION)
     XrTime prevDisplay{};          // E070: display time of the previous pushed N
     bool extrapGuard{true};        // E070 XrFrameGenExtrapGuard
+    float extrapT{1.5f};           // E071c XrFrameGenExtrapT (1.1..1.5): t for an even 2-period cadence (1.25 = damped)
+    bool extrapWorldOnly{true};    // E071c XrFrameGenExtrapWorldOnly: TXFG_SYNTH_EXTRAPOLATE_WORLD_ONLY (S keeps N's pose)
     std::atomic<double> gpuTake{0}; std::atomic<unsigned> gpuTakeN{0};   // E070: for TakeGpu
     // E068 extrapolation: what period k leaves for period k+1
     struct Pending {
@@ -323,6 +325,13 @@ void Configure(const std::filesystem::path& log)
     s.captureSeconds = cs < 2 ? 2 : cs > 120 ? 120 : cs;
     s.verifyCopy = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenVerifyCopy", 0, ini.c_str()) != 0;
     s.extrapGuard = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenExtrapGuard", 1, ini.c_str()) != 0;
+    {   // E071c: XrFrameGenExtrapT as a decimal string (default 1.5), XrFrameGenExtrapWorldOnly (default 1)
+        wchar_t tv[16]{};
+        GetPrivateProfileStringW(L"RaptureVR", L"XrFrameGenExtrapT", L"1.5", tv, 16, ini.c_str());
+        const double t = _wtof(tv);
+        s.extrapT = static_cast<float>(t < 1.1 ? 1.1 : t > 1.5 ? 1.5 : t);
+        s.extrapWorldOnly = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenExtrapWorldOnly", 1, ini.c_str()) != 0;
+    }
     s.captureDelay = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenCaptureDelay", 0, ini.c_str());
     if (s.captureDelay > 600) s.captureDelay = 600;
     s.captureUiOnly = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenCaptureUi", 0, ini.c_str()) != 0;
@@ -330,9 +339,9 @@ void Configure(const std::filesystem::path& log)
     s.turnResetDeg = td > 90 ? 90.f : static_cast<float>(td);
     s.imageRotation = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenImageRotation", 1, ini.c_str()) != 0;
     s.configured = true;
-    Log("xr-fg: configured (setting XrFrameGen=%d = %s, ui=%d foveation=%d maxMs=%.0f capture=%u every %u s verifyCopy=%d turnReset=%.0f deg imageRotation=%d; txfg API v%u commit %s, MIT)\n",
-        vrsettings::FrameGen(), vrsettings::FrameGen() == 2 ? "extrapolate t=1.5" : vrsettings::FrameGen() == 1 ? "interpolate t=0.5" : "repeat", s.uiMode,
-        s.foveation ? 1 : 0, s.maxMs, s.captureMax, s.captureSeconds, s.verifyCopy ? 1 : 0, s.turnResetDeg, s.imageRotation ? 1 : 0, txfg_api_version(), kTxfgRev);
+    Log("xr-fg: configured (setting XrFrameGen=%d = %s, ui=%d foveation=%d maxMs=%.0f capture=%u every %u s verifyCopy=%d turnReset=%.0f deg imageRotation=%d extrapT=%.2f extrapWorldOnly=%d; txfg API v%u commit %s, MIT)\n",
+        vrsettings::FrameGen(), vrsettings::FrameGen() == 2 ? "extrapolate" : vrsettings::FrameGen() == 1 ? "interpolate t=0.5" : "repeat", s.uiMode,
+        s.foveation ? 1 : 0, s.maxMs, s.captureMax, s.captureSeconds, s.verifyCopy ? 1 : 0, s.turnResetDeg, s.imageRotation ? 1 : 0, s.extrapT, s.extrapWorldOnly ? 1 : 0, txfg_api_version(), kTxfgRev);
 }
 
 bool Compiled() { return true; }
@@ -418,7 +427,12 @@ Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out)
 
     txfg_synth_desc sd{};
     sd.struct_size = sizeof sd;
-    sd.t = extrap ? 1.5f : 0.5f;
+    sd.t = extrap ? s.extrapT : 0.5f;
+    sd.flags = 0;   // API v6: unknown bits are an error; interpolation (Synth) never sets a flag
+    // E071c (library API v6, docs/RAPTUREVR_UPDATE.md 3a): extrapolate only the world's motion; S stays in N's camera
+    // orientation and result.pose[] = N's poses, so SteamVR alone turns it to the head (E070: the default mode moved
+    // B's pixels by the head-rotation flow too and returned an extrapolated pose -> the head turn was applied twice).
+    if (extrap && s.extrapWorldOnly) sd.flags = TXFG_SYNTH_EXTRAPOLATE_WORLD_ONLY;
     if (s.foveation && in.foveaMode > 0) {
         sd.foveation.enabled = 1;
         const int ringMode = in.foveaMode == 2 && in.gazeValid ? 2 : 1;
@@ -508,7 +522,8 @@ bool SynthesizeNext(ID3D11DeviceContext* context, ID3D11Texture2D* const eye[2],
             ++s.w.irregular;
             return NewestInto(context, eye) ? true : (++s.w.copyFails, false);
         }
-        sd.t = static_cast<float>(t < 1.2 ? 1.2 : t > 1.5 ? 1.5 : t);
+        const double tc = t < 1.2 ? 1.2 : t > 1.5 ? 1.5 : t;
+        sd.t = static_cast<float>(1.0 + (tc - 1.0) * (s.extrapT - 1.0) / 0.5);   // E071c: XrFrameGenExtrapT scales the step ahead
     }
     s.w.tSum += sd.t; ++s.w.tN;
     LARGE_INTEGER t0{}, t1{}, freq{};
@@ -567,7 +582,7 @@ void Report()
         w.native, w.synthesized, w.extrap, w.fallback, w.reason[1], w.reason[2], w.reason[3], w.reason[4], w.reason[5], w.repeatOnly, w.resets, w.turnResets, w.copyFails,
         w.gpuN ? w.gpuSum / w.gpuN : 0.0, w.gpuMax, w.gpuN, pairs ? w.cpuSum / pairs : 0.0, w.cpuMax, w.uiFrames, w.uiFrames ? static_cast<double>(w.rectSum) / w.uiFrames : 0.0,
         w.unbounded, w.tilesFull, w.tilesReduced, w.gazeUv, w.ratioN ? w.ratioSum / w.ratioN : 0.0,
-        extrap ? "S from N-1 / step, t expected" : "S from N / step, 0.5 expected", ExtrapNote(w).c_str(), s.disabled ? " DISABLED: " : "", s.disabled ? s.disabledWhy : "");
+        extrap ? (s.extrapWorldOnly ? "S from N-1 / step, 1.0 expected (world only: S keeps N's pose)" : "S from N-1 / step, t expected") : "S from N / step, 0.5 expected", ExtrapNote(w).c_str(), s.disabled ? " DISABLED: " : "", s.disabled ? s.disabledWhy : "");
     w = Window{};
 }
 
