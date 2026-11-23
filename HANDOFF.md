@@ -2,6 +2,36 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 17:55 (2026-11-23) — E074: duchy bliskich obiektów przy chodzeniu gałką usunięte w symulatorze (wektory ruchu z głębi oczu; lista kontrolna do gogli poniżej)
+**Zainstalowane (E074):** dinput8 8976353e6209e869…, INI 7e11e9c7c90197a3…. Wszystko z E073 (foveacja, upscaler Off, Quality 115–120 %) bez zmian. Zapis gry przywrócony po testach (11/11 SHA-256 po przywróceniu; gra przepisała tylko profile.xml); `res-adapt.txt` nietknięty; `eye-size.txt` przepisany przez zwykły start na 3176x3240 = te same 115 % Quality, które wybrał res-adapt.
+
+**Co zmienione:** w Quality + Synth mod sam podaje bibliotece txfg ruch każdego piksela, zamiast kazać jej zgadywać z obrazów.
+- Silnik zapisuje głębię każdego oka do jednej wspólnej tekstury (prawe oko nadpisuje lewe). Mod kopiuje głębię lewego oka w chwili, gdy zaczyna się prawe, a prawego przy wysyłce klatki.
+- Z głębi i z położenia obu kamer oczu w świecie gry (chodzenie gałką, obrót gałką, ruch głowy) mod liczy na GPU, gdzie każdy piksel był w poprzedniej klatce. Biblioteka dostaje to jako `motion[]` + `depth[]`.
+- Dla nieruchomego świata (płoty, krzaki, gałęzie, ściany) to jest dokładne. Liście poruszane wiatrem dostają tylko ruch kamery.
+- Klucz `XrFrameGenMotion=1` (domyślnie włączony). Tylko Synth; Extrap bez zmian. W menu/przerywnikach nic się nie zmienia.
+
+**Wyniki L2 (symulator, ten sam test „prawdy” co w E073: trzy klatki gry, środkowa = prawda, 26 zestawów):**
+- Chodzenie/krok w bok obok bliskich liści i ścian: 28.5 → **32.2 dB**, duchy 8.6 % → **3.9 %**; najgorszy fragment (bliskie liście) 17.7 → 23.4 dB. Na wycinkach stara synteza rozmazuje liście w podwójny obraz, nowa wygląda jak prawdziwa klatka.
+- Chodzenie z obracaniem głowy (do ~150°/s) i obrotami gałką: 26.8 → **28.9 dB**, duchy 13.5 → 9.1 %. Nowa metoda wygrywa w każdym z 26 zestawów, więc obroty głowy się nie pogorszyły.
+- Koszt GPU praktycznie zerowy: biblioteka 1.60 → 1.15 ms (nie liczy już przepływu optycznego), nowy przebieg moda ~0.3 ms + jedna kopia. Klatka GPU 17.3 vs 17.5 ms (szum). Przy 90 Hz: 45 nowych klatek/s, ruch na każdej klatce, 0 błędów. Pauza w trakcie chodzenia: bez błędów.
+
+**Lista kontrolna w goglach (~10 min, Quality + Synth):**
+1. Idź gałką obok płotu/krzaka/drzewa, patrząc na nie z boku (jak w play10). Czy liście i sztachety jeszcze się dwoją? Porównaj z wyłączonym: `XrFrameGenMotion=0` w `Bin64\RaptureVR.ini` (restart).
+2. Krok w bok gałką obok słupa/ściany blisko twarzy. Czy krawędzie są czyste?
+3. Rozglądaj się szybko głową podczas chodzenia i obracaj gałką. Ma nie być gorzej niż wcześniej (bez falowania, bez nowych smug).
+4. Drzewo na wietrze z bliska: liście mogą lekko smużyć (wiatr nie jest w wektorach). Napisz, czy to przeszkadza.
+5. Pauza (Trójkąt) → powrót, przerywnik, wczytanie. Bez czarnych klatek i bez skoku obrazu po powrocie?
+6. Lista E073 (niżej) nadal aktualna: foveacja przy środku, mrugnięcia, Performance ↔ Quality, chodzenie Head, upscaler opcjonalnie.
+7. Wyjdź normalnie, wyślij `Bin64\RaptureVR.log` (linie `eye-depth:` i `xr-fg:` z `motion pushes`/`synthGameMv`).
+
+**Jeśli coś nie tak (`Bin64\RaptureVR.ini`):**
+- Wszystko jak w E073 (przepływ optyczny): `XrFrameGenMotion=0`.
+- Synteza w ogóle off: panel → Quality: Repeat.
+- Fallbacki z E073 (foveacja, upscaler) bez zmian, patrz niżej.
+
+**Nie sprawdzone:** gogle (L4); upscaler razem z wektorami ruchu (domyślnie Off, w kodzie obsłużone rozmiarem renderu); klatka 3D bez głębi (wtedy jednorazowy reset historii — w symulatorze nie wystąpiła). Uwagi dla biblioteki dopisane w `trilex-xr-framegen\docs\FEEDBACK_RAPTUREVR_PARALLAX.md` (wyniki + para klatek z ruchem i bez nie jest chroniona — mod robi reset). Szczegóły: ENGINE_NOTES E074. **Zwykły start ze Steam (L3 `e74-plain1`):** gra wystartowała, sesja XR wstała (SteamVR widział PSVR2), START wciśnięty, ale scena 3D nie wczytała się w oknie testu (sesja bez fokusu, gogle nie założone). Siedem startów ze Steam w symulatorze z tym samym DLL dotarło do sceny. **Następna sesja:** wyniki z gogli (E073 + E074), potem paczka do TrilexModInstaller.
+
 ### Update 16:00 (2026-11-23) — E073: duchy przy bliskich obiektach, migotanie foveacji przy środku, upscaler w panelu (lista kontrolna do gogli poniżej)
 **Zainstalowane (E073):** dinput8 75f06871332924f1…, INI d86307e19d6e20e3…. Biblioteka txfg przesunięta na `cddf8ea` (API v7: upscaler + poprawka brzegów kadru przy szybkim obrocie). Zapis gry przywrócony po testach (11/11 SHA-256); `eye-size.txt`, `res-adapt.txt` i plik panelu nietknięte (res-adapt z play10 ustawił sam następny start Quality na **115 %**).
 

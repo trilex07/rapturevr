@@ -3,6 +3,7 @@
 #include <intrin.h>
 #include "vr_camera.h"
 #include "foveation.h"
+#include "eye_depth.h"
 #include "vr_math.h"
 #ifdef RAPTURE_OPENXR
 #include "xr_screen.h"
@@ -76,6 +77,7 @@ void SetF(void* base, int offset, float v) { std::memcpy(static_cast<std::uint8_
 struct EyeBuilt {
     float rot[9]{};      // Cry rotation columns (right, forward, up) as rows of a 3x3: rot[3*c + r]
     float pos[3]{};      // eye position in the game world
+    float clip[2]{};     // E074: near / far plane the eye camera was built with (linear depth scale)
 #ifdef RAPTURE_OPENXR
     XrPosef pose{};      // LOCAL-space pose submitted for this eye
     XrFovf fov{};        // the FOV the eye was rendered with
@@ -214,6 +216,7 @@ void BuildEye(int eye, std::uint8_t* camera, const std::uint8_t* centre, EyeBuil
 
     for (int c = 0; c < 3; ++c) for (int r = 0; r < 3; ++r) out.rot[3 * c + r] = out12[4 * r + c];
     out.pos[0] = out12[3]; out.pos[1] = out12[7]; out.pos[2] = out12[11];
+    out.clip[0] = nearPlane; out.clip[1] = farPlane;   // E074
     // Submitted pose: the tracked view, except that without 6DoF the head is pinned at the anchor it was rendered from.
     out.pose = view.pose;
     if (options.cantedFov && options.runtimeFov) {   // E055: the submitted orientation carries the same cant
@@ -554,6 +557,7 @@ void __fastcall HookRtMatrices(void* renderer, const float* projection, const fl
                 const XrFovf& r = bestEntry->fov; const XrFovf& l = bestEntry->lensFov;
                 fovea::SetEye(bestEye, std::tan(r.angleLeft), std::tan(r.angleRight), std::tan(r.angleUp), std::tan(r.angleDown),
                               std::tan(l.angleLeft), std::tan(l.angleRight), std::tan(l.angleUp), std::tan(l.angleDown));
+                eyedepth::OnEye(bestEye);   // E074: the left eye's depth target is copied when the right eye starts
             }
             if (projection) { std::memcpy(matchedProj[bestEye], projection, sizeof(float) * 16); haveProj[bestEye] = true; }
             ++stats.rtMatched[bestEye];
@@ -746,7 +750,14 @@ bool TakeSceneFrame()
 
 float takenRot[2][9]{};
 float takenPos[2][3]{};
+float takenClip[2]{};
 bool takenRotOk[2]{};
+
+bool RenderedClip(float& nearPlane, float& farPlane)
+{
+    nearPlane = takenClip[0]; farPlane = takenClip[1];
+    return takenRotOk[0] && farPlane > nearPlane && nearPlane > 0;
+}
 
 bool RenderedWorldRotation(float rot[2][9], bool ok[2], float pos[2][3])
 {
@@ -769,6 +780,7 @@ bool TakeRenderedViews(XrPosef pose[2], XrFovf fov[2], bool ok[2])
             const float* r = matched[eye].rot;
             for (int i = 0; i < 3; ++i) { takenRot[eye][i] = r[i]; takenRot[eye][3 + i] = r[6 + i]; takenRot[eye][6 + i] = -r[3 + i]; }
             std::memcpy(takenPos[eye], matched[eye].pos, sizeof takenPos[eye]);
+            if (eye == 0) std::memcpy(takenClip, matched[eye].clip, sizeof takenClip);
         }
         matchedThisFrame[eye] = false;
     }

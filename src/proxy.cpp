@@ -31,6 +31,7 @@
 #include "di_mouse.h"
 #endif
 #include "foveation.h"
+#include "eye_depth.h"
 #include "gpu_prof.h"
 #include "window_size.h"
 #include "render_size.h"
@@ -766,7 +767,11 @@ void Diagnose()
                     fovea::Arm(logPath, fo);
                     gfx::LightClient client;
                     client.install = &fovea::Install;
-                    client.targets = &fovea::OnTargets;
+                    // E074: the eye-depth capture (txfg game motion) rides on the same target hook
+                    client.targets = [](ID3D11DeviceContext* c, unsigned n, ID3D11RenderTargetView* const* v, ID3D11DepthStencilView* d) {
+                        eyedepth::OnTargets(c, n, v, d);
+                        fovea::OnTargets(c, n, v, d);
+                    };
                     client.viewports = &fovea::OnViewports;
                     client.present = &fovea::OnPresent;
                     gfx::EnableLightClient(client);

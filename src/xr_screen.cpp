@@ -19,6 +19,7 @@
 #include "foveation.h"
 #include "vr_settings.h"
 #include "xr_framegen.h"
+#include "eye_depth.h"
 #include "game_cfg.h"
 #include <atomic>
 #include <wrl/client.h>
@@ -345,6 +346,7 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     eyeaa::Configure(state.log);
     xrvignette::Configure(state.log);
     xrfg::Configure(state.log);   // E066
+    eyedepth::Configure(state.log);   // E074
     xrvignette::Create(state.get, state.instance, state.session, device, state.format);
     if (xricon::Enabled()) xricon::Create(state.get, state.instance, state.session, device, state.format);
     xrhud::SetLog(state.log);   // E069 text layer (HudPlace=3)
@@ -585,6 +587,10 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             if (vrcam::RenderedWorldRotation(wr,wok,wp) && wok[0]) {
                 in.haveWorldRot=true; std::memcpy(in.worldRot,wr[0],sizeof in.worldRot);
                 in.haveWorldPos=true; std::memcpy(in.worldPos,wp[0],sizeof in.worldPos);   // E073
+            }
+            float clipNear{}, clipFar{};
+            if (wok[0] && wok[1] && vrcam::RenderedClip(clipNear,clipFar)) {   // E074: camera motion vectors
+                in.haveCams=true; std::memcpy(in.camRot,wr,sizeof in.camRot); std::memcpy(in.camPos,wp,sizeof in.camPos); in.camFar=clipFar;
             }
         }
         if (state.halfRate && xrfg::Wanted()) fgNext=xrfg::Synthesize(context,in,fgOut);

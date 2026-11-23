@@ -45,6 +45,8 @@ bool TakeRenderedViews(XrPosef pose[2], XrFovf fov[2], bool matched[2]);
 // turns and cant included), as OpenXR eye axes in world coordinates: columns x right, y up, z back, rot[3*c + r].
 // False when that frame had no match for the eye.
 bool RenderedWorldRotation(float rot[2][9], bool ok[2], float pos[2][3] = nullptr);   // pos: eye position in the game world (m)
+// E074: near / far plane of the left eye camera of that frame (the engine's linear depth = view depth / far).
+bool RenderedClip(float& nearPlane, float& farPlane);
 // E031: recentre on the next valid pose, like F8 (controller L3+R3). Any thread.
 void RequestRecentre();
 // E041: true when the engine's stereo scene function handed both eye cameras to the renderer since the last

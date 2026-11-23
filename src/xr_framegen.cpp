@@ -12,6 +12,7 @@
 #include "game_cfg.h"
 #include "gfx_probe.h"
 #include "prompt_draw.h"
+#include "eye_depth.h"
 #include <atomic>
 #include <cmath>
 #include <cstdarg>
@@ -55,6 +56,7 @@ struct Window {   // per 10 s report
     unsigned gazeUv{};
     unsigned irregular{};          // E070: extrapolation skipped (uneven engine cadence), N shown again
     double tSum{}; unsigned tN{};  // E070: extrapolation t actually used
+    unsigned motion{}, motionMissing{}, motionSwitch{}, gameMv{};   // E074: pushes with game motion, without, resets on a switch
 };
 // Diagnostic capture (XrFrameGenCapture): one set per XrFrameGenCaptureSeconds, saved over three periods.
 enum class Cap { Idle, AfterPush, AfterSecond };
@@ -91,6 +93,8 @@ struct State {
     float extrapT{1.5f};           // E071c XrFrameGenExtrapT (1.1..1.5): t for an even 2-period cadence (1.25 = damped)
     bool extrapWorldOnly{true};    // E071c XrFrameGenExtrapWorldOnly: TXFG_SYNTH_EXTRAPOLATE_WORLD_ONLY (S keeps N's pose)
     std::atomic<double> gpuTake{0}; std::atomic<unsigned> gpuTakeN{0};   // E070: for TakeGpu
+    eyedepth::Camera prevCam[2]{}; bool havePrevCam{};   // E074: eye cameras of the previously pushed frame
+    bool prevMotion{};             // E074: the previous push carried game motion (a pair never mixes, see Synthesize)
     // E068 extrapolation: what period k leaves for period k+1
     struct Pending {
         bool armed{};
@@ -340,6 +344,31 @@ bool NewestInto(ID3D11DeviceContext* context, ID3D11Texture2D* const eye[2])
 }
 }
 
+// E074: both eye cameras of N for the motion-vector pass.
+bool MakeCams(const Input& in, eyedepth::Camera cam[2])
+{
+    if (!in.haveCams || !(in.camFar > 0)) return false;
+    for (int e = 0; e < 2; ++e) {
+        std::memcpy(cam[e].rot, in.camRot[e], sizeof cam[e].rot);
+        std::memcpy(cam[e].pos, in.camPos[e], sizeof cam[e].pos);
+        cam[e].tan[0] = std::tan(in.fov[e].angleLeft); cam[e].tan[1] = std::tan(in.fov[e].angleRight);
+        cam[e].tan[2] = std::tan(in.fov[e].angleUp); cam[e].tan[3] = std::tan(in.fov[e].angleDown);
+    }
+    return true;
+}
+
+// E074: game motion vectors + nearness of N against the previous pushed frame's cameras (prev = null: N's own cameras,
+// zero camera motion). False without depth of this frame or without cameras.
+bool MotionOf(ID3D11DeviceContext* context, const Input& in, const eyedepth::Camera* prev, eyedepth::Camera cam[2], ID3D11Texture2D* mv[2], ID3D11Texture2D* nr[2])
+{
+    D3D11_TEXTURE2D_DESC d{};
+    (in.src[0] ? in.src[0] : in.eye[0])->GetDesc(&d);
+    const bool depth = eyedepth::TakeFrame(context, d.Width, d.Height);
+    if (!depth || !MakeCams(in, cam)) return false;
+    ID3D11Texture2D* dep[2]{eyedepth::Depth(0), eyedepth::Depth(1)};
+    return eyedepth::Build(context, dep, in.camFar, cam, prev ? prev : cam, mv, nr);
+}
+
 void Configure(const std::filesystem::path& log)
 {
     s.log = log;
@@ -434,6 +463,19 @@ Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out)
         f.pose[e] = Pose(in.pose[e]);
         f.fov[e] = Fov(in.fov[e]);
     }
+    // E074 (XrFrameGenMotion): per-eye depth -> exact camera motion (stick walk translation, turns, head) for the static
+    // world. Synth only (Extrap keeps the optical flow). txfg cddf8ea builds the image pyramid only for pushes WITHOUT
+    // motion and reads the previous push's stored motion for pairs WITH it, so a pair must never mix: when the
+    // availability changes the frame is a history reset (one repeat).
+    bool motion = false;
+    eyedepth::Camera cam[2]{};
+    ID3D11Texture2D* mv[2]{}; ID3D11Texture2D* nr[2]{};
+    if (eyedepth::Enabled() && !extrap) {
+        motion = MotionOf(context, in, s.havePrevCam && !reset ? s.prevCam : nullptr, cam, mv, nr);
+        if (motion) { ++s.w.motion; for (int e = 0; e < 2; ++e) { f.motion[e] = {mv[e], 0, 0}; f.depth[e] = {nr[e], 0, 0}; } }
+        else ++s.w.motionMissing;
+        if (!reset && s.chain && motion != s.prevMotion) { reset = true; ++s.w.motionSwitch; }
+    }
     if (reset) { f.flags |= TXFG_FRAME_RESET; ++s.w.resets; }
     bool unbounded = false;
     if (s.uiMode == 1 || s.uiMode == 2) {
@@ -451,9 +493,13 @@ Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out)
     txfg_result r = txfg_push_frame(s.ctx, context, &f);
     if (r < 0) {
         s.pushed = false;
+        s.havePrevCam = false; s.chain = false;   // E074: the next push restarts the history
         CountError("push", r);
         return Next::None;   // eye[] still holds N: the E060 repeat
     }
+    s.prevMotion = motion;
+    s.havePrevCam = motion; if (motion) std::memcpy(s.prevCam, cam, sizeof s.prevCam);
+    if (motion) eyedepth::MaybeDump(context, "q");
     s.pushed = true;
     if (!s.firstPush) s.firstPush = GetTickCount64();
     const bool hadPrev = s.chain && !reset;
@@ -513,6 +559,7 @@ Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out)
         return Next::None;
     }
     AccountGpu(res);
+    if (res.motion_source == TXFG_MOTION_GAME_VECTORS) ++s.w.gameMv;
     out.eyeWritten = true;   // S, or a copy of N on a fallback (library contract)
     if (r == TXFG_FALLBACK || res.quality_class != TXFG_QUALITY_SYNTHESIZED) {
         // eye[] holds a copy of N (library contract): show N now and once more (the E060 repeat).
@@ -611,6 +658,7 @@ std::string ExtrapNote(const Window& w)
 void Report()
 {
     if (!s.configured) return;
+    eyedepth::Report();   // E074
     Window& w = s.w;
     if (s.upscaled || s.upscaleFails) {
         Log("xr-fg: upscaler render %ux%u -> eye %ux%u: upscale-only frames %u, failures %u (10 s)\n", s.renderW, s.renderH, s.width, s.height, s.upscaled, s.upscaleFails);
@@ -621,12 +669,12 @@ void Report()
     const bool extrap = vrsettings::FrameGen() == 2;
     Log("xr-fg: native=%u synthesized=%u (extrapolated=%u) fallback=%u (noPair=%u reset=%u eyeMismatch=%u disabled=%u error=%u) repeatOnly=%u resets=%u (snap turn %u) copyFails=%u "
         "gpuMs mean/max %.2f/%.2f (n=%u) cpuMs mean/max %.2f/%.2f ui rects frames=%u mean=%.1f unscissored=%u fovea tiles full/reduced %llu/%llu gazeUv=%u "
-        "poseRatio=%.2f (%s; rot n=%u, head translation %.2f n=%u)%s%s\n",
+        "poseRatio=%.2f (%s; rot n=%u, head translation %.2f n=%u) motion pushes=%u missing=%u switchResets=%u synthGameMv=%u%s%s\n",
         w.native, w.synthesized, w.extrap, w.fallback, w.reason[1], w.reason[2], w.reason[3], w.reason[4], w.reason[5], w.repeatOnly, w.resets, w.turnResets, w.copyFails,
         w.gpuN ? w.gpuSum / w.gpuN : 0.0, w.gpuMax, w.gpuN, pairs ? w.cpuSum / pairs : 0.0, w.cpuMax, w.uiFrames, w.uiFrames ? static_cast<double>(w.rectSum) / w.uiFrames : 0.0,
         w.unbounded, w.tilesFull, w.tilesReduced, w.gazeUv, w.ratioN ? w.ratioSum / w.ratioN : 0.0,
         extrap ? (s.extrapWorldOnly ? "S from N-1 / step, 1.0 expected (world only: S keeps N's pose)" : "S from N-1 / step, t expected") : "S from N / step, 0.5 expected",
-        w.ratioN, w.posRatioN ? w.posRatioSum / w.posRatioN : 0.0, w.posRatioN, ExtrapNote(w).c_str(), s.disabled ? " DISABLED: " : "", s.disabled ? s.disabledWhy : "");
+        w.ratioN, w.posRatioN ? w.posRatioSum / w.posRatioN : 0.0, w.posRatioN, w.motion, w.motionMissing, w.motionSwitch, w.gameMv, ExtrapNote(w).c_str(), s.disabled ? " DISABLED: " : "", s.disabled ? s.disabledWhy : "");
     w = Window{};
 }
 
@@ -641,6 +689,9 @@ struct Truth {
     float prevPos[3]{}; bool havePrev{};
     txfg_context ctx[2]{};
     UINT w{}, h{}; std::int64_t format{};
+    // E074: with XrFrameGenMotion the second variant is M (game motion from the eye depth) instead of R (no image rotation)
+    bool motion{};
+    ComPtr<ID3D11Texture2D> dep[3][2]; eyedepth::Camera cam[3][2]{}; float zFar[3]{}; bool depOk[3]{};
 } truth;
 
 bool TruthTextures(ID3D11DeviceContext* context, const Input& in)
@@ -663,7 +714,7 @@ bool TruthTextures(ID3D11DeviceContext* context, const Input& in)
         ci.struct_size = sizeof ci; ci.api = TXFG_API_D3D11; ci.device = device.Get();
         ci.width = d.Width; ci.height = d.Height; ci.color_format = static_cast<uint32_t>(in.format);
         ci.engine = TXFG_ENGINE_NATIVE; ci.max_multiplier = 2;
-        if (c == 1) ci.flags |= TXFG_CREATE_NO_IMAGE_ROTATION;
+        if (c == 1 && !truth.motion) ci.flags |= TXFG_CREATE_NO_IMAGE_ROTATION;
         const txfg_result r = txfg_create(&ci, &truth.ctx[c]);
         if (r != TXFG_OK) { Log("xr-fg truth: txfg_create failed: %s\n", txfg_result_string(r)); truth.ctx[c] = nullptr; return false; }
     }
@@ -681,7 +732,11 @@ void TruthFinish(ID3D11DeviceContext* context)
         Log("xr-fg truth: set dropped (A->B %.1f cm, G at t=%.2f)\n", std::sqrt(d2) * 100.0, t);
         return;
     }
-    const char* tags[2]{"S", "R"};
+    const bool motion = truth.motion && truth.depOk[0] && truth.depOk[2];
+    if (truth.motion && !motion) { Log("xr-fg truth: set dropped (no eye depth for A or B)\n"); return; }
+    const char* tags[2]{"S", motion ? "M" : "R"};
+    LARGE_INTEGER q0{}, q1{}, qf{};
+    double mvMs = 0;
     for (int c = 0; c < 2; ++c) {
         for (int k = 0; k < 2; ++k) {
             const int src = k == 0 ? 0 : 2;
@@ -691,6 +746,15 @@ void TruthFinish(ID3D11DeviceContext* context)
             f.display_time_ns = truth.when[src];
             for (int e = 0; e < 2; ++e) { f.color[e] = {truth.tex[src][e].Get(), 0, 0}; f.pose[e] = Pose(truth.pose[src][e]); f.fov[e] = Fov(truth.fov[src][e]); }
             if (k == 0) f.flags |= TXFG_FRAME_RESET;
+            if (c == 1 && motion) {   // E074: A against its own cameras (reset frame), B against A's cameras (G skipped)
+                ID3D11Texture2D* dep[2]{truth.dep[src][0].Get(), truth.dep[src][1].Get()};
+                ID3D11Texture2D* mv[2]{}; ID3D11Texture2D* nr[2]{};
+                QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
+                if (!eyedepth::Build(context, dep, truth.zFar[src], truth.cam[src], truth.cam[0], mv, nr)) { Log("xr-fg truth: motion build failed\n"); return; }
+                QueryPerformanceCounter(&q1); mvMs += (q1.QuadPart - q0.QuadPart) * 1000.0 / qf.QuadPart;
+                for (int e = 0; e < 2; ++e) { f.motion[e] = {mv[e], 0, 0}; f.depth[e] = {nr[e], 0, 0}; }
+                if (k == 1) eyedepth::MaybeDump(context, "truth");
+            }
             const txfg_result r = txfg_push_frame(truth.ctx[c], context, &f);
             if (r < 0) { Log("xr-fg truth: push failed: %s\n", txfg_result_string(r)); return; }
         }
@@ -702,10 +766,11 @@ void TruthFinish(ID3D11DeviceContext* context)
         res.struct_size = sizeof res;
         const txfg_result r = txfg_synthesize(truth.ctx[c], context, &sd, &res);
         if (r < 0 || res.quality_class != TXFG_QUALITY_SYNTHESIZED) { Log("xr-fg truth: synthesize %s failed: %s fallback %u\n", tags[c], txfg_result_string(r), res.fallback); return; }
+        if (c == 1 && motion && res.motion_source != TXFG_MOTION_GAME_VECTORS) Log("xr-fg truth: M did not use the game motion (source %u)\n", res.motion_source);
     }
     ++truth.done;
     const ULONGLONG stamp = GetTickCount64();
-    const wchar_t* names[5]{L"A", L"G", L"B", L"S", L"R"};
+    const wchar_t* names[5]{L"A", L"G", L"B", L"S", motion ? L"M" : L"R"};
     ID3D11Texture2D* imgs[5]{truth.tex[0][0].Get(), truth.tex[1][0].Get(), truth.tex[2][0].Get(), truth.out[0][0].Get(), truth.out[1][0].Get()};
     bool ok = true;
     for (int i = 0; i < 5; ++i) {
@@ -714,9 +779,11 @@ void TruthFinish(ID3D11DeviceContext* context)
         ok = gfx::SaveTextureBmp(context, imgs[i], name) && ok;
     }
     Log("xr-fg truth: set %u/%u fgt-%lu-%llu-{A,G,B,S,R}-left.bmp%s: G at t=%.3f, A->B world %.1f cm (%.1f cm/frame), head rot %.2f deg, "
-        "display A->G %.1f ms G->B %.1f ms; S = image rotation on, R = off; t,dx,dy,dz %.3f %.4f %.4f %.4f\n",
+        "display A->G %.1f ms G->B %.1f ms; S = image rotation on, %s; t,dx,dy,dz %.3f %.4f %.4f %.4f\n",
         truth.done, truth.max, GetCurrentProcessId(), stamp, ok ? "" : " (SAVE FAILED)", t, std::sqrt(d2) * 100.0, std::sqrt(d2) * 50.0, rot,
-        (truth.when[1] - truth.when[0]) / 1e6, (truth.when[2] - truth.when[1]) / 1e6, t, dx, dy, dz);
+        (truth.when[1] - truth.when[0]) / 1e6, (truth.when[2] - truth.when[1]) / 1e6,
+        motion ? "M = game motion from the eye depth (E074, CPU submit of both motion passes incl.)" : "R = off", t, dx, dy, dz);
+    if (motion) Log("xr-fg truth: M motion passes CPU %.3f ms (2 builds x 2 eyes; GPU in the GpuProfile)\n", mvMs);
 }
 }
 
@@ -729,7 +796,9 @@ void TruthStep(ID3D11DeviceContext* context, const Input& in)
         if (truth.max > 40) truth.max = 40;
         const UINT secs = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenTruthSeconds", 6, ini.c_str());
         truth.seconds = secs < 2 ? 2 : secs > 120 ? 120 : secs;
-        if (truth.max) Log("xr-fg truth: armed, %u sets every %u s while the camera moves >= 0.6 cm per engine frame (Performance pacing)\n", truth.max, truth.seconds);
+        truth.motion = eyedepth::Enabled();
+        if (truth.max) Log("xr-fg truth: armed, %u sets every %u s while the camera moves >= 0.6 cm per engine frame (Performance pacing); second variant %s\n",
+                           truth.max, truth.seconds, truth.motion ? "M (game motion, XrFrameGenMotion=1)" : "R (no image rotation)");
     }
     if (!truth.max || truth.done >= truth.max || !context || !in.eye[0] || !in.eye[1] || !in.haveWorldPos) { truth.stage = 0; return; }
     if (in.reset) { truth.stage = 0; truth.havePrev = false; return; }
@@ -750,6 +819,27 @@ void TruthStep(ID3D11DeviceContext* context, const Input& in)
         context->CopyResource(truth.tex[k][e].Get(), in.eye[e]);
         truth.pose[k][e] = in.pose[e]; truth.fov[k][e] = in.fov[e];
     }
+    truth.depOk[k] = false;
+    if (truth.motion) {   // E074: this frame's eye depth and cameras
+        D3D11_TEXTURE2D_DESC d{}; in.eye[0]->GetDesc(&d);
+        if (eyedepth::TakeFrame(context, d.Width, d.Height) && MakeCams(in, truth.cam[k])) {
+            bool ok = true;
+            for (int e = 0; e < 2 && ok; ++e) {
+                ID3D11Texture2D* src = eyedepth::Depth(e);
+                D3D11_TEXTURE2D_DESC sd{}; src->GetDesc(&sd);
+                D3D11_TEXTURE2D_DESC have{};
+                if (truth.dep[k][e]) truth.dep[k][e]->GetDesc(&have);
+                if (!truth.dep[k][e] || have.Width != sd.Width || have.Height != sd.Height || have.Format != sd.Format) {
+                    truth.dep[k][e].Reset();
+                    ComPtr<ID3D11Device> device; context->GetDevice(&device);
+                    ok = device && SUCCEEDED(device->CreateTexture2D(&sd, nullptr, &truth.dep[k][e]));
+                }
+                if (ok) context->CopyResource(truth.dep[k][e].Get(), src);
+            }
+            truth.depOk[k] = ok; truth.zFar[k] = in.camFar;
+            eyedepth::DiscardTiming(context);
+        }
+    }
     std::memcpy(truth.pos[k], in.worldPos, sizeof truth.pos[k]); truth.when[k] = in.displayTime;
     if (++truth.stage < 3) return;
     truth.stage = 0;
@@ -758,6 +848,7 @@ void TruthStep(ID3D11DeviceContext* context, const Input& in)
         for (auto& c : truth.ctx) if (c) { txfg_destroy(c); c = nullptr; }
         for (auto& a : truth.tex) for (auto& t : a) t.Reset();
         for (auto& a : truth.out) for (auto& t : a) t.Reset();
+        for (auto& a : truth.dep) for (auto& t : a) t.Reset();
         truth.w = 0;
         Log("xr-fg truth: %u sets done; resources released\n", truth.done);
     }

@@ -1,0 +1,14 @@
+# E074: Quality + Synth with game motion through pause menu in/out (no 3D eyes -> no depth -> optical flow path / reset
+# -> back to motion) while walking and turning. Log: xr-fg motion pushes / missing / switchResets, no errors.
+0 pace free
+2 stick l 0 1
+4 head to 0 1.6 0 40 0 0 1500
+8 btn menu press
+12 btn menu press
+14 head to 0 1.6 0 -40 0 0 1500
+18 btn menu press
+21 btn menu press
+23 stick r 1 0
+23.7 stick r center
+26 head to 0 1.6 0 0 0 0 800
+30 stick l center

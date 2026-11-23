@@ -1,0 +1,30 @@
+# E074 frame-generation ground truth with HEAD TURNS (XrFrameGenTruth, Performance pacing): slow forward walk (the truth
+# gate needs >= 0.6 cm camera translation per engine frame) while the head sweeps +-40..70 deg yaw over 0.7..1.2 s
+# (35..100 deg/s) and pitches; plus stick turns while walking. M (game motion) must not lose to S (optical flow) here.
+0 pace free
+2 stick l 0 0.5
+3 head to 0 1.6 0 60 0 0 900
+4.5 head to 0 1.6 0 -60 -5 0 1200
+6.5 head to 0 1.6 0 20 10 0 700
+8 head to 0 1.6 0 -40 -10 0 800
+10 head to 0 1.6 0 70 0 0 1000
+12 stick r 0.6 0
+13.5 stick r center
+14 head to 0 1.6 0 -70 5 0 1200
+16 head to 0 1.6 0 0 0 0 800
+17 stick r -0.6 0
+18.5 stick r center
+19 stick l 0.6 0.4
+20 head to 0 1.6 0 50 -10 0 900
+22 head to 0 1.6 0 -50 10 0 900
+24 head to 0 1.6 0 30 0 0 700
+26 head to 0 1.6 0 -30 0 0 700
+28 stick l -0.6 0.4
+29 head to 0 1.6 0 60 0 0 1000
+31 head to 0 1.6 0 -60 0 0 1000
+33 head to 0 1.6 0 0 0 0 800
+35 stick l 0 -0.5
+36 head to 0 1.6 0 45 -8 0 800
+38 head to 0 1.6 0 -45 8 0 800
+40 head to 0 1.6 0 0 0 0 600
+42 stick l center

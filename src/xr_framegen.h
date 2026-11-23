@@ -56,6 +56,10 @@ struct Input {
     float worldRot[9]{};         //   a jump > XrFrameGenTurnResetDeg between engine frames (snap turn) = TXFG_FRAME_RESET
     bool haveWorldPos{};         // E073: left eye's position in the game world (m; stick walking moves it, the pose does not)
     float worldPos[3]{};
+    bool haveCams{};             // E074: both eyes' game-world camera of N (vrcam::RenderedWorldRotation, OpenXR eye axes as
+    float camRot[2][9]{};        //   columns, rot[3*c + r]) and position (m), and the eye camera's far plane (the engine's
+    float camPos[2][3]{};        //   linear depth = view depth / far): per-eye depth -> game motion vectors (XrFrameGenMotion)
+    float camFar{};
 };
 struct Output {
     bool synthesized{};          // eye[] holds S: submit with pose[]/fov[]; false: eye[] holds N (submit N, repeat next)
