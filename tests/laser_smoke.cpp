@@ -278,6 +278,15 @@ int main(int argc, char** argv)
         all.framegen = 1;   // E066
         CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)) == all && vrsettings::ParseOver(base, "XrFrameGen=2").framegen == 2 && vrsettings::ParseOver(base, "XrFrameGen=3").framegen == 0);
         CHECK(vrsettings::Valid("XrFrameGen", 1) && vrsettings::Valid("XrFrameGen", 2) && !vrsettings::Valid("XrFrameGen", 3));
+        all.upscale = 67;   // E073 upscaler: 0 / 67 / 50 only
+        CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)) == all && vrsettings::ParseOver(base, "XrUpscale=50").upscale == 50 && vrsettings::ParseOver(base, "XrUpscale=60").upscale == 0);
+        {   // E073 panel row: Controls page hit + click -> upscale choice
+            vrpanel::Model pm; pm.expanded = true; pm.controls = true; pm.framegenAvailable = true;
+            float pu{}, pv{};
+            CHECK(vrpanel::CentreOf(pm, vrpanel::UpsQuality, pu, pv) && vrpanel::HitElement(pm, pu, pv) == vrpanel::UpsQuality);
+            CHECK(vrpanel::Click(pm, vrpanel::UpsQuality).upscale == 67 && pm.upscale == 67 && vrpanel::Click(pm, vrpanel::UpsQuality).upscale == -1);
+            CHECK(vrpanel::CentreOf(pm, vrpanel::HapLast, pu, pv) && vrpanel::HitElement(pm, pu, pv) == vrpanel::HapLast);
+        }
         all.profile = 1;   // E056: the settings profile survives the round trip; a file without the key reads as profile 0
         CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)).profile == 1 && vrsettings::ParseOver(base, "VrRenderScale=115").profile == 0);
         CHECK(vrsettings::Valid("VrSettingsProfile", 1) && !vrsettings::Valid("VrSettingsProfile", -1));

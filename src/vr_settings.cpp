@@ -32,6 +32,8 @@ std::atomic<int> antiAliasing{0};
 std::atomic<int> adaptiveTriggers{1};   // E064
 std::atomic<int> hapticsStrength{1};
 std::atomic<int> frameGen{0};   // E066
+std::atomic<int> upscaleChoice{0};   // E073
+int ValidUpscale(int v) { return v == 67 || v == 50 ? v : 0; }
 int ClampHaptics(int v) { return v < 0 ? 0 : v > 3 ? 3 : v; }
 std::atomic<int> overscanQ{8}, overscanP{0}, startChoice{-1};   // E069 overscan (%), choice at the first load
 std::atomic<bool> engineSharpen{false};   // E069 VrSharpenEngine
@@ -66,6 +68,7 @@ void Apply(const Values& v)
     adaptiveTriggers.store(v.triggers ? 1 : 0);
     hapticsStrength.store(ClampHaptics(v.haptics));
     frameGen.store(v.framegen >= 0 && v.framegen <= 2 ? v.framegen : 0);   // E068: 2 = extrapolation
+    upscaleChoice.store(ValidUpscale(v.upscale));
 }
 
 std::filesystem::path DefaultUserFile()
@@ -95,7 +98,7 @@ bool ReadText(const std::filesystem::path& path, std::string& text)
 
 struct Key { const char* name; int Values::*field; };
 const Key kKeys[] = {{"VrAimMode", &Values::aim}, {"FoveatedRendering", &Values::fovea}, {"VrWalkSpeed", &Values::walk},
-                     {"VrSnapTurnDeg", &Values::snap}, {"VrTurnSpeed", &Values::turn}, {"XrScreenFovDegrees", &Values::screen}, {"VrSharpening", &Values::sharpen}, {"VrVignette", &Values::vignette}, {"VrTiltMode", &Values::tilt}, {"VrRenderScale", &Values::scale}, {"VrAntiAliasing", &Values::aa}, {"VrAdaptiveTriggers", &Values::triggers}, {"VrHaptics", &Values::haptics}, {"XrFrameGen", &Values::framegen}, {"VrSettingsProfile", &Values::profile}};
+                     {"VrSnapTurnDeg", &Values::snap}, {"VrTurnSpeed", &Values::turn}, {"XrScreenFovDegrees", &Values::screen}, {"VrSharpening", &Values::sharpen}, {"VrVignette", &Values::vignette}, {"VrTiltMode", &Values::tilt}, {"VrRenderScale", &Values::scale}, {"VrAntiAliasing", &Values::aa}, {"VrAdaptiveTriggers", &Values::triggers}, {"VrHaptics", &Values::haptics}, {"XrFrameGen", &Values::framegen}, {"XrUpscale", &Values::upscale}, {"VrSettingsProfile", &Values::profile}};
 
 std::string Trim(const std::string& s)
 {
@@ -135,6 +138,7 @@ bool Valid(const char* key, int v)
     if (!std::strcmp(key, "VrAdaptiveTriggers")) return v == 0 || v == 1;
     if (!std::strcmp(key, "VrHaptics")) return v >= 0 && v <= 3;
     if (!std::strcmp(key, "XrFrameGen")) return v >= 0 && v <= 2;
+    if (!std::strcmp(key, "XrUpscale")) return v == 0 || v == 50 || v == 67;
     if (!std::strcmp(key, "VrSettingsProfile")) return v >= 0 && v <= 1000;
     return false;
 }
@@ -171,8 +175,8 @@ std::string Serialize(const Values& v)
               "; RaptureVR settings chosen in the in-headset VR panel. Loaded at start over RaptureVR.ini.\r\n"
               "; Delete this file (or use \"Reset to defaults\" in the panel) to go back to the INI values.\r\n"
               "[RaptureVR]\r\nVrAimMode=%d\r\nFoveatedRendering=%d\r\nVrWalkSpeed=%d\r\nVrSnapTurnDeg=%d\r\nVrTurnSpeed=%d\r\n"
-              "XrScreenFovDegrees=%d\r\nVrVignette=%d\r\nVrTiltMode=%d\r\nVrRenderScale=%d\r\nVrAntiAliasing=%d\r\nVrAdaptiveTriggers=%d\r\nVrHaptics=%d\r\nXrFrameGen=%d\r\nVrSettingsProfile=%d\r\n%s",
-              v.aim, v.fovea, v.walk, v.snap, v.turn, v.screen, v.vignette, v.tilt, v.scale, v.aa, v.triggers, v.haptics, v.framegen, v.profile,
+              "XrScreenFovDegrees=%d\r\nVrVignette=%d\r\nVrTiltMode=%d\r\nVrRenderScale=%d\r\nVrAntiAliasing=%d\r\nVrAdaptiveTriggers=%d\r\nVrHaptics=%d\r\nXrFrameGen=%d\r\nXrUpscale=%d\r\nVrSettingsProfile=%d\r\n%s",
+              v.aim, v.fovea, v.walk, v.snap, v.turn, v.screen, v.vignette, v.tilt, v.scale, v.aa, v.triggers, v.haptics, v.framegen, v.upscale, v.profile,
               v.sharpen >= 0 ? ("VrSharpening=" + std::to_string(v.sharpen) + "\r\n").c_str() : "");
     return text;
 }
@@ -208,6 +212,7 @@ void Load(const std::filesystem::path& ini, std::string* log)
         GetPrivateProfileStringW(L"RaptureVR", L"XrFrameGenMode", L"interp", mode, 16, ini.c_str());
         d.framegen = f == 2 ? 2 : f == 1 ? (_wcsicmp(mode, L"extrap") == 0 ? 2 : 1) : 0;
     }
+    d.upscale = ValidUpscale(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"XrUpscale", 0, ini.c_str())));   // E073
     d.vignette = ClampVignette(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrVignette", 0, ini.c_str())));
     d.sharpen = ClampSharpen(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrSharpening", -1, ini.c_str())));
     d.profile = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrSettingsProfile", 0, ini.c_str()));
@@ -304,6 +309,18 @@ void SetAdaptiveTriggers(int on) { adaptiveTriggers.store(on ? 1 : 0); }
 int HapticsStrength() { return hapticsStrength.load(); }
 void SetHapticsStrength(int strength) { hapticsStrength.store(ClampHaptics(strength)); }
 int FrameGen() { return frameGen.load(); }
+int Upscale() { return upscaleChoice.load(); }
+void SetUpscale(int percent) { upscaleChoice.store(ValidUpscale(percent)); }
+int StartUpscalePercent(const std::filesystem::path& ini)
+{
+    int v = ValidUpscale(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"XrUpscale", 0, ini.c_str())));
+    wchar_t custom[MAX_PATH]{};
+    GetPrivateProfileStringW(L"RaptureVR", L"VrSettingsFile", L"", custom, MAX_PATH, ini.c_str());
+    const std::filesystem::path file = custom[0] ? std::filesystem::path(custom) : DefaultUserFile();
+    const int f = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"XrUpscale", -1, file.c_str()));
+    if (f == 0 || f == 50 || f == 67) v = f;
+    return v;
+}
 void SetFrameGen(int mode) { frameGen.store(mode >= 0 && mode <= 2 ? mode : 0); }
 int TiltMode() { return tiltMode.load(); }
 void SetTiltMode(int mode) { tiltMode.store(mode == 1 ? 1 : 0); }
@@ -321,6 +338,7 @@ Values Choices()
     v.aim = aimChoice.load(); v.fovea = foveationMode.load(); v.walk = walkSpeed.load(); v.snap = snapTurn.load();
     v.turn = turnSpeed.load(); v.screen = screenFov.load(); v.sharpen = sharpen.load(); v.vignette = vignette.load(); v.tilt = tiltMode.load(); v.scale = renderScale.load(); v.aa = antiAliasing.load();
     v.triggers = adaptiveTriggers.load(); v.haptics = hapticsStrength.load(); v.framegen = frameGen.load();
+    v.upscale = upscaleChoice.load();
     v.profile = profileCurrent.load();
     return v;
 }

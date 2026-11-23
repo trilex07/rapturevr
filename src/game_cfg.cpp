@@ -225,4 +225,22 @@ void Apply(const std::filesystem::path& log, int eyeW, int eyeH)
         cfg.c_str(), first ? "; original kept as " : "", first ? backup.c_str() : L"");
     if (eyeW >= 64 && eyeH >= 64) Log(log, "game-cfg: eye size %dx%d written as r_Width/r_Height before the engine reads it (E059)\n", eyeW, eyeH);
 }
+namespace {
+int upsOutW{}, upsOutH{}, upsRenderW{}, upsRenderH{}, upsPct{};
+}
+void SetUpscaleStart(int outW, int outH, int renderW, int renderH, int percent)
+{
+    upsOutW = outW; upsOutH = outH; upsRenderW = renderW; upsRenderH = renderH; upsPct = percent;
+}
+bool UpscaleStart(int& outW, int& outH, int& renderW, int& renderH, int& percent)
+{
+    outW = upsOutW; outH = upsOutH; renderW = upsRenderW; renderH = upsRenderH; percent = upsPct;
+    return upsPct > 0 && upsOutW > 0 && upsRenderW > 0 && upsRenderW < upsOutW;
+}
+void UpscaleRenderSize(int outW, int outH, int percent, int& renderW, int& renderH)
+{
+    renderW = (outW * percent / 100) & ~7; renderH = (outH * percent / 100) & ~7;
+    if (renderW < 256) renderW = 256;
+    if (renderH < 256) renderH = 256;
+}
 }

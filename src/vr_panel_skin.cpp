@@ -207,7 +207,7 @@ void ControlsPage(Graphics& g)
         {L"", L""},
     };
     for (int i = 0; i < 10; ++i) {
-        const float x = i < 5 ? 48.f : 600.f, y = 384.f + (i % 5) * 68.f;
+        const float x = i < 5 ? 48.f : 600.f, y = 384.f + (i % 5) * 62.f;   // E073: was 68 (room for the upscaler row)
         Txt(g, rows[i].input, RectF(x, y, 520, 34), 26, true, kGold, StringAlignmentNear);
         Txt(g, rows[i].action, RectF(x, y + 32, 520, 34), 24, false, kTextC, StringAlignmentNear);
     }
@@ -265,6 +265,10 @@ bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
                 Txt(g, L"Haptics strength:", RF(kHapLabel), 30, true, kGold, StringAlignmentNear, true);
                 const wchar_t* hnames[4] = {L"Off", L"Light", L"Medium", L"Strong"};
                 for (int i = 0; i < 4; ++i) Btn(g, kHap[i].r, hnames[i], m.haptics == i, m.hover == kHap[i].element, 28);
+                Txt(g, m.upscale != m.upscaleActive ? L"Upscaler (next start):" : L"Upscaler:", RF(kUpsLabel), 30, true, m.framegenAvailable ? kGold : kDimC, StringAlignmentNear, true);
+                Btn(g, kUps[0].r, L"Off", m.upscale == 0, m.hover == UpsOff, 28);
+                Btn(g, kUps[1].r, L"0.67", m.upscale == 67, m.hover == UpsQuality, 28);
+                Btn(g, kUps[2].r, L"0.5", m.upscale == 50, m.hover == UpsPerf, 28);
             } else {
                 wchar_t value[96];
                 Label(g, kAimLabel, L"Walk direction (left stick):", IWalk, kTextC);

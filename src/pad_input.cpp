@@ -271,6 +271,10 @@ void HeadWalk(XINPUT_GAMEPAD& g)
     static int segments{};
     static bool walking{};
     static float startPos[3]{}, expect{};
+    // E073 (L4 play10 errors -19 / -54 deg): the net heading of a segment differs from the release-time stick direction
+    // whenever the player turns or slides along a wall during it. Also logged: the per-poll error weighted by the
+    // distance of that poll (`path error`) and the spread of the stick's world direction over the segment (`turned`).
+    static float lastPos[2]{}, errSum{}, pathLen{}, expMin{}, expMax{}, expRef{};
     const bool deflected = g.sThumbLX < -8000 || g.sThumbLX > 8000 || g.sThumbLY < -8000 || g.sThumbLY > 8000;
     float m[12]{};
     if (segments < 300 && vraim::GameCamera(m)) {
@@ -278,7 +282,18 @@ void HeadWalk(XINPUT_GAMEPAD& g)
         if (deflected) {
             const float stickAngle = std::atan2(-static_cast<float>(g.sThumbLX), static_cast<float>(g.sThumbLY));   // + = left
             expect = gameYaw + (on ? yaw : 0.f) + stickAngle;
-            if (!walking) { walking = true; startPos[0] = m[3]; startPos[1] = m[7]; startPos[2] = m[11]; }
+            if (!walking) {
+                walking = true; startPos[0] = m[3]; startPos[1] = m[7]; startPos[2] = m[11];
+                lastPos[0] = m[3]; lastPos[1] = m[7]; errSum = pathLen = 0; expRef = expect; expMin = expMax = 0;
+            } else {
+                const float ddx = m[3] - lastPos[0], ddy = m[7] - lastPos[1], d = std::sqrt(ddx * ddx + ddy * ddy);
+                if (d > 0.001f) {
+                    errSum += std::remainder(std::atan2(-ddx, ddy) - expect, 6.2831853f) * d; pathLen += d;
+                    lastPos[0] = m[3]; lastPos[1] = m[7];
+                }
+                const float rel = std::remainder(expect - expRef, 6.2831853f);
+                expMin = (std::min)(expMin, rel); expMax = (std::max)(expMax, rel);
+            }
         } else if (walking) {
             walking = false;
             const float dx = m[3] - startPos[0], dy = m[7] - startPos[1];
@@ -286,9 +301,10 @@ void HeadWalk(XINPUT_GAMEPAD& g)
             if (dist >= 0.3f) {
                 ++segments;
                 const float heading = std::atan2(-dx, dy);
-                Log("pad: walk segment %.2f m heading %.1f deg, stick points %.1f deg (error %.1f) gameYaw %.1f headWalk=%d headYaw %.1f tick=%lu\n",
+                Log("pad: walk segment %.2f m heading %.1f deg, stick points %.1f deg (error %.1f) gameYaw %.1f headWalk=%d headYaw %.1f path error %.1f turned %.0f tick=%lu\n",
                     dist, heading * 57.29578f, expect * 57.29578f, std::remainder(heading - expect, 6.2831853f) * 57.29578f,
-                    gameYaw * 57.29578f, on ? 1 : 0, on ? yaw * 57.29578f : 0.f, GetTickCount());
+                    gameYaw * 57.29578f, on ? 1 : 0, on ? yaw * 57.29578f : 0.f, pathLen > 0 ? errSum / pathLen * 57.29578f : 0.f,
+                    (expMax - expMin) * 57.29578f, GetTickCount());
             }
         }
     }

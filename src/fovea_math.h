@@ -252,6 +252,52 @@ inline bool SceneSized(std::uint32_t w, std::uint32_t h, std::uint32_t sceneW, s
     return sceneW && sceneH && w >= sceneW && w <= sceneW + 32 && h >= sceneH && h <= sceneH + 32;
 }
 
+// E073: angle (degrees) between two tangent directions (x, y, -1).
+inline float TangentAngleDeg(float ax, float ay, float bx, float by)
+{
+    const double dot = static_cast<double>(ax) * bx + static_cast<double>(ay) * by + 1.0;
+    const double cr = std::sqrt((ax * by - ay * bx) * static_cast<double>(ax * by - ay * bx) + (ax - bx) * static_cast<double>(ax - bx) + (ay - by) * static_cast<double>(ay - by));
+    return static_cast<float>(std::atan2(cr, dot) * 57.29577951308232);   // atan2(|a x b|, a.b): exact at small angles too
+}
+
+// E073: saccade-aware gaze smoothing on unit view-space directions. A jump larger than saccadeDeg is taken at once
+// (the zone must reach a new fixation without lag); smaller moves (fixation noise of the tracker, drift) are averaged
+// exponentially with time constant tauMs. tauMs <= 0: no smoothing.
+struct GazeFilter { bool have{}; float d[3]{0, 0, -1}; };
+inline void FilterGaze(GazeFilter& f, const float raw[3], float dtMs, float saccadeDeg, float tauMs, float out[3])
+{
+    float r[3]{raw[0], raw[1], raw[2]};
+    const float n = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+    if (!(n > 1e-6f)) { std::memcpy(out, f.d, sizeof f.d); return; }
+    for (float& v : r) v /= n;
+    float c = f.d[0] * r[0] + f.d[1] * r[1] + f.d[2] * r[2];
+    c = c > 1.f ? 1.f : c < -1.f ? -1.f : c;
+    const float deg = std::acos(c) * 57.2957795f;
+    if (!f.have || tauMs <= 0.f || deg > saccadeDeg || dtMs <= 0.f || dtMs > 500.f) std::memcpy(f.d, r, sizeof r);
+    else {
+        const float a = 1.f - std::exp(-dtMs / tauMs);
+        float m[3];
+        for (int i = 0; i < 3; ++i) m[i] = f.d[i] + (r[i] - f.d[i]) * a;
+        const float mn = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+        for (int i = 0; i < 3; ++i) f.d[i] = m[i] / mn;
+    }
+    f.have = true;
+    std::memcpy(out, f.d, sizeof f.d);
+}
+
+// E073: ring edges under the perf guard: every edge x k, but the first (1x1) edge never below min(its own value,
+// innerMinDeg); later edges stay at least 2 deg outside the previous one.
+inline void GuardEdges(Zones& z, float k, float innerMinDeg)
+{
+    if (k == 1.0f) return;
+    for (int i = 0; i < z.count; ++i) {
+        float e = z.edgeDeg[i] * k;
+        if (i == 0) { const float floor = z.edgeDeg[0] < innerMinDeg ? z.edgeDeg[0] : innerMinDeg; if (e < floor) e = floor; }
+        else if (e < z.edgeDeg[i - 1] + 2.f) e = z.edgeDeg[i - 1] + 2.f;
+        z.edgeDeg[i] = e;
+    }
+}
+
 // Mode in effect: 0 off, 1 fixed, 2 eye tracked. Eye tracked without a fresh gaze runs the fixed pattern.
 inline int EffectiveMode(int selected, bool gazeFresh)
 {

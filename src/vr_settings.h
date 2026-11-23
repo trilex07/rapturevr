@@ -114,19 +114,29 @@ void SetHapticsStrength(int strength);   // clamped to 0..3
 // latency, experimental). INI/file `XrFrameGen`, default 0 (INI `XrFrameGenMode=extrap` turns 1 into 2); live (no restart).
 int FrameGen();
 void SetFrameGen(int mode);              // 0/1/2
+// E073 upscaler (trilex-xr-framegen API v7): the engine renders each eye at XrUpscale % of the eye size per axis (0 = off,
+// 67 = Quality, 50 = Performance) and txfg upscales to the eye size (EASU + RCAS). INI/file `XrUpscale`, default 0. The
+// engine eye size is fixed at the start (E059), so a change applies at the next start; res-adapt keeps choosing the eye
+// (output) size, the render size is that x XrUpscale.
+int Upscale();                           // the choice (0/67/50)
+void SetUpscale(int percent);
+// Early start thread (before Load): XrUpscale from the INI, then from the user settings file (VrSettingsFile or the
+// default one). 0 / 67 / 50.
+int StartUpscalePercent(const std::filesystem::path& ini);
 
 // ---- D032 persistence ----
 struct Values {
     int aim{0}, fovea{0}, walk{100}, snap{0}, turn{100}, screen{52}, sharpen{-1}, vignette{0}, tilt{0}, scale{100}, aa{0};
     int triggers{1}, haptics{1};   // E064
     int framegen{0};               // E066
+    int upscale{0};                // E073 (0 / 67 / 50)
     // E056: settings profile of the file (INI VrSettingsProfile). A file from an older profile keeps every choice except
     // VrRenderScale, which falls back to the INI default (a new performance default reaches users with a saved file).
     // Not part of operator==.
     int profile{0};
     bool operator==(const Values& o) const
     {
-        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen;
+        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && upscale == o.upscale;
     }
 };
 // Pure helpers (no files, no globals; tests/laser_smoke.cpp covers them at L1).

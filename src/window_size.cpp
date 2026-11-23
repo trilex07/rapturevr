@@ -173,6 +173,16 @@ void GpuSample()
     const double forAdapt = guardLevel > 0 && hz > 0 ? std::max(ms, 1000.0 / hz * guardHotPct / 100.0) : ms;
     gWinSum += forAdapt * busyN; gWinFrames += busyN;
     if (!guardOn || hz <= 0) return;
+    {   // E073 (L4 play10): a live panel switch Quality <-> Performance changes the budget (22.2 <-> 11.1 ms). The guard had
+        // stepped to x0.5 in Performance at the Quality eye size and kept it for the rest of the session in Quality.
+        static double guardHz{};
+        if (guardHz > 0 && std::fabs(hz - guardHz) > 5.0 && guardLevel > 0) {
+            Log("perf-guard: pacing changed %.0f -> %.0f Hz -> foveation rings x1.00 (level %d -> 0)\n", guardHz, hz, guardLevel);
+            guardLevel = 0; guardHot = guardCalm = 0;
+            fovea::SetZoneScale(kGuardScale[0]);
+        }
+        guardHz = hz;
+    }
     const bool gameplay = df >= 0.5 * hz * secs;   // E070: projection frames running (a slow session still counts)
     const int fovea = fovea::ActiveMode();
     if (!gameplay || !fovea) { guardHot = guardCalm = 0; return; }

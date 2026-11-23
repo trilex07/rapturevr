@@ -208,6 +208,19 @@ DWORD WINAPI EarlyStereoThread(LPVOID)
                 }
             }
             gamecfg::SetAnisotropy(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"GameCfgAnisotropy", 0, ini.c_str())));   // E063
+#if defined(RAPTURE_OPENXR) && defined(RAPTURE_TXFG)
+            {   // E073 upscaler: the engine renders at eye size x XrUpscale %; txfg upscales to the eye (output) size.
+                const int pct = eyeW > 0 && eyeH > 0 ? vrsettings::StartUpscalePercent(ini) : 0;
+                if (pct) {
+                    int rw = 0, rh = 0;
+                    gamecfg::UpscaleRenderSize(eyeW, eyeH, pct, rw, rh);
+                    gamecfg::SetUpscaleStart(eyeW, eyeH, rw, rh, pct);
+                    AppendLog(log, ("upscale: XrUpscale=" + std::to_string(pct) + " -> engine renders " + std::to_string(rw) + "x" + std::to_string(rh) +
+                                    ", txfg upscales to the eye size " + std::to_string(eyeW) + "x" + std::to_string(eyeH) + " (E073)\n").c_str());
+                    eyeW = rw; eyeH = rh;
+                }
+            }
+#endif
             gamecfg::Apply(log, eyeW, eyeH);
             // E062: create the window at the eye size (Windows clamps a captioned window to the screen's track height).
             if (eyeW > 0 && eyeH > 0 && GetPrivateProfileIntW(L"RaptureVR", L"WindowEarlyMaxTrack", 0, ini.c_str()))
@@ -718,6 +731,20 @@ void Diagnose()
                     fo.abSeconds = GetPrivateProfileIntW(L"RaptureVR", L"FoveationAbSeconds", 0, ini.c_str());
                     if (fo.abSeconds > 600) fo.abSeconds = 600;
                     fo.gazeMarker = GetPrivateProfileIntW(L"RaptureVR", L"FoveationGazeMarker", 0, ini.c_str()) != 0;
+                    {   // E073 gaze handling (foveation.h): cant, filter, hold, guard floor, soft edge, lab synthetic gaze
+                        fo.eyeSoftEdge = GetPrivateProfileIntW(L"RaptureVR", L"FoveationEyeSoftEdge", 1, ini.c_str()) != 0;
+                        fo.gazeCant = GetPrivateProfileIntW(L"RaptureVR", L"FoveationGazeCant", 1, ini.c_str()) != 0;
+                        fo.gazeFilter = GetPrivateProfileIntW(L"RaptureVR", L"FoveationGazeFilter", 1, ini.c_str()) != 0;
+                        const UINT sac = GetPrivateProfileIntW(L"RaptureVR", L"FoveationSaccadeDeg", 4, ini.c_str());
+                        fo.saccadeDeg = static_cast<float>(sac < 1 ? 1 : sac > 20 ? 20 : sac);
+                        const UINT tau = GetPrivateProfileIntW(L"RaptureVR", L"FoveationGazeTauMs", 60, ini.c_str());
+                        fo.gazeTauMs = static_cast<float>(tau > 300 ? 300 : tau);
+                        const UINT hold = GetPrivateProfileIntW(L"RaptureVR", L"FoveationGazeHoldMs", 400, ini.c_str());
+                        fo.gazeHoldMs = hold < 50 ? 50 : hold > 2000 ? 2000 : hold;
+                        const UINT floorDeg = GetPrivateProfileIntW(L"RaptureVR", L"FoveationGuardInnerMinDeg", 26, ini.c_str());
+                        fo.guardInnerMinDeg = static_cast<float>(floorDeg > 60 ? 60 : floorDeg);
+                        fo.simGaze = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"FoveationSimGaze", 0, ini.c_str()));
+                    }
                     {   // E057: ring lists and the area outside the lens
                         char zones[256]{};
                         GetPrivateProfileStringA("RaptureVR", "FoveationEyeZones", "", zones, sizeof zones, std::filesystem::path(ini).string().c_str());

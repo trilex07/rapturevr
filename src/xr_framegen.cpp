@@ -9,6 +9,7 @@
 #include <wrl/client.h>
 #include <txfg/txfg.h>
 #include "foveation.h"
+#include "game_cfg.h"
 #include "gfx_probe.h"
 #include "prompt_draw.h"
 #include <atomic>
@@ -29,6 +30,9 @@ bool CopyNative(ID3D11DeviceContext*, ID3D11Texture2D* const*) { return false; }
 bool SynthesizeNext(ID3D11DeviceContext*, ID3D11Texture2D* const*, Output& out, XrTime) { out = Output{}; return false; }
 bool TakeGpu(double& sumMs, unsigned& frames) { sumMs = 0; frames = 0; return false; }
 void NoteRepeat() {}
+void TruthStep(ID3D11DeviceContext*, const Input&) {}
+bool UpscaleActive() { return false; }
+bool Upscale(ID3D11DeviceContext*, ID3D11Texture2D* const*, ID3D11Texture2D* const*, std::int64_t, const XrPosef*, const XrFovf*, XrTime) { return false; }
 void Report() {}
 void Totals(unsigned long long& a, unsigned long long& b, unsigned long long& c) { a = b = c = 0; }
 #else
@@ -47,6 +51,7 @@ struct Window {   // per 10 s report
     unsigned uiFrames{}, rectSum{}, unbounded{};
     unsigned long long tilesFull{}, tilesReduced{};
     double ratioSum{}; unsigned ratioN{};
+    double posRatioSum{}; unsigned posRatioN{};   // E073: head translation of S from N / N-1 -> N translation
     unsigned gazeUv{};
     unsigned irregular{};          // E070: extrapolation skipped (uneven engine cadence), N shown again
     double tSum{}; unsigned tN{};  // E070: extrapolation t actually used
@@ -67,6 +72,9 @@ struct State {
     ULONGLONG lastCapture{};
     txfg_context ctx{};
     UINT width{}, height{}; std::int64_t format{};
+    UINT renderW{}, renderH{};     // E073 upscaler: pushed image size (= width/height without upscaling)
+    float upscaleSharpness{0.f};   // E073 XrUpscaleSharpness (txfg_create_info.upscale_sharpness: 0 default 0.5, < 0 off)
+    unsigned upscaled{}, upscaleFails{};   // E073 per report: upscale-only pushes
     ComPtr<ID3D11Texture2D> verify[2][2];   // [slot][eye], only with verifyCopy
     unsigned cur{};
     std::uint64_t frameId{};
@@ -177,10 +185,11 @@ double VideoMemoryMb(ID3D11Device* device)
 
 bool Create(ID3D11DeviceContext* context, const Input& in)
 {
-    D3D11_TEXTURE2D_DESC d{};
+    D3D11_TEXTURE2D_DESC d{}, rd{};
     in.eye[0]->GetDesc(&d);
-    if (s.ctx && s.width == d.Width && s.height == d.Height && s.format == in.format) return true;
-    if (s.ctx) { txfg_destroy(s.ctx); s.ctx = nullptr; Log("xr-fg: eye images %ux%u -> %ux%u: context recreated\n", s.width, s.height, d.Width, d.Height); }
+    if (in.src[0]) in.src[0]->GetDesc(&rd); else rd = d;
+    if (s.ctx && s.width == d.Width && s.height == d.Height && s.renderW == rd.Width && s.renderH == rd.Height && s.format == in.format) return true;
+    if (s.ctx) { txfg_destroy(s.ctx); s.ctx = nullptr; Log("xr-fg: eye images %ux%u -> %ux%u (render %ux%u): context recreated\n", s.width, s.height, d.Width, d.Height, rd.Width, rd.Height); }
     for (auto& slot : s.verify) for (auto& t : slot) t.Reset();
     s.chain = false; s.pushed = false; s.havePrev = false; s.havePrevWorld = false; s.ext.armed = false; s.cap = Cap::Idle;
     ComPtr<ID3D11Device> device;
@@ -195,6 +204,9 @@ bool Create(ID3D11DeviceContext* context, const Input& in)
     ci.engine = TXFG_ENGINE_NATIVE;
     ci.max_multiplier = 2;
     if (!s.imageRotation) ci.flags |= TXFG_CREATE_NO_IMAGE_ROTATION;   // E071: A/B of the library's stick-turn rotation search (07a4151)
+    if (rd.Width != d.Width || rd.Height != d.Height) {   // E073 upscaler (API v7): render-size pushes, eye-size history/output
+        ci.render_width = rd.Width; ci.render_height = rd.Height; ci.upscale_sharpness = s.upscaleSharpness;
+    }
     const txfg_result r = txfg_create(&ci, &s.ctx);
     if (r != TXFG_OK || !s.ctx) {
         Log("xr-fg: txfg_create %ux%u format %lld failed: %s\n", d.Width, d.Height, static_cast<long long>(in.format), txfg_result_string(r));
@@ -219,7 +231,9 @@ bool Create(ID3D11DeviceContext* context, const Input& in)
             memCopies = VideoMemoryMb(device.Get()) - memBefore;
         }
     }
-    s.width = d.Width; s.height = d.Height; s.format = in.format;
+    s.width = d.Width; s.height = d.Height; s.format = in.format; s.renderW = rd.Width; s.renderH = rd.Height;
+    if (rd.Width != d.Width) Log("xr-fg: E073 upscaler: render %ux%u -> eye %ux%u (EASU + RCAS, sharpness %.2f%s)\n", rd.Width, rd.Height, d.Width, d.Height,
+                                 s.upscaleSharpness, s.upscaleSharpness == 0.f ? " = library default 0.5" : s.upscaleSharpness < 0 ? " = off" : "");
     Log("xr-fg: txfg %s ready %ux%u (images fmt %d, XR fmt %lld), API v%u commit %s, ui=%d foveation=%d maxMs=%.1f, N for the next period from "
         "txfg_copy_newest (no private copy%s); local video memory in use %.0f MB, E066 private copies (4 x eye image) %s %.0f MB\n", txfg_engine_name(s.ctx), d.Width, d.Height, static_cast<int>(d.Format), static_cast<long long>(in.format),
         txfg_api_version(), kTxfgRev, s.uiMode, s.foveation ? 1 : 0, s.maxMs, s.verifyCopy ? "; XrFrameGenVerifyCopy keeps one for comparison" : "", memBefore,
@@ -280,12 +294,28 @@ void CaptureFinish(ID3D11DeviceContext* context, ID3D11Texture2D* const next[2])
     s.cap = Cap::Idle;
 }
 
-// Pose check: rotation of S measured from a reference frame, relative to the N-1 -> N step.
+// E073: rotation angle between two orientations in double, 2 atan2(|v|, |w|) of the relative quaternion. The E066
+// float 2 acos(|dot|) loses the small angles of a real head (L4 play10: steps of 0.05-0.3 deg per engine frame -> a dot
+// within a few float ulps of 1, rounded or clamped to 0 deg) and read 0.39-0.49 for an exact slerp at t = 0.5.
+double AngleDegD(const XrQuaternionf& a, const XrQuaternionf& b)
+{
+    const double ax = -a.x, ay = -a.y, az = -a.z, aw = a.w;   // conj(a) * b
+    const double rx = aw * b.x + ax * b.w + ay * b.z - az * b.y, ry = aw * b.y - ax * b.z + ay * b.w + az * b.x,
+                 rz = aw * b.z + ax * b.y - ay * b.x + az * b.w, rw = aw * b.w - ax * b.x - ay * b.y - az * b.z;
+    return 2.0 * std::atan2(std::sqrt(rx * rx + ry * ry + rz * rz), std::fabs(rw)) * 57.29577951308232;
+}
+double DistM(const XrVector3f& a, const XrVector3f& b)
+{
+    const double dx = static_cast<double>(a.x) - b.x, dy = static_cast<double>(a.y) - b.y, dz = static_cast<double>(a.z) - b.z;
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+// Pose check: rotation (and head translation) of S measured from a reference frame, relative to the N-1 -> N step.
 void PoseRatio(const XrPosef& sPose, const XrPosef& ref, const XrPosef& n, const XrPosef& prior)
 {
-    const float d = AngleDeg(Of(sPose.orientation), Of(ref.orientation));
-    const float step = AngleDeg(Of(prior.orientation), Of(n.orientation));
-    if (step > 0.05f) { s.w.ratioSum += d / step; ++s.w.ratioN; }
+    const double step = AngleDegD(prior.orientation, n.orientation);
+    if (step > 0.2) { s.w.ratioSum += AngleDegD(sPose.orientation, ref.orientation) / step; ++s.w.ratioN; }
+    const double move = DistM(prior.position, n.position);
+    if (move > 0.002) { s.w.posRatioSum += DistM(sPose.position, ref.position) / move; ++s.w.posRatioN; }
 }
 
 void AccountGpu(const txfg_synth_result& res)
@@ -338,6 +368,11 @@ void Configure(const std::filesystem::path& log)
     const UINT td = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenTurnResetDeg", 20, ini.c_str());
     s.turnResetDeg = td > 90 ? 90.f : static_cast<float>(td);
     s.imageRotation = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenImageRotation", 1, ini.c_str()) != 0;
+    {   // E073 XrUpscaleSharpness (-1 off .. 1; empty = library default 0.5)
+        wchar_t sv[16]{};
+        GetPrivateProfileStringW(L"RaptureVR", L"XrUpscaleSharpness", L"", sv, 16, ini.c_str());
+        if (sv[0]) { const double v = _wtof(sv); s.upscaleSharpness = static_cast<float>(v < -1 ? -1 : v > 1 ? 1 : v); if (s.upscaleSharpness == 0.f) s.upscaleSharpness = -1.f; }
+    }
     s.configured = true;
     Log("xr-fg: configured (setting XrFrameGen=%d = %s, ui=%d foveation=%d maxMs=%.0f capture=%u every %u s verifyCopy=%d turnReset=%.0f deg imageRotation=%d extrapT=%.2f extrapWorldOnly=%d; txfg API v%u commit %s, MIT)\n",
         vrsettings::FrameGen(), vrsettings::FrameGen() == 2 ? "extrapolate" : vrsettings::FrameGen() == 1 ? "interpolate t=0.5" : "repeat", s.uiMode,
@@ -356,6 +391,7 @@ void NoteRepeat()
 Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out)
 {
     out = Output{};
+    out.eyeWritten = !in.src[0];   // without the upscaler eye[] already holds N
     out.pose[0] = in.pose[0]; out.pose[1] = in.pose[1]; out.fov[0] = in.fov[0]; out.fov[1] = in.fov[1];
     s.ext.armed = false;
     if (!context || !in.eye[0] || !in.eye[1]) return Next::None;
@@ -368,7 +404,7 @@ Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out)
         if (s.cap == Cap::AfterSecond) CaptureFinish(context, in.eye); else s.cap = Cap::Idle;   // incomplete set dropped
     }
     s.cur ^= 1u;
-    if (s.verifyCopy) for (int e = 0; e < 2; ++e) context->CopyResource(s.verify[s.cur][e].Get(), in.eye[e]);
+    if (s.verifyCopy && !in.src[0]) for (int e = 0; e < 2; ++e) context->CopyResource(s.verify[s.cur][e].Get(), in.eye[e]);
 
     txfg_frame_desc f{};
     f.struct_size = sizeof f;
@@ -394,7 +430,7 @@ Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out)
         std::memcpy(s.prevWorldRot, in.worldRot, sizeof s.prevWorldRot); s.havePrevWorld = true;
     } else s.havePrevWorld = false;
     for (int e = 0; e < 2; ++e) {
-        f.color[e] = {in.eye[e], 0, 0};
+        f.color[e] = {in.src[e] ? in.src[e] : in.eye[e], 0, 0};   // E073: render-size image with the upscaler
         f.pose[e] = Pose(in.pose[e]);
         f.fov[e] = Fov(in.fov[e]);
     }
@@ -455,6 +491,7 @@ Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out)
         s.ext.armed = true; s.ext.sd = sd; s.ext.nPose = in.pose[0]; s.ext.prior = prior; s.ext.hadPrev = hadPrev; s.ext.havePrior = havePrior;
         s.ext.nDisplay = in.displayTime; s.ext.period = in.period;
         s.ext.step = hadPrev && prevDisplay && in.displayTime > prevDisplay ? in.displayTime - prevDisplay : 0;
+        if (in.src[0]) out.eyeWritten = NewestInto(context, in.eye);   // E073: period k shows the upscaled N
         QueryPerformanceCounter(&t1);
         const double cpu = (t1.QuadPart - t0.QuadPart) * 1000.0 / freq.QuadPart;
         s.w.cpuSum += cpu; ++s.w.cpuN; if (cpu > s.w.cpuMax) s.w.cpuMax = cpu;
@@ -471,10 +508,12 @@ Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out)
     s.w.cpuSum += cpu; ++s.w.cpuN; if (cpu > s.w.cpuMax) s.w.cpuMax = cpu;
     if (r < 0) {
         CountError("synthesize", r);
-        if (!NewestInto(context, in.eye)) Log("xr-fg: N could not be restored after the failed synthesis (images may hold a partial frame)\n");
+        out.eyeWritten = NewestInto(context, in.eye);
+        if (!out.eyeWritten) Log("xr-fg: N could not be restored after the failed synthesis (images may hold a partial frame)\n");
         return Next::None;
     }
     AccountGpu(res);
+    out.eyeWritten = true;   // S, or a copy of N on a fallback (library contract)
     if (r == TXFG_FALLBACK || res.quality_class != TXFG_QUALITY_SYNTHESIZED) {
         // eye[] holds a copy of N (library contract): show N now and once more (the E060 repeat).
         ++s.w.fallback; ++s.totFallback; ++s.w.reason[res.fallback < 5 ? res.fallback : 0];
@@ -573,17 +612,188 @@ void Report()
 {
     if (!s.configured) return;
     Window& w = s.w;
+    if (s.upscaled || s.upscaleFails) {
+        Log("xr-fg: upscaler render %ux%u -> eye %ux%u: upscale-only frames %u, failures %u (10 s)\n", s.renderW, s.renderH, s.width, s.height, s.upscaled, s.upscaleFails);
+        s.upscaled = s.upscaleFails = 0;
+    }
     if (!w.native && !w.synthesized && !w.fallback && !w.repeatOnly && !w.errors) { w = Window{}; return; }
     const unsigned pairs = w.synthesized + w.fallback;
     const bool extrap = vrsettings::FrameGen() == 2;
     Log("xr-fg: native=%u synthesized=%u (extrapolated=%u) fallback=%u (noPair=%u reset=%u eyeMismatch=%u disabled=%u error=%u) repeatOnly=%u resets=%u (snap turn %u) copyFails=%u "
         "gpuMs mean/max %.2f/%.2f (n=%u) cpuMs mean/max %.2f/%.2f ui rects frames=%u mean=%.1f unscissored=%u fovea tiles full/reduced %llu/%llu gazeUv=%u "
-        "poseRatio=%.2f (%s)%s%s\n",
+        "poseRatio=%.2f (%s; rot n=%u, head translation %.2f n=%u)%s%s\n",
         w.native, w.synthesized, w.extrap, w.fallback, w.reason[1], w.reason[2], w.reason[3], w.reason[4], w.reason[5], w.repeatOnly, w.resets, w.turnResets, w.copyFails,
         w.gpuN ? w.gpuSum / w.gpuN : 0.0, w.gpuMax, w.gpuN, pairs ? w.cpuSum / pairs : 0.0, w.cpuMax, w.uiFrames, w.uiFrames ? static_cast<double>(w.rectSum) / w.uiFrames : 0.0,
         w.unbounded, w.tilesFull, w.tilesReduced, w.gazeUv, w.ratioN ? w.ratioSum / w.ratioN : 0.0,
-        extrap ? (s.extrapWorldOnly ? "S from N-1 / step, 1.0 expected (world only: S keeps N's pose)" : "S from N-1 / step, t expected") : "S from N / step, 0.5 expected", ExtrapNote(w).c_str(), s.disabled ? " DISABLED: " : "", s.disabled ? s.disabledWhy : "");
+        extrap ? (s.extrapWorldOnly ? "S from N-1 / step, 1.0 expected (world only: S keeps N's pose)" : "S from N-1 / step, t expected") : "S from N / step, 0.5 expected",
+        w.ratioN, w.posRatioN ? w.posRatioSum / w.posRatioN : 0.0, w.posRatioN, ExtrapNote(w).c_str(), s.disabled ? " DISABLED: " : "", s.disabled ? s.disabledWhy : "");
     w = Window{};
+}
+
+// ---- E073 lab: ground-truth capture (see xr_framegen.h TruthStep) ----
+namespace {
+struct Truth {
+    bool configured{}; unsigned max{}, done{}, seconds{8}; ULONGLONG last{};
+    int stage{};                       // 0 idle, 1 A held, 2 A + G held
+    ComPtr<ID3D11Texture2D> tex[3][2]; // A, G, B per eye
+    ComPtr<ID3D11Texture2D> out[2][2]; // S with image rotation, R without, per eye
+    XrPosef pose[3][2]{}; XrFovf fov[3][2]{}; float pos[3][3]{}; XrTime when[3]{};
+    float prevPos[3]{}; bool havePrev{};
+    txfg_context ctx[2]{};
+    UINT w{}, h{}; std::int64_t format{};
+} truth;
+
+bool TruthTextures(ID3D11DeviceContext* context, const Input& in)
+{
+    D3D11_TEXTURE2D_DESC d{};
+    in.eye[0]->GetDesc(&d);
+    if (truth.tex[0][0] && truth.w == d.Width && truth.h == d.Height && truth.format == in.format) return true;
+    for (auto& a : truth.tex) for (auto& t : a) t.Reset();
+    for (auto& a : truth.out) for (auto& t : a) t.Reset();
+    for (auto& c : truth.ctx) if (c) { txfg_destroy(c); c = nullptr; }
+    ComPtr<ID3D11Device> device;
+    context->GetDevice(&device);
+    if (!device) return false;
+    D3D11_TEXTURE2D_DESC k = d;
+    k.Usage = D3D11_USAGE_DEFAULT; k.CPUAccessFlags = 0; k.MiscFlags = 0; k.MipLevels = 1; k.ArraySize = 1;
+    for (auto& a : truth.tex) for (auto& t : a) if (FAILED(device->CreateTexture2D(&k, nullptr, &t))) return false;
+    for (auto& a : truth.out) for (auto& t : a) if (FAILED(device->CreateTexture2D(&k, nullptr, &t))) return false;
+    for (int c = 0; c < 2; ++c) {
+        txfg_create_info ci{};
+        ci.struct_size = sizeof ci; ci.api = TXFG_API_D3D11; ci.device = device.Get();
+        ci.width = d.Width; ci.height = d.Height; ci.color_format = static_cast<uint32_t>(in.format);
+        ci.engine = TXFG_ENGINE_NATIVE; ci.max_multiplier = 2;
+        if (c == 1) ci.flags |= TXFG_CREATE_NO_IMAGE_ROTATION;
+        const txfg_result r = txfg_create(&ci, &truth.ctx[c]);
+        if (r != TXFG_OK) { Log("xr-fg truth: txfg_create failed: %s\n", txfg_result_string(r)); truth.ctx[c] = nullptr; return false; }
+    }
+    truth.w = d.Width; truth.h = d.Height; truth.format = in.format;
+    return true;
+}
+
+void TruthFinish(ID3D11DeviceContext* context)
+{
+    const float* a = truth.pos[0]; const float* g = truth.pos[1]; const float* b = truth.pos[2];
+    const double dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], d2 = dx * dx + dy * dy + dz * dz;
+    const double t = d2 > 1e-8 ? ((g[0] - a[0]) * dx + (g[1] - a[1]) * dy + (g[2] - a[2]) * dz) / d2 : -1.0;
+    const double rot = AngleDegD(truth.pose[0][0].orientation, truth.pose[2][0].orientation);
+    if (d2 < 0.01 * 0.01 || t < 0.25 || t > 0.75) {
+        Log("xr-fg truth: set dropped (A->B %.1f cm, G at t=%.2f)\n", std::sqrt(d2) * 100.0, t);
+        return;
+    }
+    const char* tags[2]{"S", "R"};
+    for (int c = 0; c < 2; ++c) {
+        for (int k = 0; k < 2; ++k) {
+            const int src = k == 0 ? 0 : 2;
+            txfg_frame_desc f{};
+            f.struct_size = sizeof f;
+            f.frame_id = static_cast<uint64_t>(truth.done) * 4 + k + 1;
+            f.display_time_ns = truth.when[src];
+            for (int e = 0; e < 2; ++e) { f.color[e] = {truth.tex[src][e].Get(), 0, 0}; f.pose[e] = Pose(truth.pose[src][e]); f.fov[e] = Fov(truth.fov[src][e]); }
+            if (k == 0) f.flags |= TXFG_FRAME_RESET;
+            const txfg_result r = txfg_push_frame(truth.ctx[c], context, &f);
+            if (r < 0) { Log("xr-fg truth: push failed: %s\n", txfg_result_string(r)); return; }
+        }
+        txfg_synth_desc sd{};
+        sd.struct_size = sizeof sd;
+        sd.t = static_cast<float>(t);
+        for (int e = 0; e < 2; ++e) sd.out_color[e] = {truth.out[c][e].Get(), 0, 0};
+        txfg_synth_result res{};
+        res.struct_size = sizeof res;
+        const txfg_result r = txfg_synthesize(truth.ctx[c], context, &sd, &res);
+        if (r < 0 || res.quality_class != TXFG_QUALITY_SYNTHESIZED) { Log("xr-fg truth: synthesize %s failed: %s fallback %u\n", tags[c], txfg_result_string(r), res.fallback); return; }
+    }
+    ++truth.done;
+    const ULONGLONG stamp = GetTickCount64();
+    const wchar_t* names[5]{L"A", L"G", L"B", L"S", L"R"};
+    ID3D11Texture2D* imgs[5]{truth.tex[0][0].Get(), truth.tex[1][0].Get(), truth.tex[2][0].Get(), truth.out[0][0].Get(), truth.out[1][0].Get()};
+    bool ok = true;
+    for (int i = 0; i < 5; ++i) {
+        wchar_t name[128];
+        swprintf_s(name, L"fgt-%lu-%llu-%ls-left.bmp", GetCurrentProcessId(), stamp, names[i]);
+        ok = gfx::SaveTextureBmp(context, imgs[i], name) && ok;
+    }
+    Log("xr-fg truth: set %u/%u fgt-%lu-%llu-{A,G,B,S,R}-left.bmp%s: G at t=%.3f, A->B world %.1f cm (%.1f cm/frame), head rot %.2f deg, "
+        "display A->G %.1f ms G->B %.1f ms; S = image rotation on, R = off; t,dx,dy,dz %.3f %.4f %.4f %.4f\n",
+        truth.done, truth.max, GetCurrentProcessId(), stamp, ok ? "" : " (SAVE FAILED)", t, std::sqrt(d2) * 100.0, std::sqrt(d2) * 50.0, rot,
+        (truth.when[1] - truth.when[0]) / 1e6, (truth.when[2] - truth.when[1]) / 1e6, t, dx, dy, dz);
+}
+}
+
+void TruthStep(ID3D11DeviceContext* context, const Input& in)
+{
+    if (!truth.configured) {
+        truth.configured = true;
+        const auto ini = s.log.parent_path() / L"RaptureVR.ini";
+        truth.max = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenTruth", 0, ini.c_str());
+        if (truth.max > 40) truth.max = 40;
+        const UINT secs = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenTruthSeconds", 6, ini.c_str());
+        truth.seconds = secs < 2 ? 2 : secs > 120 ? 120 : secs;
+        if (truth.max) Log("xr-fg truth: armed, %u sets every %u s while the camera moves >= 0.6 cm per engine frame (Performance pacing)\n", truth.max, truth.seconds);
+    }
+    if (!truth.max || truth.done >= truth.max || !context || !in.eye[0] || !in.eye[1] || !in.haveWorldPos) { truth.stage = 0; return; }
+    if (in.reset) { truth.stage = 0; truth.havePrev = false; return; }
+    float step = 0;
+    if (truth.havePrev) {
+        const float dx = in.worldPos[0] - truth.prevPos[0], dy = in.worldPos[1] - truth.prevPos[1], dz = in.worldPos[2] - truth.prevPos[2];
+        step = std::sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    std::memcpy(truth.prevPos, in.worldPos, sizeof truth.prevPos); const bool hadPrev = truth.havePrev; truth.havePrev = true;
+    if (truth.stage == 0) {
+        const ULONGLONG now = GetTickCount64();
+        if (!hadPrev || step < 0.006f || step > 0.25f || (truth.last && now - truth.last < 1000ull * truth.seconds)) return;
+        if (!TruthTextures(context, in)) { Log("xr-fg truth: textures/contexts not created; off\n"); truth.max = 0; return; }
+        truth.last = now;
+    } else if (step > 0.25f) { truth.stage = 0; return; }
+    const int k = truth.stage;
+    for (int e = 0; e < 2; ++e) {
+        context->CopyResource(truth.tex[k][e].Get(), in.eye[e]);
+        truth.pose[k][e] = in.pose[e]; truth.fov[k][e] = in.fov[e];
+    }
+    std::memcpy(truth.pos[k], in.worldPos, sizeof truth.pos[k]); truth.when[k] = in.displayTime;
+    if (++truth.stage < 3) return;
+    truth.stage = 0;
+    TruthFinish(context);
+    if (truth.done >= truth.max) {
+        for (auto& c : truth.ctx) if (c) { txfg_destroy(c); c = nullptr; }
+        for (auto& a : truth.tex) for (auto& t : a) t.Reset();
+        for (auto& a : truth.out) for (auto& t : a) t.Reset();
+        truth.w = 0;
+        Log("xr-fg truth: %u sets done; resources released\n", truth.done);
+    }
+}
+
+bool UpscaleActive()
+{
+    int ow, oh, rw, rh, pct;
+    return gamecfg::UpscaleStart(ow, oh, rw, rh, pct);
+}
+
+bool Upscale(ID3D11DeviceContext* context, ID3D11Texture2D* const src[2], ID3D11Texture2D* const eye[2], std::int64_t format,
+             const XrPosef* pose, const XrFovf* fov, XrTime displayTime)
+{
+    if (!context || !src[0] || !src[1] || !eye[0] || !eye[1] || s.disabled) { ++s.upscaleFails; return false; }
+    Input in;
+    in.eye[0] = eye[0]; in.eye[1] = eye[1]; in.src[0] = src[0]; in.src[1] = src[1]; in.format = format;
+    if (!Create(context, in)) { Disable("txfg context not created (upscaler)"); ++s.upscaleFails; return false; }
+    txfg_frame_desc f{};
+    f.struct_size = sizeof f;
+    f.frame_id = ++s.frameId;
+    f.display_time_ns = displayTime;
+    f.flags = TXFG_FRAME_RESET;   // no pair from these frames (the next synthesis starts a new history)
+    const XrFovf def{-0.9f, 0.9f, 0.9f, -0.9f};
+    for (int e = 0; e < 2; ++e) {
+        f.color[e] = {src[e], 0, 0};
+        XrPosef p{}; p.orientation.w = 1.f;
+        f.pose[e] = Pose(pose ? pose[e] : p);
+        f.fov[e] = Fov(fov ? fov[e] : def);
+    }
+    txfg_result r = txfg_push_frame(s.ctx, context, &f);
+    if (r < 0) { s.pushed = false; CountError("push (upscaler)", r); ++s.upscaleFails; return false; }
+    s.pushed = true; s.chain = false; s.havePrev = false; s.ext.armed = false;
+    if (!NewestInto(context, eye)) { ++s.upscaleFails; return false; }
+    ++s.upscaled;
+    return true;
 }
 
 bool TakeGpu(double& sumMs, unsigned& frames)

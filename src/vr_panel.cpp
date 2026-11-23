@@ -73,9 +73,9 @@ void ControlsPage(HDC dc)
     Text(dc, L"Controls", RECT{40, 92, 1112, 140}, 38, true, kAccentEdge, kLeft);
     int y = 146;
     for (const Row& row : rows) {
-        Text(dc, row.input, RECT{40, y, 470, y + 70}, 30, true, kText, kLeft | DT_END_ELLIPSIS);
-        Text(dc, row.action, RECT{480, y, 1120, y + 70}, 30, false, kInfo, kLeft | DT_END_ELLIPSIS);
-        y += 64;
+        Text(dc, row.input, RECT{40, y, 470, y + 64}, 30, true, kText, kLeft | DT_END_ELLIPSIS);
+        Text(dc, row.action, RECT{480, y, 1120, y + 64}, 30, false, kInfo, kLeft | DT_END_ELLIPSIS);
+        y += 60;   // E073: was 64 (room for the upscaler row)
     }
 }
 
@@ -153,6 +153,7 @@ bool RectOf(int element, RECT& r)
     for (const Box& b : kTilt) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kTrig) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kHap) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kUps) if (b.element == element) { r = b.r; return true; }
     if (element == Controls) { r = kControlsBox; return true; }
     if (element == Recentre) { r = kRecentreBox; return true; }
     if (element == Reset) { r = kResetBox; return true; }
@@ -182,6 +183,7 @@ int HitElement(const Model& m, float u, float v)
         for (const Box& b : kTilt) if (Inside(b.r, x, y)) return b.element;
         for (const Box& b : kTrig) if (Inside(b.r, x, y)) return b.element;
         for (const Box& b : kHap) if (Inside(b.r, x, y)) return b.element;
+        if (m.framegenAvailable) for (const Box& b : kUps) if (Inside(b.r, x, y)) return b.element;
         return None;
     }
     for (const Box& b : kOptions) if (Inside(b.r, x, y)) return b.element;
@@ -213,6 +215,10 @@ ClickResult Click(Model& m, int element)
         if (tr >= 0 && tr != m.triggers) { m.triggers = tr; r.triggers = tr; }
         const int hp = element >= HapFirst && element <= HapLast ? element - HapFirst : -1;
         if (hp >= 0 && hp != m.haptics) { m.haptics = hp; r.haptics = hp; }
+        if ((element == UpsOff || element == UpsQuality || element == UpsPerf) && m.framegenAvailable) {   // E073 (Controls page)
+            const int u = element == UpsQuality ? 67 : element == UpsPerf ? 50 : 0;
+            if (u != m.upscale) { m.upscale = u; r.upscale = u; }
+        }
         return r;
     }
     const int aim = AimModeOf(element);
@@ -282,6 +288,10 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         Text(dc, L"Haptics strength:", kHapLabel, 30, true, kText, kLeft);
         const wchar_t* hnames[4] = {L"Off", L"Light", L"Medium", L"Strong"};
         for (int i = 0; i < 4; ++i) Button(dc, kHap[i].r, hnames[i], m.haptics == i, m.hover == kHap[i].element, 28);
+        Text(dc, m.upscale != m.upscaleActive ? L"Upscaler (next start):" : L"Upscaler:", kUpsLabel, 30, true, m.framegenAvailable ? kText : kDim, kLeft);
+        Button(dc, kUps[0].r, L"Off", m.upscale == 0, m.hover == UpsOff, 28);
+        Button(dc, kUps[1].r, L"0.67", m.upscale == 67, m.hover == UpsQuality, 28);
+        Button(dc, kUps[2].r, L"0.5", m.upscale == 50, m.hover == UpsPerf, 28);
     } else if (m.expanded) {
         FillRound(dc, kBody, kPanel, kEdge, 28);
         // ---- left column: locomotion ----

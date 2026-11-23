@@ -177,6 +177,57 @@ int main(int argc, char** argv)
             }
         }
     }
+    {   // E073: gaze centre in the canted eye frame (PSVR2 fov L -61.5/+43.4 -> left eye c = -9.05 deg, right +9.05)
+        const float c = (-1.073f + 0.758f) * 0.5f;
+        float ox{}, oy{};
+        CHECK(ViewToCanted(0.f, 0.f, c, 0.f, ox, oy), "E073 cant: straight gaze behind the eye");
+        CHECK(std::fabs(std::atan(ox) * 57.29578f - 9.03f) < 0.1f && std::fabs(oy) < 1e-5f, "E073 cant: straight gaze in the left eye at %.2f deg (expected +9.03)", std::atan(ox) * 57.29578f);
+        CHECK(ViewToCanted(0.f, 0.f, -c, 0.f, ox, oy) && std::fabs(std::atan(ox) * 57.29578f + 9.03f) < 0.1f, "E073 cant: right eye %.2f deg (expected -9.03)", std::atan(ox) * 57.29578f);
+        // the zone built from the head tangent (pre-E073) misses a straight gaze by the cant; the canted centre by 0
+        CHECK(std::fabs(TangentAngleDeg(0.f, 0.f, ox, oy) - 9.03f) < 0.1f, "E073 cant: head-tangent centre off by %.2f deg", TangentAngleDeg(0.f, 0.f, ox, oy));
+        // TangentAngleDeg small angles (where acos in float rounds to 0)
+        const float a = std::tan(0.05f * 0.0174533f);
+        CHECK(std::fabs(TangentAngleDeg(0.3f, -0.2f, 0.3f + a * 1.1f, -0.2f) - 0.05f) < 0.01f, "E073 angle: 0.05 deg read %.4f", TangentAngleDeg(0.3f, -0.2f, 0.3f + a * 1.1f, -0.2f));
+        // filter: fixation noise averaged, saccade taken at once
+        GazeFilter f;
+        float out[3]{};
+        unsigned rng = 7u;
+        auto rnd = [&]() { rng = rng * 1664525u + 1013904223u; return (rng >> 8) / 16777216.f - 0.5f; };
+        double rawDev = 0, filtDev = 0;
+        for (int i = 0; i < 400; ++i) {
+            const float nx = rnd() * 0.035f, ny = rnd() * 0.035f;   // ~ +-1 deg uniform noise around (0.2, -0.1)
+            const float dg[3]{0.2f + nx, -0.1f + ny, -1.f};
+            FilterGaze(f, dg, 11.1f, 4.f, 60.f, out);
+            if (i > 50) { rawDev += TangentAngleDeg(dg[0], dg[1], 0.2f, -0.1f); filtDev += TangentAngleDeg(out[0] / -out[2], out[1] / -out[2], 0.2f, -0.1f); }
+        }
+        CHECK(filtDev < rawDev * 0.5, "E073 filter: noise %.3f -> %.3f deg mean (expected < half)", rawDev / 349, filtDev / 349);
+        const float jump[3]{-0.2f, 0.1f, -1.f};   // ~22 deg away
+        FilterGaze(f, jump, 11.1f, 4.f, 60.f, out);
+        CHECK(TangentAngleDeg(out[0] / -out[2], out[1] / -out[2], -0.2f, 0.1f) < 0.01f, "E073 filter: saccade not taken at once");
+        std::printf("E073 gaze: cant %.2f deg per eye, filter noise %.2f -> %.2f deg\n", std::atan(-ox) * 57.29578f, rawDev / 349, filtDev / 349);
+        // guard: x0.5 keeps the 1x1 edge at the floor, later edges outside it
+        Zones z{};
+        CHECK(ParseZones("30:1x1,38:1x2,46:2x2,*:4x4", z), "E073 zones parse");
+        GuardEdges(z, 0.5f, 26.f);
+        CHECK(z.edgeDeg[0] == 26.f && z.edgeDeg[1] == 28.f && z.edgeDeg[2] == 30.f, "E073 guard x0.5: %.1f %.1f %.1f (expected 26 28 30)", z.edgeDeg[0], z.edgeDeg[1], z.edgeDeg[2]);
+        Zones z2{};
+        ParseZones("30:1x1,38:1x2,46:2x2,*:4x4", z2);
+        GuardEdges(z2, 0.8f, 26.f);
+        CHECK(z2.edgeDeg[0] == 26.f && std::fabs(z2.edgeDeg[1] - 30.4f) < 0.01f && std::fabs(z2.edgeDeg[2] - 36.8f) < 0.01f, "E073 guard x0.8: %.1f %.1f %.1f", z2.edgeDeg[0], z2.edgeDeg[1], z2.edgeDeg[2]);
+        // shading share of the old and new eye-tracked rings around a straight gaze (canted 3312x3376 eye, tan 1.302 x 1.329)
+        const Tangents r{-1.302f, 1.302f, 1.329f, -1.329f};
+        const std::uint32_t EW = 3312, EH = 3376, ETW = (EW + 15) / 16, ETH = (EH + 15) / 16;
+        std::vector<std::uint8_t> tiles(ETW * ETH);
+        float cgx{}, cgy{};
+        ViewToCanted(0.f, -0.1f, c, 0.f, cgx, cgy);
+        const char* lists[] = {"26:1x1,42:2x2,*:4x4", "30:1x1,38:1x2,46:2x2,*:4x4", "13:1x1,21:2x2,*:4x4", "26:1x1,28:1x2,30:2x2,*:4x4"};
+        for (const char* l : lists) {
+            Zones zz{};
+            ParseZones(l, zz);
+            BuildMapZones(tiles.data(), ETW, ETH, EW, EH, r, r, cgx, cgy, zz);
+            std::printf("E073 share %-30s %.3f\n", l, ShadedShareZones(tiles.data(), ETW * ETH, zz));
+        }
+    }
     std::printf(failures ? "fovea_smoke: %d FAILURES\n" : "fovea_smoke: ok\n", failures);
     return failures ? 1 : 0;
 }

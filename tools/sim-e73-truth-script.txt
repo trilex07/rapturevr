@@ -1,0 +1,47 @@
+# E073 frame-generation ground truth (XrFrameGenTruth, Performance pacing): walk past near walls / door frames while the
+# head looks to the side (translation parallax, as in the user's play10 report), and strafe with the head forward.
+# VrAimMode=0 (walk follows the body, not the head). Evidence: 'xr-fg truth: set' lines + fgt-*-{A,G,B,S,R}-left.bmp.
+0 pace free
+2 head to 0 1.6 0 70 0 0 400
+3 stick l 0 1
+6 stick l center
+7 head to 0 1.6 0 -70 0 0 600
+8 stick l 0 -1
+11 stick l center
+12 head to 0 1.6 0 0 0 0 400
+13 stick l 1 0
+15.5 stick l center
+16 stick l -1 0
+18.5 stick l center
+19 head to 0 1.6 0 85 -10 0 500
+20 stick l 0 1
+23.5 stick l center
+24 head to 0 1.6 0 -85 -10 0 700
+25 stick l 0 -1
+28.5 stick l center
+29 stick r 1 0
+29.6 stick r center
+30 head to 0 1.6 0 60 0 0 400
+31 stick l 0 1
+34 stick l center
+35 head to 0 1.6 0 -60 0 0 600
+36 stick l 0 -1
+39 stick l center
+40 head to 0 1.6 0 0 0 0 400
+41 stick l -1 0
+43.5 stick l center
+44 stick l 1 0
+46.5 stick l center
+47 stick r -1 0
+47.6 stick r center
+48 head to 0 1.6 0 75 -5 0 400
+49 stick l 0 1
+52 stick l center
+53 head to 0 1.6 0 -75 -5 0 600
+54 stick l 0 -1
+57 stick l center
+58 head to 0 1.6 0 0 0 0 400
+59 stick l 1 0
+61.5 stick l center
+62 stick l -1 0
+64.5 stick l center

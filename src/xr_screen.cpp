@@ -19,6 +19,7 @@
 #include "foveation.h"
 #include "vr_settings.h"
 #include "xr_framegen.h"
+#include "game_cfg.h"
 #include <atomic>
 #include <wrl/client.h>
 #include <array>
@@ -127,6 +128,9 @@ struct State {
     unsigned extraCaptures{}, startupCaptures{};
     // Diagnostic eye compare (XrCaptureEverySeconds > 0): 16 small patches of each eye, read two frames later.
     ComPtr<ID3D11Texture2D> cmp[3];
+    // E073 upscaler: render-size eye images (AA output, txfg push input); the swapchain stays at the eye (output) size.
+    bool upscale{}; ComPtr<ID3D11Texture2D> ups[2]; UINT upsW{}, upsH{};
+    unsigned upsFails{};
     int cmpClass[3]{-1,-1,-1};
     unsigned cmpNext{};
     unsigned cmpSame[4]{}, cmpDiff[4]{}, cmpUniform[4]{};
@@ -175,6 +179,21 @@ bool Resize(UINT width,UINT height)
     for (auto chain:state.chains) if (chain) state.DestroySwapchain(chain);
     state.chains=chains; state.images=std::move(images); state.width=width; state.height=height;
     Log("xr-screen: eye images resized to %ux%u\n",width,height);
+    return true;
+}
+// E073: the render-size images the AA pass writes when the upscaler is on (same format/bind flags as the swapchain images).
+bool EnsureUpscaleImages(UINT w, UINT h)
+{
+    if (state.ups[0] && state.upsW==w && state.upsH==h) return true;
+    state.ups[0].Reset(); state.ups[1].Reset();
+    if (state.images[0].empty() || !state.images[0][0].texture) return false;
+    D3D11_TEXTURE2D_DESC d{};
+    state.images[0][0].texture->GetDesc(&d);
+    d.Width=w; d.Height=h; d.MiscFlags=0; d.MipLevels=1; d.ArraySize=1; d.Usage=D3D11_USAGE_DEFAULT; d.CPUAccessFlags=0;
+    d.BindFlags|=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+    for (auto& t:state.ups) if (FAILED(state.device->CreateTexture2D(&d,nullptr,&t))) { state.ups[0].Reset(); state.ups[1].Reset(); return false; }
+    state.upsW=w; state.upsH=h;
+    Log("xr-screen: E073 upscaler: engine eyes %ux%u -> render images for AA/txfg, swapchain %ux%u\n",w,h,state.width,state.height);
     return true;
 }
 void Cleanup()
@@ -466,7 +485,9 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
     if (state.pad) xrinput::Sync();
     if (state.pad && fovea::GazeWanted()) {   // D027: gaze for eye-tracked foveation (VIEW space, this frame's display time)
         float gazeDir[3]{};
-        const bool gazeOk = xrinput::LocateGaze(state.viewSpace, frame.predictedDisplayTime, gazeDir);
+        bool gazeOk = false;
+        if (!fovea::SimGaze(gazeDir, gazeOk))   // E073 lab: FoveationSimGaze=1 replaces the tracker
+            gazeOk = xrinput::LocateGaze(state.viewSpace, frame.predictedDisplayTime, gazeDir);
         fovea::SetGaze(gazeDir, gazeOk);
         state.gazeOk=gazeOk; std::memcpy(state.gaze,gazeDir,sizeof state.gaze);   // E066 frame-generation foveation
     } else state.gazeOk=false;
@@ -504,13 +525,15 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         copied=waited[eye];
     }
     step(2);
+    // E073: with the upscaler the copy/AA pass writes render-size images; txfg upscales them into the swapchain below.
+    ID3D11Texture2D* dst[2]{};
+    for (unsigned eye=0;eye<2 && copied;++eye) dst[eye]=state.upscale?state.ups[eye].Get():state.images[eye][index[eye]].texture;
     if (copied) {
         fovea::DrawGazeMarker(context,sources[0],sources[1]);   // D027 check aid (FoveationGazeMarker=1)
         // E057: with FXAA on, the pair copy was overwritten by the FXAA pass (0.085 ms GPU at 2672x2728, L2 e57-base2):
         // validate only and copy an eye only where FXAA refuses it. XrCopyBeforeAa=1 = old order (copy, then FXAA).
         const bool aaWrites=vrsettings::AntiAliasing()>=1 && !state.copyBeforeAa;
-        copied=gfx::CopyStereoPair(context,sources,
-            {state.images[0][index[0]].texture,state.images[1][index[1]].texture},!aaWrites)==gfx::EyeCopyResult::Copied;
+        copied=gfx::CopyStereoPair(context,sources,{dst[0],dst[1]},!aaWrites)==gfx::EyeCopyResult::Copied;
         gpuprof::Stamp(context,gpuprof::AfterCopy);
         if (!copied) Log("xr-screen: pair copy rejected; submitting no layers\n");
         else if (vrsettings::AntiAliasing() >= 1) {   // E052: FXAA over the copied eyes (falls back to the plain copy)
@@ -527,17 +550,17 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
                     v.tan[2]=std::tan(renderedFov[eye].angleUp); v.tan[3]=std::tan(renderedFov[eye].angleDown);
                     std::memcpy(v.rot,rot[eye],sizeof v.rot);
                     std::memcpy(v.pos,pos[eye],sizeof v.pos); v.havePos=true;
-                    done=eyeaa::ApplyTemporal(context,sources[eye],state.images[eye][index[eye]].texture,static_cast<int>(eye),v);
+                    done=eyeaa::ApplyTemporal(context,sources[eye],dst[eye],static_cast<int>(eye),v);
                 }
-                if (!done) done=eyeaa::Apply(context,sources[eye],state.images[eye][index[eye]].texture);
-                if (!done && aaWrites) context->CopyResource(state.images[eye][index[eye]].texture,sources[eye]);
+                if (!done) done=eyeaa::Apply(context,sources[eye],dst[eye]);
+                if (!done && aaWrites) context->CopyResource(dst[eye],sources[eye]);
             }
             gpuprof::Stamp(context,gpuprof::AfterAa);
         }
         else if (cls==2 && state.flatMono) {
             // E041: no 3D scene this frame (menu, splash, loading card, video): the picture is 2D, so both eyes get the
             // left image; it can only fuse at the screen distance, also when the eye textures hold different frames.
-            context->CopyResource(state.images[1][index[1]].texture,sources[0]);
+            context->CopyResource(dst[1],sources[0]);
             ++state.monoFrames;
         }
     }
@@ -545,9 +568,11 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
     // E068 extrapolation: period k shows N, period k+1 shows S extrapolated to t = 1.5 (below).
     xrfg::Output fgOut;
     xrfg::Next fgNext=xrfg::Next::None;
-    if (state.halfRate && copied && cls==0 && renderedOk[0] && renderedOk[1] && xrfg::Wanted() && frame.shouldRender!=XR_FALSE) {
+    const bool fgFrame=copied && cls==0 && renderedOk[0] && renderedOk[1] && frame.shouldRender!=XR_FALSE;
+    if ((state.halfRate && fgFrame && xrfg::Wanted()) || (!state.halfRate && fgFrame)) {
         xrfg::Input in;
         in.eye[0]=state.images[0][index[0]].texture; in.eye[1]=state.images[1][index[1]].texture;
+        if (state.upscale) { in.src[0]=dst[0]; in.src[1]=dst[1]; }   // E073
         in.format=state.format;
         for (unsigned eye=0;eye<2;++eye) { in.pose[eye]=renderedPose[eye]; in.fov[eye]=renderedFov[eye]; }
         in.displayTime=frame.predictedDisplayTime; in.period=frame.predictedDisplayPeriod;
@@ -556,10 +581,26 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         in.foveaMode=vrsettings::FoveationMode();
         {   // E071: game-world eye rotation for the snap-turn reset
             float wr[2][9]{}; bool wok[2]{};
-            if (vrcam::RenderedWorldRotation(wr,wok) && wok[0]) { in.haveWorldRot=true; std::memcpy(in.worldRot,wr[0],sizeof in.worldRot); }
+            float wp[2][3]{};
+            if (vrcam::RenderedWorldRotation(wr,wok,wp) && wok[0]) {
+                in.haveWorldRot=true; std::memcpy(in.worldRot,wr[0],sizeof in.worldRot);
+                in.haveWorldPos=true; std::memcpy(in.worldPos,wp[0],sizeof in.worldPos);   // E073
+            }
         }
-        fgNext=xrfg::Synthesize(context,in,fgOut);
+        if (state.halfRate && xrfg::Wanted()) fgNext=xrfg::Synthesize(context,in,fgOut);
+        else if (!state.upscale) xrfg::TruthStep(context,in);   // E073 lab (XrFrameGenTruth), no-op otherwise
+        if (state.halfRate && !xrfg::Wanted()) xrfg::NoteRepeat();
     } else if (state.halfRate) xrfg::NoteRepeat();
+    if (copied && state.upscale && !fgOut.eyeWritten) {
+        // E073: no synthesis wrote the swapchain (Performance, Repeat, menus, cinema screen, txfg fallback before push).
+        ID3D11Texture2D* sc[2]{state.images[0][index[0]].texture,state.images[1][index[1]].texture};
+        const bool views=cls==0 && renderedOk[0] && renderedOk[1];
+        if (!xrfg::Upscale(context,dst,sc,state.format,views?renderedPose:nullptr,views?renderedFov:nullptr,frame.predictedDisplayTime)) {
+            copied=false;
+            if (!state.upsFails++) Log("xr-screen: E073 upscale failed; frame not submitted\n");
+        }
+        fgNext=xrfg::Next::None; fgOut=xrfg::Output{};   // shown as a plain (upscaled) engine frame
+    }
     for (unsigned eye=0;eye<2;++eye) if (acquired[eye] && waited[eye]) {
         XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         if (!Ok(state.ReleaseSwapchainImage(state.chains[eye],&release),"release image")) copied=false;
@@ -757,7 +798,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             !state.halfRate?"n/a":!xrfg::Wanted()?"repeat":vrsettings::FrameGen()==2?"extrapolated (XrFrameGen=2)":"synthesized (XrFrameGen=1)",
             state.fgShown,state.fgExtrapShown,state.fgNativeFails);
         state.latSum=state.latMax=0; state.latN=0; state.fgShown=state.fgExtrapShown=state.fgNativeFails=0;
-        if (state.halfRate) xrfg::Report();
+        xrfg::Report();   // E073: also Performance (upscaler counters); empty windows log nothing
         for (auto& g:state.gapHist) g=0;
         for (auto& g:state.wallHist) g=0;
         state.repeats=state.repeatFails=0;
@@ -953,12 +994,23 @@ void Present(IDXGISwapChain* chain)
         state.alsoCompositor[state.relearned++%state.alsoCompositor.size()]=shader; state.foreignStreak=0;
     }
     if (!state.compositor) { state.compositor=shader; Log("xr-screen: learned final compositor=%p; candidate native eye inputs slot0/1\n",static_cast<void*>(shader.Get())); }
-    if (!state.instance && !Initialise(device.Get(),desc[0].Width,desc[0].Height)) { Cleanup(); return; }
+    // E073 upscaler: the engine renders at the start render size; the swapchain is the eye (output) size.
+    UINT outW=desc[0].Width, outH=desc[0].Height;
+    bool upscaleNow=false;
+    {
+        int ow, oh, rw, rh, pct;
+        if (gamecfg::UpscaleStart(ow,oh,rw,rh,pct) && xrfg::UpscaleActive() && static_cast<int>(desc[0].Width)==rw && static_cast<int>(desc[0].Height)==rh) {
+            outW=static_cast<UINT>(ow); outH=static_cast<UINT>(oh); upscaleNow=true;
+        }
+    }
+    if (!state.instance && !Initialise(device.Get(),outW,outH)) { Cleanup(); return; }
     if (state.device.Get()!=device.Get()) {
         Log("xr-screen: device changed; diagnostic stopped, restart required\n"); state.failed=true; Cleanup(); return;
     }
-    if ((state.width!=desc[0].Width || state.height!=desc[0].Height) && !Resize(desc[0].Width,desc[0].Height)) { Cleanup(); return; }
-    eyeImageW.store(desc[0].Width,std::memory_order_relaxed); eyeImageH.store(desc[0].Height,std::memory_order_relaxed);   // E059
+    if ((state.width!=outW || state.height!=outH) && !Resize(outW,outH)) { Cleanup(); return; }
+    state.upscale=upscaleNow && EnsureUpscaleImages(desc[0].Width,desc[0].Height);
+    if (upscaleNow && !state.upscale && !state.upsFails++) Log("xr-screen: E073 upscaler images not created; frames skipped\n");
+    eyeImageW.store(outW,std::memory_order_relaxed); eyeImageH.store(outH,std::memory_order_relaxed);   // E059 (E073: the eye/output size)
     if (state.captureAsync) {
         // E059: periodic same-frame eye pairs without a stall, gameplay (projection) frames only; no start-up/class captures.
         gfx::PollStereoCapture(context.Get());

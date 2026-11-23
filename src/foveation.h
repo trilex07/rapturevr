@@ -30,7 +30,8 @@ struct ID3D11Texture2D;
 namespace fovea {
 struct Options {
     float fixedInnerDeg{45}, fixedOuterDeg{60};   // fixed: full rate inside inner, 2x2 to outer, 4x4 beyond (e35: 30/45 too coarse at 61 deg FOV)
-    float eyeInnerDeg{26}, eyeOuterDeg{42};       // eye tracked: rings around the gaze (E043: 20/35 ring visible at L4)
+    float eyeInnerDeg{30}, eyeOuterDeg{46};       // eye tracked: rings around the gaze (E043: 20/35 ring visible at L4; E073: 26/42 -> 30/46 + 1x2 band)
+    bool eyeSoftEdge{true};                       // E073 FoveationEyeSoftEdge: without FoveationEyeZones, 1x1 / 1x2 (8 deg) / 2x2 / 4x4
     bool gpuTiming{};          // FoveationGpuTiming: timestamp queries from the first scene target to Present, per mode
     unsigned abSeconds{};      // FoveationAbSeconds: L3 A/B, alternate the start mode with off every N s (0 = no)
     bool gazeMarker{};
@@ -43,6 +44,18 @@ struct Options {
     float maskMarginPx{16};
     bool maskAb{};            // E061 FoveationMaskAb: with abSeconds, mask cull on (A) / off (B) alternating (L2 measurement)   // E061 FoveationMaskMargin: extra distance (pixels) between a culled tile and the visible area
     float lensCull{};         // FoveationGazeMarker: draw the gaze point + full-rate zone into both eye images (eye tracked)
+    // E073 (L4 play10: flicker close to the gaze). FoveationGazeCant: the gaze centre is turned into each canted eye's
+    // frame (E055 eyes are yawed -+9 deg; before E073 the head-view tangent was used as is -> zone 9 deg off, opposite per
+    // eye). FoveationGazeFilter: saccade-aware smoothing (jumps > FoveationSaccadeDeg follow at once, fixation noise is
+    // averaged with FoveationGazeTauMs). FoveationGazeHoldMs: last gaze kept through blinks / dropouts (was 150 ms).
+    // FoveationGuardInnerMinDeg: the perf guard never shrinks the 1x1 zone below this (E070 went to x0.5 = 13 deg).
+    // FoveationSimGaze (lab): synthetic gaze (fixations, noise, saccades, blinks) instead of XR_EXT_eye_gaze_interaction.
+    bool gazeCant{true};
+    bool gazeFilter{true};
+    float saccadeDeg{4.f}, gazeTauMs{60.f};
+    unsigned gazeHoldMs{400};
+    float guardInnerMinDeg{26.f};
+    int simGaze{};
 };
 // From the proxy at startup. Arms the light hook client; installs at the first Present.
 void Arm(const std::filesystem::path& log, const Options& options);
@@ -61,6 +74,11 @@ void SetEye(int eye, float renderedL, float renderedR, float renderedU, float re
 
 // xr_screen frame loop: gaze direction in VIEW space (-Z forward), valid or not this frame.
 void SetGaze(const float direction[3], bool valid);
+// E073 lab: FoveationSimGaze=1 -> true and a synthetic gaze for this frame (direction in VIEW space, valid flag).
+bool SimGaze(float direction[3], bool& valid);
+// E073: the eye-tracked map changes rate within this many degrees of the gaze (1x1 edge after the perf guard), for the
+// frame-generation foveation; RingDegrees(2) is the configured ring (never narrowed by the guard).
+float EffectiveInnerDeg();
 bool GazeWanted();   // the OpenXR instance should enable XR_EXT_eye_gaze_interaction
 // E066: the ring angles (degrees from the gaze / lens centre) of mode 1 (fixed) or 2 (eye tracked), for the frame-generation foveation.
 void RingDegrees(int mode, float& inner, float& outer);

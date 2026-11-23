@@ -22,6 +22,7 @@
 #include "vr_settings.h"
 #include "foveation.h"
 #include "xr_input.h"
+#include "game_cfg.h"
 #include "xr_screen.h"
 #include "xr_framegen.h"
 
@@ -187,6 +188,11 @@ void RefreshModel()
     s.model.haptics = vrsettings::HapticsStrength();
     s.model.framegen = vrsettings::FrameGen();
     s.model.framegenAvailable = xrfg::Compiled();
+    s.model.upscale = vrsettings::Upscale();
+    {   // E073: percent in effect this session (the engine size is fixed at the start)
+        int ow, oh, rw, rh, pct;
+        s.model.upscaleActive = gamecfg::UpscaleStart(ow, oh, rw, rh, pct) ? pct : 0;
+    }
     s.model.recentred = recentreTick && GetTickCount64() - recentreTick < 3000;
     if (!s.model.saveStatus || !*s.model.saveStatus) s.model.saveStatus = kAutoSave;
 }
@@ -244,6 +250,11 @@ void PanelClick(int element)
     if (result.framegen >= 0) {
         vrsettings::SetFrameGen(result.framegen);
         Log("vr-settings: XrFrameGen -> %d (%s) from the VR panel\n", vrsettings::FrameGen(), vrsettings::FrameGen() == 2 ? "Quality: extrapolated frame" : vrsettings::FrameGen() ? "Quality: synthesized frame" : "Quality: repeat");
+    }
+    if (result.upscale >= 0) {   // E073
+        vrsettings::SetUpscale(result.upscale);
+        Log("vr-settings: XrUpscale -> %d (%s) from the VR panel; applies at the next start\n", vrsettings::Upscale(),
+            vrsettings::Upscale() == 67 ? "render 0.67 per axis" : vrsettings::Upscale() == 50 ? "render 0.5 per axis" : "off");
     }
     if (result.haptics >= 0) {
         vrsettings::SetHapticsStrength(result.haptics);

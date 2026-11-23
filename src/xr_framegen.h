@@ -41,6 +41,7 @@ bool Wanted();            // compiled, the setting is on (vrsettings::FrameGen) 
 
 struct Input {
     ID3D11Texture2D* eye[2]{};   // swapchain images holding engine frame N after AA; overwritten with S
+    ID3D11Texture2D* src[2]{};   // E073 upscaler: render-size images holding N after AA (pushed); eye[] is then only output
     std::int64_t format{};       // DXGI format of the XR images (state.format)
     XrPosef pose[2]{};           // poses / FOVs N was rendered with (LOCAL space)
     XrFovf fov[2]{};
@@ -53,9 +54,12 @@ struct Input {
     int foveaMode{};             // vrsettings::FoveationMode()
     bool haveWorldRot{};         // E071: left eye's rotation in the game world (vrcam::RenderedWorldRotation, row-major 3x3)
     float worldRot[9]{};         //   a jump > XrFrameGenTurnResetDeg between engine frames (snap turn) = TXFG_FRAME_RESET
+    bool haveWorldPos{};         // E073: left eye's position in the game world (m; stick walking moves it, the pose does not)
+    float worldPos[3]{};
 };
 struct Output {
     bool synthesized{};          // eye[] holds S: submit with pose[]/fov[]; false: eye[] holds N (submit N, repeat next)
+    bool eyeWritten{};           // E073 upscaler: eye[] holds a valid picture (S or upscaled N); false -> call Upscale
     XrPosef pose[2]{};
     XrFovf fov[2]{};
 };
@@ -81,6 +85,18 @@ bool SynthesizeNext(ID3D11DeviceContext* context, ID3D11Texture2D* const eye[2],
 bool TakeGpu(double& sumMs, unsigned& frames);
 // The repeat path ran in Quality (setting off, not a projection frame ...): history restarts at the next push.
 void NoteRepeat();
+// E073 lab (XrFrameGenTruth=N, Performance pacing = a new engine frame every call): ground truth for the synthesized
+// frame. Three consecutive engine frames A, G, B are copied while the camera moves through the world; S is synthesized
+// from (A, B) at t = G's position between A and B (world translation), once with the library's image-rotation search
+// (as the mod runs) and once without; A, G, B, S, R (left eye) are saved as fgt-<pid>-<tick>-*.bmp. Stalls when saving.
+void TruthStep(ID3D11DeviceContext* context, const Input& in);
+// E073 upscaler: true when this session renders below the eye size (gamecfg::UpscaleStart) and txfg is built in.
+bool UpscaleActive();
+// E073 upscaler without synthesis (Performance, Quality Repeat, menus, cinema screen, fallbacks): pushes the render-size
+// images (frame reset: no pair is kept) and writes the upscaled frame into eye[] (txfg_copy_newest). pose/fov may be
+// null (non-projection frames). False: eye[] not written.
+bool Upscale(ID3D11DeviceContext* context, ID3D11Texture2D* const src[2], ID3D11Texture2D* const eye[2], std::int64_t format,
+             const XrPosef* pose, const XrFovf* fov, XrTime displayTime);
 // Every 10 s from xr_screen's report: counters and costs since the last report.
 void Report();
 // Session totals (for the L2 report): native / synthesized / fallback.

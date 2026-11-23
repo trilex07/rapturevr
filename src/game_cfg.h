@@ -35,4 +35,11 @@ std::string LoadResAdaptText();
 void SaveResAdaptText(const std::string& text);
 // The EyeSizeCacheProfile set by the proxy (res-adapt state from an older profile is ignored too).
 int EyeSizeCacheProfile();
+// E073 upscaler: the early start thread records the eye (output) size and the engine render size it wrote into game.cfg
+// (render = output x XrUpscale %, multiple of 8). xr_screen keeps the swapchain at the output size while the engine
+// images arrive at the render size. False when the upscaler is off for this session.
+void SetUpscaleStart(int outW, int outH, int renderW, int renderH, int percent);
+bool UpscaleStart(int& outW, int& outH, int& renderW, int& renderH, int& percent);
+// Render size for an eye size and a percentage per axis (multiple of 8, at least 256).
+void UpscaleRenderSize(int outW, int outH, int percent, int& renderW, int& renderH);
 }

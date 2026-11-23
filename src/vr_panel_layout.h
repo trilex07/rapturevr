@@ -42,14 +42,17 @@ inline const Box kAa[3] = {{AaOff, {300, 928, 434, 994}}, {AaFxaa, {442, 928, 57
 inline const RECT kFgLabel{726, 924, 846, 998};
 inline const Box kFg[3] = {{FgRepeat, {848, 928, 942, 994}}, {FgSynth, {946, 928, 1040, 994}}, {FgExtrap, {1044, 928, 1136, 994}}};
 inline const RECT kControlsBox{16, 1010, 1136, 1084};
-// E049 Controls page: tilt input row.
-inline const RECT kTiltLabel{40, 742, 560, 790};
-inline const Box kTilt[2] = {{TiltStick, {584, 734, 852, 800}}, {TiltHand, {868, 734, 1136, 800}}};
+// E049 Controls page: tilt input row. E073: rows moved up 30 px (binding list packed tighter) for the upscaler row.
+inline const RECT kTiltLabel{40, 712, 560, 760};
+inline const Box kTilt[2] = {{TiltStick, {584, 704, 852, 770}}, {TiltHand, {868, 704, 1136, 770}}};
 // E064 Controls page: adaptive triggers and haptics strength rows (under the tilt row).
-inline const RECT kTrigLabel{40, 818, 560, 866};
-inline const Box kTrig[2] = {{TrigOff, {584, 810, 852, 876}}, {TrigOn, {868, 810, 1136, 876}}};
-inline const RECT kHapLabel{40, 894, 560, 942};
-inline const Box kHap[4] = {{HapFirst, {584, 886, 713, 952}}, {HapFirst + 1, {725, 886, 854, 952}}, {HapFirst + 2, {866, 886, 995, 952}}, {HapLast, {1007, 886, 1136, 952}}};
+inline const RECT kTrigLabel{40, 786, 560, 834};
+inline const Box kTrig[2] = {{TrigOff, {584, 778, 852, 844}}, {TrigOn, {868, 778, 1136, 844}}};
+inline const RECT kHapLabel{40, 860, 560, 908};
+inline const Box kHap[4] = {{HapFirst, {584, 852, 713, 918}}, {HapFirst + 1, {725, 852, 854, 918}}, {HapFirst + 2, {866, 852, 995, 918}}, {HapLast, {1007, 852, 1136, 918}}};
+// E073 Controls page: txfg upscaler Off / 0.67 / 0.5 (applies at the next start).
+inline const RECT kUpsLabel{40, 934, 560, 982};
+inline const Box kUps[3] = {{UpsOff, {584, 926, 760, 992}}, {UpsQuality, {772, 926, 948, 992}}, {UpsPerf, {960, 926, 1136, 992}}};
 inline constexpr int kSliderCells = SpeedLast - SpeedFirst + 1;   // 50..200 % in 10 % cells (walk and turn)
 static_assert(TurnLast - TurnFirst + 1 == kSliderCells, "turn slider cells");
 inline RECT Cell(const RECT& bar, int i)

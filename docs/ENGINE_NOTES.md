@@ -939,3 +939,52 @@ Starting point: L4 `e35-hmd2`, 23:42:16. The user switched AA on and `sys_spec_t
 - **L3 xrsim `e72-headwalk2` (final DLL `680da107…`, 40 s, short script):** ON after the start cutscene, `headWalkRotated` counted in the 10 s report, segments head +60 → error −14.9° (same spot as `e72-headwalk1`'s −6.3°: the first walk after the opening cutscene, probably terrain/obstacle sliding there — all other segments ±4°), head −60 → +2.9°. The strafe segment did not close because the shortened script dropped its `stick l center` (runner script error, not the mod).
 - **Plain Steam start:** `e72-plain1`, `e72-plain2` (E072 build) **and** `e72-plain-e71c-ref` (the installed E071c build `a3d5c0b0…`) all stop at the start menu: 8 Enter presses, no level load. SteamVR was not running (`get HMD failed result=-35`), so neither the pad hook nor the aim frame code runs; same failure with the old build → environment (the start menu takes no keyboard Enter right now), not E072. The E072 build was started through Steam (`steam://rungameid`) and reached the scene in both xrsim runs (runner cursor park + Enter). Uninstall hash-verified after every run; save folder restored 11/11 (`profile.xml` was rewritten by the game).
 - **Lab runner note:** `sim-run.ps1` treats the pause menu (`e_Render = 0`) as "scene not stable", restarts its script clock and presses Enter after 30 s, so script steps after a pause run late. Keep pause steps at the end of a script.
+
+### E073 — 2026-11-23 14:35–16:00, L4 `play10` (build E072 9607c4a): ghosting on near content while walking, foveation flicker near the gaze; txfg upscaler in the panel (Phase 4 frame generation / Phase 3 foveation / Phase 4 locomotion data; L1 ctest 23/23 incl. new `fovea_smoke` and `laser_smoke` checks; L2 xrsim `e73-truth1/2`, `e73-fovold(-t)`, `e73-fovnew(-t)`, `e73-ups-n100/n120/q120/q150/p150/perf`; L3 plain Steam start see below; L4 = the user's play10 log only)
+
+- **Ghosting while walking past near objects (Quality + Synth).**
+  - **`poseRatio=0.39..0.49` was the metric, not S's pose.** The library slerps the poses at t = 0.5 exactly (`txfg_core.cpp` `InterpolatePose`). The mod measured with `2 acos(|dot|)` in float; real head steps are 0.05–0.3° per engine frame, a dot a few ulps from 1. Simulated with exact slerp: 0.1° steps read 0.37, 0.2° read 0.48, 0.4° and up read 0.50. Now `2 atan2(|v|,|w|)` in double, steps > 0.2° only, plus a head-translation ratio. L2: 0.50 in every window (`e73-fovold`).
+  - **Ground truth (`XrFrameGenTruth=N`, new lab diagnostic):**
+    - Method: Performance pacing (a new engine frame every period). While the camera moves ≥ 0.6 cm per frame, three consecutive engine frames A, G, B are copied. txfg synthesizes S from (A, B) at t = G's position on the A→B translation, with and without the image-rotation search. A, G, B, S, R (left eye) are saved; `tools/fg_truth_report.py` scores S against the true middle frame G.
+    - Script `tools/sim-e73-truth-script.txt`: walk with the head turned 60–85° to the side, plus strafes, in the garden by the start (trees and bushes within 1–3 m). A→B 6–11 cm = the user's walk 170 % at 45 fps.
+    - **`e73-truth1` (pin 07a4151, 8 sets):** S 28.22 dB whole eye / 21.98 dB in the motion region / ghost 9.6 % of the motion region. Repeat (A or B) 23.2 / 16.4 / 29 %. Cross-fade (A+B)/2 25.3 / 18.9 / 22 %.
+    - **`e73-truth2` (pin cddf8ea, 10 sets):** S 28.52 / 22.42 / 8.9 %; repeat 23.7 / 16.9 / 28 %.
+    - With vs without the image-rotation search: **bit-identical** in every set.
+  - **Cause (library):** the worst 160 px block of every set is near foliage under translation, and there S is a cross-fade of A and B (doubled leaves) = the user's ghost. Stick walking translates the game camera; the headset pose does not move. The library's prior is a rotation homography only, the coarse-to-fine flow has no candidate for a small near object with 3–6× the background motion, and the mod passes no depth or motion vectors. Feedback with requests (camera translation/depth prior, base-level large-motion candidates, prefer one source over a blend, L1 "strafe-near" scene): `C:\Users\Trilex\trilex-xr-framegen\docs\FEEDBACK_RAPTUREVR_PARALLAX.md`.
+  - **Mod-side mitigation: none shipped.** Falling back to repeat for strong parallax measures worse by every metric (ghost 29 % vs 9 %, −5 dB), so Synth stays the default. A real fix needs depth per eye + the eye camera world transform passed to the library (follow-up; the transforms already exist in `vrcam::RenderedWorldRotation`).
+- **Foveation flicker close to the gaze (eye tracked).** Three causes found in play10 and the code:
+  1. **Gaze centre not canted.** E055 eyes are yawed ∓9.03° from the head view (PSVR2 fov L −61.5/+43.4). The VRS map took the head-view gaze tangent as if it were the eye's, so the 1x1 zone sat 9° off the gaze, outward in each eye. With the 26° ring the gaze was only 17° from the edge, inward. txfg's own foveation (`GazeUv`) was already canted, so S and N had different zones.
+  2. **Perf guard ratchet.** At the live switch to Performance (Quality eye size, 11.1 ms budget) the guard went to ×0.5 (`level 2 -> 3`) and never came back in Quality: for most of play10 the 1x1 zone was 13°, which minus the 9° offset leaves 4° from the gaze. txfg's synthesis rings were scaled too (13°/21°: reduced-quality synthesis near the gaze in every S frame).
+  3. **150 ms gaze hold:** every blink switched to the fixed 45/60 map and back.
+  - **Fix:**
+    - Gaze turned into each canted eye (`FoveationGazeCant=1`).
+    - Saccade-aware smoothing (`FoveationGazeFilter=1`: jumps > 4° at once, otherwise EMA 60 ms; L1 noise 0.76 → 0.21°).
+    - Hold 400 ms (`FoveationGazeHoldMs`).
+    - The guard keeps the 1x1 edge ≥ 26° (`FoveationGuardInnerMinDeg`) and resets on a live pacing change (`perf-guard: pacing changed … -> x1.00`).
+    - txfg rings never scaled by the guard.
+    - Eye rings 26:1x1/42:2x2 → **30:1x1, 38:1x2, 46:2x2, 4x4** (softer edge; `FoveationEyeSoftEdge`).
+    - Lab: synthetic gaze `FoveationSimGaze=1` and a margin metric `fovea: gaze margin to the 1x1 edge`.
+  - **L2 (Quality + Synth, synthetic gaze with noise, saccades, blinks):**
+    - Margin: old 17.0° mean (= 26 − 9) → new 28.8–28.9°.
+    - Fixed-map flashes on blinks: 158 → 12 per run (90 Hz), 4–24 → 0 per 10 s (turbo).
+    - Turbo GPU scene span 12.32 → 11.71 ms. Within run-to-run noise (~1 ms), so the larger zone is not measurably dearer; shading share 0.23 → 0.33.
+    - txfg 2.8 → 3.0 ms (wider txfg rings).
+    - The guard floor and the reset are L1 (`GuardEdges` x0.5 → 26/28/30) + code; the switch itself is not exercised at L2.
+- **Head walk segments (play10 −19 / −54°):** the error compared a segment's net heading with the stick direction at release. Large errors grow with length (median 8° < 1.5 m, 19° above) = turning or wall sliding during the walk. New fields `path error` (distance-weighted per-poll error) and `turned` (spread of the stick's world direction). L2 `e73-fovold-t`/`fovnew-t` (head swings + stick turns while walking): net error −86° / −65° with turned 229° / 360°, **path error 0.5° / 1.3°**. Not a bug; no behaviour change.
+- **Upscaler (txfg API v7, pin 07a4151 → cddf8ea, incl. a4352a4 frame borders on fast turns).**
+  - **How it works:**
+    - Panel Controls page row "Upscaler: Off / 0.67 / 0.5" and INI/file `XrUpscale` (0/67/50), plus `XrUpscaleSharpness` (empty = library default 0.5, 0 = off).
+    - Applies at the next start: the early thread writes r_Width/r_Height = eye size × % (`upscale: XrUpscale=67 -> engine renders 2216x2256 …`). res-adapt keeps choosing the eye (output) size in `eye-size.txt`, so the upscaler is a separate scale on top. res-adapt measures the real GPU cost, so it raises the size over later starts when upscaling is cheaper.
+    - The swapchain stays at the eye size. The copy/AA pass (FXAA/TAA, VRS) writes render-size images. txfg pushes those (upscale on push) and writes S or `txfg_copy_newest` into the swapchain.
+    - Works in every mode: Quality Synth/Extrap through the normal push, and Quality Repeat / Performance / menus / cinema screen through a push without synthesis (`xrfg::Upscale`, frame reset).
+  - **L2 (turbo GPU frame + txfg per engine frame, sharpness = mean |Laplacian| of 12 static centre crops resampled to one angular window, `tools/sharpness_compare.py`):**
+    - native 100 % (2760): 14.82 + 1.71 = 16.5 ms, sharpness 29.2;
+    - native 120 % (3312): 17.98 + 1.65 = 19.6 ms, 37.5;
+    - 120 % × 0.67 (render 2216): 13.09 + 3.00 = 16.1 ms, 22.7;
+    - 150 % × 0.67 (render 2768): 18.61 + 4.53 = 23.1 ms, 35.7;
+    - 150 % × 0.5: 15.57 + 4.50 = 20.1 ms, 25.7.
+    - Flicker (static, `flick%`) is lower with upscaling (0.23/0.48 vs 0.51/0.82) because less fine detail is left.
+  - **Verdict: at equal cost native is sharper in every pair** (100 % vs 120×0.67; 120 % vs 150×0.5; 150×0.67 costs more than 120 % native and is less sharp). The upscale pass costs ~1.4 ms at a 3312 eye and ~2.9 ms at 4136, which eats the render saving. **Default Off.** Only useful as a GPU saver below 100 % native on a weaker GPU.
+  - Performance mode (`e73-ups-perf`, 120 % x 0.67): push-only path runs (projected 730-752 per 10 s in turbo, 0 failures), GPU frame 13.77 ms. The push cost is not timed in this path (no `gpu_ms` from a push without synthesis); about 1.4 ms is expected from the Quality runs.
+  - Not shown: L4 legibility of burned-in text, thin-edge shimmer in the headset.
+- **L3 plain Steam start `e73-plain1`:** start menu reached, level load not confirmed, `get HMD failed result=-35` (headset not available to SteamVR), same as E072 with the E071c build → environment. Uninstall hash-verified; the 13 xrsim runs of E073 all started through Steam and reached the scene. Installed: dinput8 `75f06871…`, INI `d86307e1…`; save restored 11/11 (profile.xml rewritten by the game), `eye-size.txt`/`res-adapt.txt` unchanged.

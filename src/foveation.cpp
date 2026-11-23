@@ -76,9 +76,17 @@ struct State {
     int appliedEye{-1};
     DWORD lastRebuild{}, lastReport{};
     // gaze
-    float gaze[3]{};
+    float gaze[3]{};                    // E073: filtered (what the maps follow)
+    float gazeRaw[3]{0, 0, -1};         // E073: last valid raw sample (margin metric)
+    GazeFilter filter;
+    LARGE_INTEGER gazeQpc{};
     ULONGLONG gazeTick{};
     long gazeSamples{}, gazeInvalid{};
+    // E073 margin metric (per 10 s): distance from the raw gaze to the edge of the 1x1 zone, per eye, eye-tracked frames
+    double marginSum[2]{}; float marginMin[2]{1e9f, 1e9f}; long marginN{}, marginNear[2]{};
+    float innerEff{};                   // 1x1 edge of the last eye-tracked build (after the guard)
+    // E073 lab synthetic gaze
+    std::uint32_t simRng{12345u}; ULONGLONG simNextSaccade{}, simBlinkUntil{}, simNextBlink{}; float simTarget[2]{};
     // counters since the last report
     long binds{}, resets{}, sceneTargets{}, otherTargets{}, ldrSkipped{}, noEye{}, viewportRebinds{}, mapUpdates{}, frames{},
         framesGaze{}, framesFixed{}, framesEye[2]{};
@@ -117,7 +125,7 @@ void Log(const char* format, ...)
 
 template <class T> void Release(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
-bool GazeFresh() { return s.gazeTick && GetTickCount64() - s.gazeTick <= 150; }
+bool GazeFresh() { return s.gazeTick && GetTickCount64() - s.gazeTick <= s.options.gazeHoldMs; }   // E073: hold through blinks (was 150 ms)
 
 void Reset()
 {
@@ -244,14 +252,21 @@ bool BuildEye(int index, int mode)
     if (!m.haveFov || !s.sceneW || !s.sceneH) return false;
     const std::uint32_t tw = (s.sceneW + 15) / 16, th = (s.sceneH + 15) / 16;
     float cx = 0, cy = 0;
-    if (mode == 2) GazeTangent(s.gaze, cx, cy);
+    if (mode == 2) {
+        GazeTangent(s.gaze, cx, cy);
+        // E073: the gaze is a head-VIEW direction, the map is built in this eye's canted frame (E055: yaw -c, pitch cp
+        // from the runtime view; PSVR2 c = -+9 deg). Before E073 the head tangent was used as is.
+        float ox, oy;
+        if (s.options.gazeCant && ViewToCanted(cx, cy, s.cant[index][0].load(), s.cant[index][1].load(), ox, oy)) { cx = ox; cy = oy; }
+    }
     const float zk = s.zoneScale.load(std::memory_order_relaxed);
-    const float inner = (mode == 2 ? s.options.eyeInnerDeg : s.options.fixedInnerDeg) * zk;
-    const float outer = (mode == 2 ? s.options.eyeOuterDeg : s.options.fixedOuterDeg) * zk;
     Zones zones = mode == 2 ? s.eyeZones : s.fixedZones;
-    if (zk != 1.0f) for (int i = 0; i < zones.count; ++i) zones.edgeDeg[i] *= zk;   // E070: tighter rings under GPU load
+    GuardEdges(zones, zk, mode == 2 ? s.options.guardInnerMinDeg : 0.f);   // E070 tighter rings under GPU load; E073 1x1 floor
+    const float inner = zones.edgeDeg[0];
+    const float outer = zones.count > 1 ? zones.edgeDeg[zones.count - 1] : zones.edgeDeg[0];
+    if (mode == 2) s.innerEff = inner;
     const bool sameSize = m.texture[0] && m.tw == tw && m.th == th;
-    if (sameSize && m.builtMode == mode && std::fabs(cx - m.cx) < 0.02f && std::fabs(cy - m.cy) < 0.02f && m.inner == inner &&
+    if (sameSize && m.builtMode == mode && std::fabs(cx - m.cx) < 0.02f && std::fabs(cy - m.cy) < 0.02f && m.inner == inner && m.outer == outer &&
         m.maskBuilt == s.maskVersion.load())
         return true;
     m.tiles.resize(static_cast<size_t>(tw) * th);
@@ -333,7 +348,14 @@ void Arm(const std::filesystem::path& log, const Options& options)
         Log("fovea: %s zones %s (NV rates: 5 1x1, 6 1x2, 8 2x2, 9 2x4, 11 4x4, 0 cull)\n", what, line);
     };
     setup(s.fixedZones, options.fixedInnerDeg, options.fixedOuterDeg, options.fixedZones, "fixed");
-    setup(s.eyeZones, options.eyeInnerDeg, options.eyeOuterDeg, options.eyeZones, "eye");
+    {   // E073: the eye-tracked default gets a 1x2 band of 8 deg between 1x1 and 2x2 (a softer edge than 1x1 -> 2x2)
+        char soft[96]{};
+        if (options.eyeZones.empty() && options.eyeSoftEdge && options.eyeOuterDeg > options.eyeInnerDeg + 10.f)
+            std::snprintf(soft, sizeof soft, "%.0f:1x1,%.0f:1x2,%.0f:2x2,*:4x4", options.eyeInnerDeg, options.eyeInnerDeg + 8.f, options.eyeOuterDeg);
+        setup(s.eyeZones, options.eyeInnerDeg, options.eyeOuterDeg, soft[0] ? std::string(soft) : options.eyeZones, "eye");
+    }
+    Log("fovea: E073 gaze cant=%d filter=%d (saccade %.1f deg, tau %.0f ms) hold %u ms, guard 1x1 floor %.0f deg, sim gaze %d\n",
+        options.gazeCant ? 1 : 0, options.gazeFilter ? 1 : 0, options.saccadeDeg, options.gazeTauMs, options.gazeHoldMs, options.guardInnerMinDeg, options.simGaze);
     s.baseEye = s.eyeZones; s.baseFixed = s.fixedZones;
     if (options.abSeconds && !options.abZones.empty()) {
         setup(s.abZones, options.fixedInnerDeg, options.fixedOuterDeg, options.abZones, "A/B alternative (B)");
@@ -375,10 +397,12 @@ float ZoneScale() { return s.zoneScale.load(std::memory_order_relaxed); }
 int ActiveMode() { return s.effective.load(std::memory_order_relaxed); }
 void RingDegrees(int mode, float& inner, float& outer)
 {
-    const float k = s.zoneScale.load(std::memory_order_relaxed);   // E070: the perf guard narrows txfg's rings too
-    inner = (mode == 2 ? s.options.eyeInnerDeg : s.options.fixedInnerDeg) * k;
-    outer = (mode == 2 ? s.options.eyeOuterDeg : s.options.fixedOuterDeg) * k;
+    // E073: the configured rings, never narrowed by the perf guard (E070 did: txfg synthesized the area 13-21 deg from
+    // the gaze at reduced quality in every S frame while N had full quality there -> 45 Hz alternation near the gaze).
+    inner = mode == 2 ? s.options.eyeInnerDeg : s.options.fixedInnerDeg;
+    outer = mode == 2 ? s.options.eyeOuterDeg : s.options.fixedOuterDeg;
 }
+float EffectiveInnerDeg() { return s.innerEff > 0 ? s.innerEff : s.options.eyeInnerDeg; }
 
 void Install(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapChain*)
 {
@@ -523,6 +547,18 @@ void OnPresent(IDXGISwapChain* chain)
             s.lastRebuild = now;
         }
         if (hadEye) ++(mode == 2 ? s.framesGaze : s.framesFixed);
+        if (mode == 2 && hadEye && s.stereoFrame) {   // E073: margin of the raw gaze to the 1x1 edge in each eye's map
+            float gx, gy;
+            if (GazeTangent(s.gazeRaw, gx, gy)) {
+                for (int e = 0; e < 2; ++e) {
+                    float ox = gx, oy = gy;
+                    ViewToCanted(gx, gy, s.cant[e][0].load(), s.cant[e][1].load(), ox, oy);   // true position in the canted frame
+                    const float m = s.innerEff - TangentAngleDeg(ox, oy, s.eyes[e].cx, s.eyes[e].cy);
+                    s.marginSum[e] += m; if (m < s.marginMin[e]) s.marginMin[e] = m; if (m < 12.f) ++s.marginNear[e];
+                }
+                ++s.marginN;
+            }
+        }
     }
     s.effective.store(mode, std::memory_order_relaxed);
     if (now - s.lastReport >= 10000) {
@@ -537,6 +573,11 @@ void OnPresent(IDXGISwapChain* chain)
             Log("fovea: eye0 rendered(%.3f %.3f %.3f %.3f) lens(%.3f %.3f %.3f %.3f) centre(%.3f %.3f) tiles %ux%u\n",
                 s.eyes[0].rendered.l, s.eyes[0].rendered.r, s.eyes[0].rendered.u, s.eyes[0].rendered.d, s.eyes[0].lens.l,
                 s.eyes[0].lens.r, s.eyes[0].lens.u, s.eyes[0].lens.d, s.eyes[0].cx, s.eyes[0].cy, s.eyes[0].tw, s.eyes[0].th);
+        if (s.marginN)
+            Log("fovea: gaze margin to the 1x1 edge (%.1f deg, guard x%.2f) eye0 mean %.1f min %.1f eye1 mean %.1f min %.1f deg; frames < 12 deg %ld/%ld of %ld\n",
+                s.innerEff, s.zoneScale.load(), s.marginSum[0] / s.marginN, s.marginMin[0], s.marginSum[1] / s.marginN, s.marginMin[1],
+                s.marginNear[0], s.marginNear[1], s.marginN);
+        s.marginSum[0] = s.marginSum[1] = 0; s.marginMin[0] = s.marginMin[1] = 1e9f; s.marginN = s.marginNear[0] = s.marginNear[1] = 0;
         if (s.timing) {
             Log("fovea-gpu: scene span (first scene target -> Present) off n=%ld mean=%.3f max=%.2f ms | fixed n=%ld mean=%.3f max=%.2f ms | "
                 "eye n=%ld mean=%.3f max=%.2f ms | lost=%ld\n",
@@ -556,12 +597,40 @@ void SetGaze(const float direction[3], bool valid)
 {
     float cx, cy;
     if (valid && direction && GazeTangent(direction, cx, cy)) {
-        std::memcpy(s.gaze, direction, sizeof s.gaze);
+        LARGE_INTEGER now{}, f{};
+        QueryPerformanceCounter(&now); QueryPerformanceFrequency(&f);
+        const float dt = s.gazeQpc.QuadPart ? static_cast<float>((now.QuadPart - s.gazeQpc.QuadPart) * 1000.0 / f.QuadPart) : 0.f;
+        s.gazeQpc = now;
+        std::memcpy(s.gazeRaw, direction, sizeof s.gazeRaw);
+        float filtered[3];
+        FilterGaze(s.filter, direction, dt, s.options.saccadeDeg, s.options.gazeFilter ? s.options.gazeTauMs : 0.f, filtered);
+        std::memcpy(s.gaze, filtered, sizeof s.gaze);
         s.gazeTick = GetTickCount64();
         ++s.gazeSamples;
     } else {
         ++s.gazeInvalid;
     }
+}
+
+bool SimGaze(float direction[3], bool& valid)
+{
+    if (!s.options.simGaze) return false;
+    // E073 lab: fixations at random targets (yaw +-18, pitch -15..+8 deg) for 300-900 ms, instant saccades, white noise
+    // sigma ~0.8 deg per sample (PSVR2-like tracker noise), a blink (no data) of 120-260 ms every 3-5 s.
+    auto rnd = [&]() { s.simRng = s.simRng * 1664525u + 1013904223u; return (s.simRng >> 8) / 16777216.f; };
+    auto gauss = [&]() { float a = 0; for (int i = 0; i < 4; ++i) a += rnd(); return (a - 2.f) * 1.732f; };
+    const ULONGLONG now = GetTickCount64();
+    if (!s.simNextBlink) s.simNextBlink = now + 3000;
+    if (now >= s.simNextBlink) { s.simBlinkUntil = now + 120 + static_cast<ULONGLONG>(rnd() * 140); s.simNextBlink = now + 3000 + static_cast<ULONGLONG>(rnd() * 2000); }
+    if (now < s.simBlinkUntil) { valid = false; return true; }
+    if (now >= s.simNextSaccade) {
+        s.simTarget[0] = (rnd() * 2.f - 1.f) * 18.f; s.simTarget[1] = -15.f + rnd() * 23.f;
+        s.simNextSaccade = now + 300 + static_cast<ULONGLONG>(rnd() * 600);
+    }
+    const float yaw = (s.simTarget[0] + gauss() * 0.8f) * 0.0174533f, pitch = (s.simTarget[1] + gauss() * 0.8f) * 0.0174533f;
+    direction[0] = std::sin(yaw) * std::cos(pitch); direction[1] = std::sin(pitch); direction[2] = -std::cos(yaw) * std::cos(pitch);
+    valid = true;
+    return true;
 }
 
 namespace {
@@ -608,7 +677,7 @@ void DrawGazeMarker(ID3D11DeviceContext* context, ID3D11Texture2D* left, ID3D11T
     ID3D11DeviceContext1* context1{};
     if (FAILED(context->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&context1))) || !context1) return;
     float cx{}, cy{};
-    if (GazeTangent(s.gaze, cx, cy)) {
+    if (GazeTangent(s.gazeRaw, cx, cy)) {
         ID3D11Texture2D* textures[2] = {left, right};
         const float green[4] = {0.1f, 1.f, 0.2f, 1.f}, white[4] = {1.f, 1.f, 1.f, 1.f};
         for (int e = 0; e < 2; ++e) {
@@ -620,10 +689,13 @@ void DrawGazeMarker(ID3D11DeviceContext* context, ID3D11Texture2D* left, ID3D11T
             const Tangents& r = s.eyes[e].rendered;
             const auto px = [&](float tx) { return static_cast<LONG>((tx - r.l) / (r.r - r.l) * d.Width); };
             const auto py = [&](float ty) { return static_cast<LONG>((r.u - ty) / (r.u - r.d) * d.Height); };
-            const LONG x = px(cx), y = py(cy);
-            // Full-rate zone: the tangent box of the inner ring around the gaze (approximation of the circle).
-            const float t = std::tan(s.options.eyeInnerDeg * 0.0174533f);
-            const LONG zx0 = px(cx - t), zx1 = px(cx + t), zy0 = py(cy + t), zy1 = py(cy - t);
+            float gx = cx, gy = cy;   // E073: raw gaze in this eye's canted frame (white), zone around the map's centre (green)
+            ViewToCanted(cx, cy, s.cant[e][0].load(), s.cant[e][1].load(), gx, gy);
+            const LONG x = px(gx), y = py(gy);
+            // Full-rate zone: the tangent box of the inner ring around the map centre (approximation of the circle).
+            const float t = std::tan(EffectiveInnerDeg() * 0.0174533f);
+            const float mx = s.eyes[e].cx, my = s.eyes[e].cy;
+            const LONG zx0 = px(mx - t), zx1 = px(mx + t), zy0 = py(my + t), zy1 = py(my - t);
             const LONG k = 4;   // line thickness
             const D3D11_RECT zone[4] = {{zx0, zy0, zx1, zy0 + k}, {zx0, zy1 - k, zx1, zy1}, {zx0, zy0, zx0 + k, zy1}, {zx1 - k, zy0, zx1, zy1}};
             const D3D11_RECT dot[5] = {{x - 6, y - 6, x + 6, y + 6}, {x - 30, y - 30, x + 30, y - 26}, {x - 30, y + 26, x + 30, y + 30},

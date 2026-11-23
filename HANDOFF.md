@@ -2,6 +2,45 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 16:00 (2026-11-23) — E073: duchy przy bliskich obiektach, migotanie foveacji przy środku, upscaler w panelu (lista kontrolna do gogli poniżej)
+**Zainstalowane (E073):** dinput8 75f06871332924f1…, INI d86307e19d6e20e3…. Biblioteka txfg przesunięta na `cddf8ea` (API v7: upscaler + poprawka brzegów kadru przy szybkim obrocie). Zapis gry przywrócony po testach (11/11 SHA-256); `eye-size.txt`, `res-adapt.txt` i plik panelu nietknięte (res-adapt z play10 ustawił sam następny start Quality na **115 %**).
+
+**1. Duchy przy chodzeniu obok bliskich rzeczy (Quality + Synth) — przyczyna w bibliotece, nie w modzie.**
+- `poseRatio 0.39..0.49` z Twojego logu to był błąd samego pomiaru (float przy małych ruchach głowy). Poza klatki S jest dokładnie w połowie; nowy pomiar pokazuje 0.50.
+- W symulatorze zrobiłem prawdziwy test: trzy kolejne klatki gry, środkowa jest „prawdą”.
+  - Klatka syntezowana jest wyraźnie lepsza niż powtórka: 28.5 wobec 23.7 dB, duchy na 9 % zamiast 28 % ruchomej części obrazu.
+  - Przy bliskich liściach/gałęziach przy chodzeniu gałką S nadal miesza dwie pozycje (dwoi się).
+  - Biblioteka wie tylko o obrocie głowy, nie o przesunięciu kamery gałką, i nie ma głębi.
+- Przełączanie na powtórkę byłoby gorsze, więc Synth zostaje. Opis i prośby dla biblioteki: `trilex-xr-framegen\docs\FEEDBACK_RAPTUREVR_PARALLAX.md`.
+- Prawdziwa poprawka = mod podaje bibliotece głębię oczu (osobne zadanie).
+
+**2. Migotanie foveacji blisko środka — trzy przyczyny, wszystkie poprawione.**
+- (a) Strefa pełnej rozdzielczości była przesunięta o 9° od miejsca, w które patrzysz, w każdym oku w inną stronę: oczy PSVR2 są „skręcone”, a mod tego nie uwzględniał.
+- (b) Po przełączeniu w panelu na Performance zabezpieczenie GPU zmniejszyło strefy do połowy (13°) i nie wróciło po powrocie do Quality.
+- (c) Każde mrugnięcie przełączało na stały wzór i z powrotem.
+- **Teraz:** strefa liczona w każdym oku osobno, wzrok wygładzony (skoki oczu przechodzą od razu), mrugnięcie trzymane 400 ms. Zabezpieczenie nie schodzi poniżej 26° i resetuje się po zmianie trybu. Strefy 30° pełna / 38° pół / 46° ćwierć.
+- L2: odstęp wzroku od krawędzi strefy 17° → 29°, bez mierzalnego kosztu GPU.
+
+**3. Chodzenie za głową (E072):** duże „błędy” w logu to były zakręty w trakcie marszu, nie błąd. Nowe pole `path error` w logu pokazuje prawdziwy kierunek (w symulatorze 0.5–1.3°).
+
+**4. Upscaler (prośba):** panel → Controls → „Upscaler: Off / 0.67 / 0.5” (działa **od następnego startu**, w Quality i Performance). Gra rysuje mniej pikseli, txfg skaluje do rozmiaru oka. L2: przy tym samym koszcie GPU natywna rozdzielczość jest ostrzejsza (np. 100 % natywnie = 16.5 ms i ostrzej niż 120 % × 0.67 = 16.1 ms). Dlatego domyślnie **Off**; ma sens tylko na słabszym GPU.
+
+**Lista kontrolna w goglach (~15 min, Quality + Synth, foveacja Eye tracked):**
+1. Patrz na tekst/krawędzie blisko środka i przesuwaj wzrok bez ruchu głową: czy migotanie „przy środku” zniknęło? Mrugnij kilka razy: bez błysków?
+2. Panel: przełącz Performance ↔ Quality i wróć. Foveacja ma zostać taka sama (log `perf-guard: pacing changed … x1.00`).
+3. Idź gałką obok płotu/krzaka/drzewa, patrząc na nie z boku. Duchy nadal będą (biblioteka), ale porównaj z panelem Quality: Repeat — co jest mniej męczące?
+4. Chodzenie Head: idź prosto, rozglądając się. Wyślij log (linie `walk segment … path error`).
+5. Opcjonalnie upscaler: panel → Controls → 0.67, wyjdź, uruchom ponownie. Ostrość, płynność, napisy? Potem wróć na Off (i restart).
+6. Wyjdź normalnie, wyślij `Bin64\RaptureVR.log` (linie `fovea: gaze margin`, `xr-fg:`, `perf-guard:`, `upscale:`).
+
+**Jeśli coś nie tak (`Bin64\RaptureVR.ini`):**
+- Foveacja po staremu: `FoveationGazeCant=0`, `FoveationGazeFilter=0`, `FoveationGazeHoldMs=150`, `FoveationGuardInnerMinDeg=0`, `FoveationEyeInnerDeg=26`, `FoveationEyeOuterDeg=42`, `FoveationEyeSoftEdge=0`.
+- Większa strefa: `FoveationEyeInnerDeg=34`.
+- Mniej wygładzania: `FoveationGazeTauMs=30`.
+- Upscaler na stałe off: `XrUpscale=0` (panel nadpisuje).
+
+Szczegóły: ENGINE_NOTES E073. **Zwykły start ze Steam (L3 `e73-plain1`):** zatrzymał się na menu startowym jak w E072 (`get HMD failed -35`, gogle niedostępne) — stan komputera; start ze Steam w symulatorze działał we wszystkich 13 przebiegach. **Następna sesja:** wyniki z gogli, potem paczka do TrilexModInstaller.
+
 ### Update 14:30 (2026-11-23) — E072: chodzenie w kierunku głowy działa zawsze (lista kontrolna do gogli poniżej)
 **Zainstalowane (14:30, E072):** dinput8 680da10754baa0fe…, INI 5f95885d8ea2c96a… (bez zmian). Wszystko z E071–E071c (Quality 120 %, wyostrzanie, framegen) zostaje bez zmian. Zapis gry przywrócony po testach: 11/11 SHA-256 identyczne; `eye-size.txt`, `res-adapt.txt` i plik panelu nietknięte.
 **Przyczyna "działa tylko co jakiś czas":** tryb Głowa (`VrAimMode=1`) czekał, aż mod znajdzie w pamięci gry miejsce kąta widoku. W Twoim play8 nie udało się to ani razu (13 prób), w play7 raz na ~38 startów — tylko wtedy chodzenie szło za głową.
