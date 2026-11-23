@@ -238,7 +238,7 @@ void Load(const std::filesystem::path& ini, std::string* log)
     v.profile = d.profile;
     profileCurrent = d.profile;
     Apply(v);
-    overscanQ.store(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"XrOverscanQuality", 8, ini.c_str())));   // E069
+    overscanQ.store(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"XrOverscanQuality", 0, ini.c_str())));   // E069; E070: default 0 (user: no visible gain)
     overscanP.store(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"XrOverscanPerf", 0, ini.c_str())));
     if (startChoice.load() < 0) startChoice.store(v.scale);
     engineSharpen.store(GetPrivateProfileIntW(L"RaptureVR", L"VrSharpenEngine", 0, ini.c_str()) != 0);
