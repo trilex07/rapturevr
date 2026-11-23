@@ -33,6 +33,8 @@ std::atomic<int> adaptiveTriggers{1};   // E064
 std::atomic<int> hapticsStrength{1};
 std::atomic<int> frameGen{0};   // E066
 int ClampHaptics(int v) { return v < 0 ? 0 : v > 3 ? 3 : v; }
+std::atomic<int> overscanQ{8}, overscanP{0}, startChoice{-1};   // E069 overscan (%), choice at the first load
+std::atomic<bool> engineSharpen{false};   // E069 VrSharpenEngine
 int ClampScale(int v) { return v == 0 || v == RenderScaleQuality ? v : v < 25 ? 25 : v > 200 ? 200 : v; }   // E051: 0 = Auto; E060: 1 = Quality
 int ClampVignette(int v) { return v < 0 ? 0 : v > 2 ? 2 : v; }
 int ClampSharpen(int v) { return v < -1 ? -1 : v > 100 ? 100 : v; }
@@ -236,6 +238,10 @@ void Load(const std::filesystem::path& ini, std::string* log)
     v.profile = d.profile;
     profileCurrent = d.profile;
     Apply(v);
+    overscanQ.store(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"XrOverscanQuality", 8, ini.c_str())));   // E069
+    overscanP.store(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"XrOverscanPerf", 0, ini.c_str())));
+    if (startChoice.load() < 0) startChoice.store(v.scale);
+    engineSharpen.store(GetPrivateProfileIntW(L"RaptureVR", L"VrSharpenEngine", 0, ini.c_str()) != 0);
     if (log) {
         char line[1024];
         sprintf_s(line, "vr-settings: user file %ls %s; aim=%d fovea=%d walk=%d snap=%d turn=%d screen=%d (INI aim=%d fovea=%d walk=%d snap=%d turn=%d screen=%d)%s\n",
@@ -264,6 +270,14 @@ void SetTurnSpeedPercent(int percent) { turnSpeed.store(ClampStep(percent, TurnS
 int AntiAliasing() { return antiAliasing.load(); }
 void SetAntiAliasing(int mode) { antiAliasing.store(mode >= 0 && mode <= 2 ? mode : 0); }
 int RenderScalePercent() { return renderScale.load(); }
+double Overscan(int choice)
+{
+    const int pct = choice == RenderScaleQuality ? overscanQ.load() : choice == 0 ? overscanP.load() : 0;
+    return 1.0 + (pct < 0 ? 0 : pct > 30 ? 30 : pct) / 100.0;
+}
+
+bool EngineSharpen() { return engineSharpen.load(); }
+double StartOverscan() { const int c = startChoice.load(); return c < 0 ? 1.0 : Overscan(c); }
 void SetRenderScalePercent(int percent) { renderScale.store(ClampScale(percent)); }
 int AdaptiveTriggers() { return adaptiveTriggers.load(); }
 void SetAdaptiveTriggers(int on) { adaptiveTriggers.store(on ? 1 : 0); }

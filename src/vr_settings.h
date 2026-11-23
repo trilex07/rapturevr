@@ -78,6 +78,16 @@ void SetTiltMode(int mode);              // clamped to 0..1
 constexpr int RenderScaleQuality = 1;
 constexpr int RenderScaleChoices[6] = {0, RenderScaleQuality, 80, 100, 120, 140};   // E062: 120 %+ start works again (menu cursor park); fixed sizes run at the full headset rate
 int RenderScalePercent();                 // 0 = Performance (Auto), 1 = Quality
+// E069 overscan: the eye frustum's tangents are widened by this factor (>= 1) and the eye pixel count grows by its square,
+// so SteamVR has image beyond the lens edge when it reprojects an older frame (L4 play7: black edge at fast head turns).
+// INI XrOverscanQuality (%, default 8) / XrOverscanPerf (%, default 0); fixed panel sizes get none. Overscan(choice) for a
+// panel choice (sizes for the next start), StartOverscan() for the choice this session started with (the frustum).
+double Overscan(int choice);
+double StartOverscan();
+// E069 (L4 play7 / L2 e69-sh0): the engine's r_Sharpening makes the game draw its prompt/tutorial vector fills in a way the
+// prompt signal does not see (no hand, game dots stay). VrSharpenEngine=0 (default): r_Sharpening is held at 0 and the
+// panel's sharpening value drives the mod's own TAA sharpening instead; 1 = E043 behaviour (engine sharpening).
+bool EngineSharpen();
 // E052 own anti-aliasing on the eye images (src/eye_aa.cpp): 0 off, 1 FXAA, 2 FXAA + temporal accumulation (E063 TAA).
 // INI/file `VrAntiAliasing`.
 int AntiAliasing();

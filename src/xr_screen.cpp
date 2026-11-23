@@ -13,6 +13,7 @@
 #include "xr_input.h"
 #include "xr_laser.h"
 #include "xr_icon.h"
+#include "xr_hud.h"
 #include "eye_aa.h"
 #include "xr_vignette.h"
 #include "foveation.h"
@@ -96,7 +97,7 @@ struct State {
     // E060 Quality mode: every submitted frame is submitted again (same layers, same images) for the next display period,
     // so new eye images arrive exactly every second period. gapHist: display periods between frames with NEW images
     // (from predictedDisplayTime, projection frames only), [0] = 1, [1] = 2, [2] = 3, [3] = 4+; repeats = repeat submissions.
-    bool halfRate{}; XrTime lastNewDisplay{}; unsigned gapHist[4]{}, repeats{}, repeatFails{};
+    bool halfRate{}, livePace{true}; XrTime lastNewDisplay{}; unsigned gapHist[4]{}, repeats{}, repeatFails{};
     LARGE_INTEGER lastNewWall{}; unsigned wallHist[4]{};   // wall clock between new images: <16.7, <27.8, <38.9, more ms
     unsigned stepFrames{};
     LARGE_INTEGER lastSubmitEnd{};
@@ -201,6 +202,10 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     // E060: Quality = half the headset rate for this session (the panel choice applies at the next start, like the size).
     state.halfRate = vrsettings::RenderScalePercent()==vrsettings::RenderScaleQuality;
     if (state.halfRate) Log("xr-pace: Quality mode: each frame is shown for two display periods (half rate, E060)\n");
+    {   // E069: XrPaceLive=0 restores the E060 rule (pacing fixed for the session)
+        const auto ini=state.log.parent_path()/L"RaptureVR.ini";
+        state.livePace=GetPrivateProfileIntW(L"RaptureVR",L"XrPaceLive",1,ini.c_str())!=0;
+    }
     // App-local loader deployed by receipt, never a path from the working dir.
     wchar_t executable[MAX_PATH]{}; GetModuleFileNameW(nullptr, executable, MAX_PATH);
     const auto loaderPath = std::filesystem::path(executable).parent_path() / L"openxr_loader.dll";
@@ -323,6 +328,8 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     xrfg::Configure(state.log);   // E066
     xrvignette::Create(state.get, state.instance, state.session, device, state.format);
     if (xricon::Enabled()) xricon::Create(state.get, state.instance, state.session, device, state.format);
+    xrhud::SetLog(state.log);   // E069 text layer (HudPlace=3)
+    if (xrhud::Wanted()) xrhud::Create(state.get, state.instance, state.session, state.format);
     Log("xr-screen: ready %ux%u per eye; TWO NATIVE EYE SCREEN layers, head-locked, NO game camera tracking\n",width,height);
     return true;
 }
@@ -420,6 +427,17 @@ void NoteFrameClass(int cls)
 void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& sources)
 {
     if (!Events() || !state.running) return;
+    {   // E069 (L4 play7): the panel's Quality choice switches the pacing at once. The session had started at a fixed 140 %
+        // (full rate) and the user chose Quality in the panel; the pacing waited for a restart that never came, so the
+        // whole session ran 3744x3824 at 90 Hz (GPU 17 ms, new images 69 % one / 30 % two periods = the uneven fps in
+        // fpsVR) and frame generation never ran. The eye size still changes only at the next start (E059).
+        const bool want=state.livePace ? vrsettings::RenderScalePercent()==vrsettings::RenderScaleQuality : state.halfRate;
+        if (want!=state.halfRate) {
+            state.halfRate=want;
+            Log("xr-pace: pacing switched live to %s (VR panel; eye size %ux%u stays until the next start)\n",
+                want?"Quality (half rate)":"Performance (full rate)",state.width,state.height);
+        }
+    }
     static LARGE_INTEGER frequency{}; if (!frequency.QuadPart) QueryPerformanceFrequency(&frequency);
     LARGE_INTEGER mark{}; QueryPerformanceCounter(&mark);
     const auto step=[&](int slot) {
@@ -606,7 +624,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
     if (projectionHeader) { end.layerCount=1; end.layers=&projectionHeader; }
     // E031: laser ray/dot and the VR panel only while the anchored cinema screen is shown (no projection layer).
     std::array<XrCompositionLayerQuad,3> extra{};
-    std::array<const XrCompositionLayerBaseHeader*,6> all{};
+    std::array<const XrCompositionLayerBaseHeader*,8> all{};
     if (xrlaser::Enabled()) {
         const bool screenShown=copied && !projectionHeader && state.anchored;
         const int room=static_cast<int>(state.maxLayers>end.layerCount?state.maxLayers-end.layerCount:0);
@@ -624,6 +642,13 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         xrvignette::Frame(context,state.viewSpace,projectionHeader!=nullptr,&vignetteLayer)) {
         if (end.layers!=all.data()) { for (uint32_t i=0;i<end.layerCount;++i) all[i]=end.layers[i]; end.layers=all.data(); }
         all[end.layerCount++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&vignetteLayer);
+    }
+    // E069: the game's text (subtitles) as one head-locked quad, under the icon.
+    XrCompositionLayerQuad hudLayer{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    if (xrhud::Ready() && end.layerCount<state.maxLayers && end.layerCount<all.size() &&
+        xrhud::Frame(context,state.viewSpace,projectionHeader!=nullptr,&hudLayer)) {
+        if (end.layers!=all.data()) { for (uint32_t i=0;i<end.layerCount;++i) all[i]=end.layers[i]; end.layers=all.data(); }
+        all[end.layerCount++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&hudLayer);
     }
     // E034: own interaction icon, head-locked, only in tracked gameplay frames.
     XrCompositionLayerQuad iconLayer{XR_TYPE_COMPOSITION_LAYER_QUAD};

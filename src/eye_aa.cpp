@@ -1,5 +1,6 @@
 // See eye_aa.h.
 #include "eye_aa.h"
+#include "vr_settings.h"
 #include <Windows.h>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
@@ -442,7 +443,11 @@ bool ApplyTemporal(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Tex
     context->RSSetViewports(1, &vp);
     context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
     context->OMSetDepthStencilState(nullptr, 0);
-    const bool sharpen = taaOptions.sharpen > 0;
+    // E069: with the engine's sharpening off (VrSharpenEngine=0) the panel's value (0..100 %) sharpens here: 100 % = 0.6
+    // (e63-taa6: 0.3 = visibly sharper). The INI EyeTaaSharpen stays the minimum.
+    float sharpAmount = taaOptions.sharpen;
+    if (!vrsettings::EngineSharpen()) { const int p = vrsettings::SharpenPercent(); if (p > 0) sharpAmount = (std::max)(sharpAmount, p * 0.006f); }
+    const bool sharpen = sharpAmount > 0;
     // Without sharpening one MRT pass writes the swapchain image and the next history. With it, target 0 is a dummy
     // (the history again is not allowed: same resource twice), so pass 1 writes the history only (null RTV in slot 0).
     ID3D11RenderTargetView* outs[2] = {sharpen ? nullptr : rtv.Get(), h.rtv[next].Get()};
@@ -451,7 +456,7 @@ bool ApplyTemporal(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Tex
     ID3D11ShaderResourceView* none[2]{};
     context->PSSetShaderResources(0, 2, none);
     if (sharpen) {
-        TaaConstants k = c; k.opt[1] = taaOptions.sharpen;
+        TaaConstants k = c; k.opt[1] = sharpAmount;
         context->UpdateSubresource(taaConstants.Get(), 0, nullptr, &k, 0, 0);
         ID3D11RenderTargetView* one[2] = {rtv.Get(), nullptr};
         context->OMSetRenderTargets(2, one, nullptr);

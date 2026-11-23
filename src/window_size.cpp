@@ -110,6 +110,9 @@ void SetI(void* var, int v) { using Fn = void(__fastcall*)(void*, int); reinterp
 int autoScale{85};
 int qualityScale{120};   // E060: VrQualityScale (start size of the half-rate Quality mode)
 int PctFor(int choice) { return choice == 0 ? autoScale : choice == vrsettings::RenderScaleQuality ? qualityScale : choice; }
+// E069: linear eye-size factor of a panel choice: its percentage times the overscan of that mode (vr_camera widens the
+// frustum by the same factor at the next start, so the pixel density stays the mode's).
+double ScaleFor(int choice, int pct) { return pct / 100.0 * vrsettings::Overscan(choice); }
 
 // E062 res-adapt (res_adapt.h): the start size of Performance and Quality follows the user's GPU. Each 10 s window of
 // running gameplay (>= 80 % of the mode's target frames) counts; it is late when > 2 % of its new eye images came late.
@@ -125,7 +128,7 @@ ULONGLONG aLastTick{};
 void SaveAdapt(int scale)
 {
     gamecfg::SaveResAdaptText(resadapt::Format(adaptState));
-    const rsize::Size size = rsize::FromRecommended(liveRecW, liveRecH, scale / 100.0, liveAspect);
+    const rsize::Size size = rsize::FromRecommended(liveRecW, liveRecH, ScaleFor(adaptMode == 1 ? vrsettings::RenderScaleQuality : 0, scale), liveAspect);
     if (size.width > 0) gamecfg::SaveEyeSize(size.width, size.height);
 }
 void AdaptStep()
@@ -222,7 +225,7 @@ void AutoStep()
     if (next == autoScale) return;
     Log("render-size: Auto %d %% -> %d %% (%.1f fps of %.1f Hz, wait %.2f ms)\n", autoScale, next, rate, hz, waitMs);
     autoScale = next; autoSlow = autoFast = 0; autoHoldUntil = now + 6000;
-    const rsize::Size size = rsize::FromRecommended(liveRecW, liveRecH, autoScale / 100.0, liveAspect);
+    const rsize::Size size = rsize::FromRecommended(liveRecW, liveRecH, ScaleFor(0, autoScale), liveAspect);
     wantW = size.width; wantH = size.height;
 }
 
@@ -284,7 +287,7 @@ DWORD WINAPI Watch(LPVOID)
                 autoScale, perfLimits.min, perfLimits.max, qualityScale, qualityLimits.min, qualityLimits.max,
                 liveScale == 0 ? "Performance" : liveScale == vrsettings::RenderScaleQuality ? "Quality" : "fixed size (no adapt)");
         }
-        runtimeScale = PctFor(liveScale) / 100.0;
+        runtimeScale = ScaleFor(liveScale, PctFor(liveScale));   // E069: x overscan of the mode
         const rsize::Size size = rsize::FromRecommended(recW, recH, runtimeScale, aspect);
         wantW = size.width; wantH = size.height;
         Log("render-size: source=runtime recommended %ux%u per eye, RenderScale=%.2f, aspect %.3f (%s) -> %dx%d (same pixel count x scale^2) after %lu ms\n",
@@ -318,7 +321,7 @@ DWORD WINAPI Watch(LPVOID)
             liveScale = vrsettings::RenderScalePercent();
             adaptDecided = true;   // E062: this session's windows belong to the start mode/size; no decision after a change
             const int pct = PctFor(liveScale);
-            const rsize::Size size = rsize::FromRecommended(liveRecW, liveRecH, pct / 100.0, liveAspect);
+            const rsize::Size size = rsize::FromRecommended(liveRecW, liveRecH, ScaleFor(liveScale, pct), liveAspect);
             wantW = size.width; wantH = size.height; attempts = 0; lastAttempt = 0; autoHoldUntil = GetTickCount64() + 6000;
             Log("render-size: VR panel resolution %s %d %% -> %dx%d\n", liveScale == 0 ? "Performance, starting at" : liveScale == vrsettings::RenderScaleQuality ? "Quality (half rate)" : "", pct, wantW, wantH);
             if (saveForNextStart) { gamecfg::SaveEyeSize(wantW, wantH); Log("eye-size: %dx%d saved for the next start (in-session size changes are rebuilt to the start size, E059)\n", wantW, wantH); }

@@ -156,12 +156,12 @@ void HoldSharpening(unsigned& overrides)
     if (sharpenPercent < 0) return;
     void* var = GetCVar("r_Sharpening");
     if (!var) return;
-    const float want = sharpenPercent / 100.f;
+    const float want = vrsettings::EngineSharpen() ? sharpenPercent / 100.f : 0.f;   // E069: own TAA sharpening instead (eye_aa)
     const float before = GetF(var);
     if (before > want - 0.005f && before < want + 0.005f) return;
     SetF(var, want);
     ++overrides;
-    Log("sharpen: r_Sharpening %g -> %g (VrSharpening=%d, E043) overrides=%u tick=%llu\n", before, GetF(var), sharpenPercent, overrides,
+    Log("sharpen: r_Sharpening %g -> %g (VrSharpening=%d, engine=%d, E043/E069) overrides=%u tick=%llu\n", before, GetF(var), sharpenPercent, vrsettings::EngineSharpen() ? 1 : 0, overrides,
         GetTickCount64());
 }
 

@@ -9,6 +9,7 @@
 #include "xr_input.h"
 #endif
 #include "vr_aim.h"
+#include "vr_settings.h"
 #include <atomic>
 #include <cmath>
 #include <cstdarg>
@@ -186,7 +187,13 @@ void BuildEye(int eye, std::uint8_t* camera, const std::uint8_t* centre, EyeBuil
     float tl, tr, tu, td;
     if (options.runtimeFov) {
         vrm::Fov f{view.fov.angleLeft, view.fov.angleRight, view.fov.angleUp, view.fov.angleDown};
-        if (options.cantedFov) f = {-cantHw, cantHw, cantHh, -cantHh};
+        if (options.cantedFov) {
+            // E069: overscan (Quality start: tangents x1.08 by default) - the submitted FOV is the rendered one, so the
+            // compositor keeps the extra border for reprojection; culling, foveation, TAA and the HUD all read this frustum.
+            const float k = static_cast<float>(vrsettings::StartOverscan());
+            const float hw = std::atan(std::tan(cantHw) * k), hh = std::atan(std::tan(cantHh) * k);
+            f = {-hw, hw, hh, -hh};
+        }
         else if (options.symmetricFov) f = vrm::SymmetricCover(f);
         tl = std::tan(f.left); tr = std::tan(f.right); tu = std::tan(f.up); td = std::tan(f.down);
     } else {
