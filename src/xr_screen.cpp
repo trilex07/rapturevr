@@ -260,7 +260,7 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     if (fovea::MaskWanted()) Log("xr-screen: visibility mask extension %s\n", mask ? "requested" : "not available; mask cull off");
     xrinput::EnableGaze(gaze);
     XrInstanceCreateInfo create{XR_TYPE_INSTANCE_CREATE_INFO};
-    strcpy_s(create.applicationInfo.applicationName,"RaptureVR stereo SCREEN diagnostic");
+    strcpy_s(create.applicationInfo.applicationName,"RaptureVR");
     create.applicationInfo.apiVersion=XR_MAKE_VERSION(1,0,0);
     create.enabledExtensionCount=nameCount; create.enabledExtensionNames=names;
     if (fovea::GazeWanted()) Log("xr-screen: eye gaze extension %s\n", gaze ? "requested" : "not available (or XrPad off); eye-tracked foveation runs fixed");
