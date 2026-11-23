@@ -16,6 +16,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #endif
 
 namespace xrfg {
@@ -25,7 +26,8 @@ bool Compiled() { return false; }
 bool Wanted() { return false; }
 Next Synthesize(ID3D11DeviceContext*, const Input&, Output& out) { out = Output{}; return Next::None; }
 bool CopyNative(ID3D11DeviceContext*, ID3D11Texture2D* const*) { return false; }
-bool SynthesizeNext(ID3D11DeviceContext*, ID3D11Texture2D* const*, Output& out) { out = Output{}; return false; }
+bool SynthesizeNext(ID3D11DeviceContext*, ID3D11Texture2D* const*, Output& out, XrTime) { out = Output{}; return false; }
+bool TakeGpu(double& sumMs, unsigned& frames) { sumMs = 0; frames = 0; return false; }
 void NoteRepeat() {}
 void Report() {}
 void Totals(unsigned long long& a, unsigned long long& b, unsigned long long& c) { a = b = c = 0; }
@@ -46,6 +48,8 @@ struct Window {   // per 10 s report
     unsigned long long tilesFull{}, tilesReduced{};
     double ratioSum{}; unsigned ratioN{};
     unsigned gazeUv{};
+    unsigned irregular{};          // E070: extrapolation skipped (uneven engine cadence), N shown again
+    double tSum{}; unsigned tN{};  // E070: extrapolation t actually used
 };
 // Diagnostic capture (XrFrameGenCapture): one set per XrFrameGenCaptureSeconds, saved over three periods.
 enum class Cap { Idle, AfterPush, AfterSecond };
@@ -71,12 +75,16 @@ struct State {
     bool disabled{}; const char* disabledWhy{""};
     unsigned slowStreak{}, errorsTotal{};
     XrPosef prevPose{}; bool havePrev{};
+    XrTime prevDisplay{};          // E070: display time of the previous pushed N
+    bool extrapGuard{true};        // E070 XrFrameGenExtrapGuard
+    std::atomic<double> gpuTake{0}; std::atomic<unsigned> gpuTakeN{0};   // E070: for TakeGpu
     // E068 extrapolation: what period k leaves for period k+1
     struct Pending {
         bool armed{};
         txfg_synth_desc sd{};      // foveation/gaze from period k; out_color set in k+1
         XrPosef nPose{}, prior{};  // left-eye pose of N and of N-1 (pose check)
         bool hadPrev{}, havePrior{};
+        XrTime nDisplay{}; XrDuration step{}, period{};   // E070: N's display time, N-1 -> N interval, display period
     } ext;
     // capture in progress
     Cap cap{Cap::Idle}; ULONGLONG capStamp{}; bool capExtrap{}; bool capPrev{};
@@ -278,6 +286,7 @@ void AccountGpu(const txfg_synth_result& res)
 {
     if (res.gpu_ms_last >= 0.f) {
         s.w.gpuSum += res.gpu_ms_last; ++s.w.gpuN; if (res.gpu_ms_last > s.w.gpuMax) s.w.gpuMax = res.gpu_ms_last;
+        s.gpuTake.store(s.gpuTake.load() + res.gpu_ms_last); s.gpuTakeN.fetch_add(1);
         s.slowStreak = res.gpu_ms_last > s.maxMs ? s.slowStreak + 1 : 0;
         if (s.slowStreak >= 30) Disable("GPU cost above XrFrameGenMaxMs for 30 frames");
     }
@@ -309,6 +318,7 @@ void Configure(const std::filesystem::path& log)
     const UINT cs = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenCaptureSeconds", 10, ini.c_str());
     s.captureSeconds = cs < 2 ? 2 : cs > 120 ? 120 : cs;
     s.verifyCopy = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenVerifyCopy", 0, ini.c_str()) != 0;
+    s.extrapGuard = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenExtrapGuard", 1, ini.c_str()) != 0;
     s.captureDelay = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenCaptureDelay", 0, ini.c_str());
     if (s.captureDelay > 600) s.captureDelay = 600;
     s.captureUiOnly = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenCaptureUi", 0, ini.c_str()) != 0;
@@ -383,8 +393,9 @@ Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out)
     s.pushed = true;
     if (!s.firstPush) s.firstPush = GetTickCount64();
     const bool hadPrev = s.chain && !reset;
+    const XrTime prevDisplay = s.prevDisplay;
     s.chain = true;
-    s.prevPose = in.pose[0]; s.havePrev = true;
+    s.prevPose = in.pose[0]; s.havePrev = true; s.prevDisplay = in.displayTime;
 
     txfg_synth_desc sd{};
     sd.struct_size = sizeof sd;
@@ -409,6 +420,8 @@ Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out)
     if (extrap) {
         // E068: period k shows N itself now (as E060); period k+1 gets S extrapolated from (N-1, N) to t = 1.5.
         s.ext.armed = true; s.ext.sd = sd; s.ext.nPose = in.pose[0]; s.ext.prior = prior; s.ext.hadPrev = hadPrev; s.ext.havePrior = havePrior;
+        s.ext.nDisplay = in.displayTime; s.ext.period = in.period;
+        s.ext.step = hadPrev && prevDisplay && in.displayTime > prevDisplay ? in.displayTime - prevDisplay : 0;
         QueryPerformanceCounter(&t1);
         const double cpu = (t1.QuadPart - t0.QuadPart) * 1000.0 / freq.QuadPart;
         s.w.cpuSum += cpu; ++s.w.cpuN; if (cpu > s.w.cpuMax) s.w.cpuMax = cpu;
@@ -459,14 +472,28 @@ bool CopyNative(ID3D11DeviceContext* context, ID3D11Texture2D* const eye[2])
     return true;
 }
 
-bool SynthesizeNext(ID3D11DeviceContext* context, ID3D11Texture2D* const eye[2], Output& out)
+bool SynthesizeNext(ID3D11DeviceContext* context, ID3D11Texture2D* const eye[2], Output& out, XrTime displayTime)
 {
     out = Output{};
     if (!s.ext.armed || !context || !eye[0] || !eye[1] || !s.ctx) { ++s.w.copyFails; s.ext.armed = false; return false; }
     s.ext.armed = false;
+    txfg_synth_desc sd = s.ext.sd;
+    if (s.extrapGuard && s.ext.step > 0 && s.ext.period > 0) {
+        // E070 (L4 play8: in Extrap 13 % of the new images came 1 or 3 periods after the previous one when the GPU was
+        // over budget): t = 1.5 assumes N-1 -> N took 2 periods and k+1 is one period after N. Use the real cadence;
+        // on an uneven one show N again instead of pushing content along a wrong velocity (it snaps back next frame).
+        const double gap = static_cast<double>(s.ext.step) / static_cast<double>(s.ext.period);
+        const double ahead = displayTime > s.ext.nDisplay ? static_cast<double>(displayTime - s.ext.nDisplay) : static_cast<double>(s.ext.period);
+        const double t = 1.0 + ahead / static_cast<double>(s.ext.step);
+        if (gap < 1.75 || gap > 2.25 || t > 1.6) {
+            ++s.w.irregular;
+            return NewestInto(context, eye) ? true : (++s.w.copyFails, false);
+        }
+        sd.t = static_cast<float>(t < 1.2 ? 1.2 : t > 1.5 ? 1.5 : t);
+    }
+    s.w.tSum += sd.t; ++s.w.tN;
     LARGE_INTEGER t0{}, t1{}, freq{};
     QueryPerformanceFrequency(&freq); QueryPerformanceCounter(&t0);
-    txfg_synth_desc sd = s.ext.sd;
     for (int e = 0; e < 2; ++e) sd.out_color[e] = {eye[e], 0, 0};
     txfg_synth_result res{};
     res.struct_size = sizeof res;
@@ -499,6 +526,15 @@ bool SynthesizeNext(ID3D11DeviceContext* context, ID3D11Texture2D* const eye[2],
     return true;
 }
 
+std::string ExtrapNote(const Window& w)
+{
+    if (!w.tN && !w.irregular) return {};
+    char b[128];
+    std::snprintf(b, sizeof b, "; extrap t mean %.2f (n=%u), uneven cadence -> N again %u (XrFrameGenExtrapGuard=%d)", w.tN ? w.tSum / w.tN : 0.0, w.tN,
+                  w.irregular, s.extrapGuard ? 1 : 0);
+    return b;
+}
+
 void Report()
 {
     if (!s.configured) return;
@@ -512,8 +548,15 @@ void Report()
         w.native, w.synthesized, w.extrap, w.fallback, w.reason[1], w.reason[2], w.reason[3], w.reason[4], w.reason[5], w.repeatOnly, w.resets, w.copyFails,
         w.gpuN ? w.gpuSum / w.gpuN : 0.0, w.gpuMax, w.gpuN, pairs ? w.cpuSum / pairs : 0.0, w.cpuMax, w.uiFrames, w.uiFrames ? static_cast<double>(w.rectSum) / w.uiFrames : 0.0,
         w.unbounded, w.tilesFull, w.tilesReduced, w.gazeUv, w.ratioN ? w.ratioSum / w.ratioN : 0.0,
-        extrap ? "S from N-1 / step, 1.5 expected" : "S from N / step, 0.5 expected", s.disabled ? " DISABLED: " : "", s.disabled ? s.disabledWhy : "");
+        extrap ? "S from N-1 / step, t expected" : "S from N / step, 0.5 expected", ExtrapNote(w).c_str(), s.disabled ? " DISABLED: " : "", s.disabled ? s.disabledWhy : "");
     w = Window{};
+}
+
+bool TakeGpu(double& sumMs, unsigned& frames)
+{
+    frames = s.gpuTakeN.exchange(0);
+    sumMs = s.gpuTake.exchange(0);
+    return frames > 0;
 }
 
 void Totals(unsigned long long& native, unsigned long long& synthesized, unsigned long long& fallback)

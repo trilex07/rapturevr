@@ -1,5 +1,6 @@
 // E057: per-phase GPU/CPU frame profile. See gpu_prof.h.
 #include "gpu_prof.h"
+#include <atomic>
 #include <Windows.h>
 #include <cstdarg>
 #include <cstdio>
@@ -37,6 +38,7 @@ struct State {
     long over10{}, over11{}, over22{}, intervals{}, intervalOver11{};   // E059 (over22: E060 Quality budget)
     DWORD lastReport{};
     LARGE_INTEGER qpf{};
+    std::atomic<double> busySum{0}; std::atomic<long> busyN{0};   // E070: since the last TakeBusy
 } s;
 
 void Log(const char* format, ...)
@@ -89,6 +91,13 @@ void Collect(ID3D11DeviceContext* context)
             if (whole > 10.0) ++s.over10;   // E059: frames over the 90 Hz budget
             if (whole > 11.1) ++s.over11;
             if (whole > 22.2) ++s.over22;
+            // E070: GPU busy = the whole frame without the two phases that contain CPU waits (xrWaitFrame; the
+            // overlays/xrEndFrame phase, which in Quality also holds the second period's xrWaitFrame).
+            double busy = whole;
+            const double wait = span(PresentEntry, AfterWait), tail = span(AfterAa, AfterSubmit);
+            if (wait > 0) busy -= wait;
+            if (tail > 0) busy -= tail;
+            if (busy > 0 && busy < 500) { s.busySum.store(s.busySum.load() + busy); s.busyN.fetch_add(1); }
         }
         if (ok[SceneStart] && s.havePrevEnd && t[SceneStart] >= s.prevEnd)
             Add(Count + 1, static_cast<double>(t[SceneStart] - s.prevEnd) * toMs);  // gap: previous end -> this scene start
@@ -336,6 +345,13 @@ void Stamp(ID3D11DeviceContext* context, Mark m)
     f.used[m] = true;
     LARGE_INTEGER c{}; QueryPerformanceCounter(&c); f.cpu[m] = c.QuadPart;
     context->End(f.stamp[m]);
+}
+
+bool TakeBusy(double& sumMs, long& frames)
+{
+    frames = s.busyN.exchange(0);
+    sumMs = s.busySum.exchange(0);
+    return frames > 0;
 }
 
 void FrameEnd(ID3D11DeviceContext* context)

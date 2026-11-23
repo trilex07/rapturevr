@@ -45,6 +45,7 @@ struct Input {
     XrPosef pose[2]{};           // poses / FOVs N was rendered with (LOCAL space)
     XrFovf fov[2]{};
     XrTime displayTime{};
+    XrDuration period{};         // E070: predicted display period (extrapolation timing guard)
     bool reset{};                // discontinuity before N (previous frame not on this path, recentre, scene cut ...)
     const char* resetWhy{""};
     bool gazeValid{};            // gaze direction in the head VIEW space (-Z forward), this frame
@@ -71,7 +72,11 @@ bool CopyNative(ID3D11DeviceContext* context, ID3D11Texture2D* const eye[2]);
 // Period k+1 after Next::Extrapolate, newly acquired images: S extrapolated from (N-1, N) at t = 1.5 (out.synthesized,
 // submit with out.pose/fov), or N again on a fallback/error (submit with N's rendered poses). False: eye[] holds no
 // valid picture.
-bool SynthesizeNext(ID3D11DeviceContext* context, ID3D11Texture2D* const eye[2], Output& out);
+// E070: displayTime = the period k+1 display time; t = 1 + (displayTime - N's display) / (N's display - N-1's display)
+// (1.5 for an even 2-period cadence); an irregular cadence (N-1 -> N not 2 periods +- 25 %, or t > 1.6) shows N again.
+bool SynthesizeNext(ID3D11DeviceContext* context, ID3D11Texture2D* const eye[2], Output& out, XrTime displayTime = 0);
+// E070: txfg GPU ms of the frames since the last call (any thread); false without data.
+bool TakeGpu(double& sumMs, unsigned& frames);
 // The repeat path ran in Quality (setting off, not a projection frame ...): history restarts at the next push.
 void NoteRepeat();
 // Every 10 s from xr_screen's report: counters and costs since the last report.

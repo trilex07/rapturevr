@@ -4,7 +4,11 @@
 #include "game_cfg.h"
 #include "menu_pointer.h"
 #include "res_adapt.h"
+#include "gpu_prof.h"
+#include "foveation.h"
+#undef small   // rpcndr.h (via d3d11.h in foveation.h) defines small as char
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdint>
@@ -118,6 +122,16 @@ double ScaleFor(int choice, int pct) { return pct / 100.0 * vrsettings::Overscan
 // running gameplay (>= 80 % of the mode's target frames) counts; it is late when > 2 % of its new eye images came late.
 // Decisions (logged "res-adapt:") change res-adapt.txt and eye-size.txt for the NEXT start only; one per session.
 void (*paceQuery)(unsigned long long&, unsigned long long&){};
+bool (*fgGpuQuery)(double&, unsigned&){};
+// E070: GPU busy per engine frame (gpu_prof without the CPU-wait phases + txfg), sampled every 2 s by GpuSample();
+// res-adapt takes the 10 s means, the perf guard the 2 s values.
+double gWinSum{}; long gWinFrames{};   // res-adapt window accumulators (frames x ms)
+double gpuFixedMs{3.0}; int gpuQualityPct{83}, gpuPerfPct{0};
+bool guardOn{true}; int guardLevel{}; int guardCalm{}, guardHot{};
+double guardHotPct{92}, guardCalmPct{75};
+ULONGLONG gLastSample{};
+unsigned long long gLastFrames{}, gLastNew{}, gLastLate{};
+const float kGuardScale[] = {1.0f, 0.8f, 0.65f, 0.5f};
 resadapt::State adaptState;
 resadapt::Limits perfLimits{70, 100, 10, 10, 2, 5}, qualityLimits{100, 150, 10, 10, 2, 5};
 bool adaptOn{true}, adaptDecided{};
@@ -130,6 +144,53 @@ void SaveAdapt(int scale)
     gamecfg::SaveResAdaptText(resadapt::Format(adaptState));
     const rsize::Size size = rsize::FromRecommended(liveRecW, liveRecH, ScaleFor(adaptMode == 1 ? vrsettings::RenderScaleQuality : 0, scale), liveAspect);
     if (size.width > 0) gamecfg::SaveEyeSize(size.width, size.height);
+}
+// E070: every 2 s: GPU busy per engine frame -> res-adapt window sums and the perf guard. The guard reacts inside the
+// session without touching the eye size (the engine keeps its start size, E059): over guardHotPct % of the frame
+// budget for 2 samples -> foveation rings one step tighter (x0.8 / x0.65 / x0.5); under guardCalmPct % for 5 samples
+// (10 s) -> one step back. Only in gameplay (>= 80 % of the target frames) and with foveation on.
+void GpuSample()
+{
+    const ULONGLONG now = GetTickCount64();
+    if (gLastSample && now - gLastSample < 2000) return;
+    double busySum{}; long busyN{};
+    const bool haveBusy = gpuprof::TakeBusy(busySum, busyN);
+    double fgSum{}; unsigned fgN{};
+    if (fgGpuQuery) fgGpuQuery(fgSum, fgN);
+    const unsigned long long frames = framesQuery ? framesQuery() : 0;
+    const double secs = gLastSample ? (now - gLastSample) / 1000.0 : 0.0;
+    const unsigned long long df = frames - gLastFrames;
+    unsigned long long nNew{}, nLate{};
+    if (paceQuery) paceQuery(nNew, nLate);
+    const unsigned long long dNew = nNew - gLastNew, dLate = nLate - gLastLate;
+    gLastNew = nNew; gLastLate = nLate;
+    gLastSample = now; gLastFrames = frames;
+    if (!haveBusy || busyN <= 0 || secs <= 0) return;
+    const double ms = busySum / busyN + fgSum / busyN;   // txfg runs once per engine frame (interp or extrap)
+    const double hz = hzQuery ? hzQuery() : 0.0;
+    // E070 (L2 e70-q150): with the guard's tighter rings the measured cost is lower than the size's real cost; such a
+    // sample counts for res-adapt as at least the guard's trigger level (the size did not fit without help).
+    const double forAdapt = guardLevel > 0 && hz > 0 ? std::max(ms, 1000.0 / hz * guardHotPct / 100.0) : ms;
+    gWinSum += forAdapt * busyN; gWinFrames += busyN;
+    if (!guardOn || hz <= 0) return;
+    const bool gameplay = df >= 0.5 * hz * secs;   // E070: projection frames running (a slow session still counts)
+    const int fovea = fovea::ActiveMode();
+    if (!gameplay || !fovea) { guardHot = guardCalm = 0; return; }
+    const double budget = 1000.0 / hz;
+    const int maxLevel = static_cast<int>(sizeof kGuardScale / sizeof kGuardScale[0]) - 1;
+    int next = guardLevel;
+    // E070: hot = busy near the frame time AND > 2 % of the new images late in this sample (busy alone reads ~the frame
+    // time whenever the paced CPU feeds the GPU, L2 e70-ext1); calm = no late image and busy under guardCalmPct %.
+    const bool missed = dNew > 0 && dLate * 50 > dNew;
+    if (ms > budget * guardHotPct / 100.0 && missed) { guardCalm = 0; if (++guardHot >= 2 && guardLevel < maxLevel) next = guardLevel + 1; }
+    else if (dLate * 100 <= dNew && (ms < budget * guardCalmPct / 100.0 || guardLevel > 0)) { guardHot = 0; if (++guardCalm >= 8 && guardLevel > 0) next = guardLevel - 1; }
+    else guardHot = guardCalm = 0;
+    if (next == guardLevel) return;
+    guardHot = guardCalm = 0;
+    Log("perf-guard: GPU %.1f ms per frame of %.1f ms budget (%s, fovea %s) -> foveation rings x%.2f (level %d -> %d)\n", ms, budget,
+        hz < 70 ? "Quality" : "Performance", fovea == 2 ? "eye tracked" : "fixed", kGuardScale[next], guardLevel, next);
+    guardLevel = next;
+    fovea::SetZoneScale(kGuardScale[next]);
 }
 void AdaptStep()
 {
@@ -153,16 +214,28 @@ void AdaptStep()
     if (aLastTick) {
         const double secs = (now - aLastTick) / 1000.0, hz = hzQuery();   // TargetHz: half in Quality
         const unsigned long long dn = n - aLastNew, dl = late - aLastLate, df = frames - aLastFrames;
-        if (hz > 0 && df >= 0.8 * hz * secs && dn > 0) {
+        const double gpuMs = gWinFrames > 0 ? gWinSum / gWinFrames : 0.0;
+        if (hz > 0) {   // E070: target = % of this mode's frame time (TargetHz is half the headset rate in Quality)
+            qualityLimits.gpuTargetMs = gpuQualityPct > 0 ? 1000.0 / hz * gpuQualityPct / 100.0 : 0.0;
+            perfLimits.gpuTargetMs = gpuPerfPct > 0 ? 1000.0 / hz * gpuPerfPct / 100.0 : 0.0;
+        }
+        static int warm = 0;   // E070 (L2 e70-q130c): the first 20 s of gameplay carry scene-start hitches; not counted
+        const bool running = hz > 0 && df >= 0.5 * hz * secs && dn > 0;
+        if (running && warm < 2) ++warm;
+        else if (running) {   // E070: was 0.8; a session far below the rate never counted
             const bool bad = dl * 50 > dn;   // > 2 % of the new images late
             ++adaptSession.windows; adaptSession.images += dn; adaptSession.late += dl;
             if (bad) ++adaptSession.lateWindows;
-            if (bad || adaptSession.windows % 6 == 1)
-                Log("res-adapt: %s %d %%: window %d: %llu new images, %llu late%s; late windows %d, late images %.2f %% so far\n",
-                    adaptMode ? "Quality" : "Performance", PctFor(liveScale), adaptSession.windows, dn, dl, bad ? " LATE" : "",
-                    adaptSession.lateWindows, adaptSession.images ? 100.0 * adaptSession.late / adaptSession.images : 0.0);
+            adaptSession.AddGpu(gpuMs);
+            const resadapt::Limits& l = adaptMode ? qualityLimits : perfLimits;
+            const bool heavy = l.gpuTargetMs > 0 && gpuMs > l.gpuTargetMs;
+            if (bad || heavy || adaptSession.windows % 6 == 1)
+                Log("res-adapt: %s %d %%: window %d: %llu new images, %llu late%s; GPU %.1f ms per frame (target %.1f)%s; late windows %d, late images %.2f %% so far\n",
+                    adaptMode ? "Quality" : "Performance", PctFor(liveScale), adaptSession.windows, dn, dl, bad ? " LATE" : "", gpuMs,
+                    l.gpuTargetMs, heavy ? " OVER" : "", adaptSession.lateWindows, adaptSession.images ? 100.0 * adaptSession.late / adaptSession.images : 0.0);
         }
     }
+    gWinSum = 0; gWinFrames = 0;
     aLastTick = now; aLastNew = n; aLastLate = late; aLastFrames = frames;
     resadapt::ModeState& cur = adaptMode ? adaptState.quality : adaptState.perf;
     const resadapt::Limits& lim = adaptMode ? qualityLimits : perfLimits;
@@ -174,7 +247,20 @@ void AdaptStep()
     const char* mode = adaptMode ? "Quality" : "Performance";
     const double latePct = adaptSession.images ? 100.0 * adaptSession.late / adaptSession.images : 0.0;
     cur = d.next;
+    // E070 (L4 play8): the panel switch Quality -> Performance -> Quality after the decision saved the old 130 % size
+    // again (PctFor still returned it); the decided scale is now this session's value for that mode.
+    if (adaptMode) qualityScale = d.next.scale; else autoScale = d.next.scale;
     switch (d.kind) {
+    case Kind::GpuDown:
+        Log("res-adapt: %s %d %% over the GPU budget (75th percentile %.1f ms per frame > target %.1f ms over %d windows; %.2f %% late images) -> next start %d %% (predicted %.1f ms)\n",
+            mode, now0.scale, resadapt::GpuP75(adaptSession), lim.gpuTargetMs, adaptSession.gpuN, latePct, d.next.scale,
+            resadapt::PredictGpu(resadapt::GpuP75(adaptSession), now0.scale, d.next.scale, lim.gpuFixedMs));
+        break;
+    case Kind::GpuHold:
+        Log("res-adapt: %s %d %% good session %d (%d windows, %.2f %% late, GPU p75 %.1f ms); probe %d %% held: predicted %.1f ms > target %.1f\n",
+            mode, now0.scale, d.next.good, adaptSession.windows, latePct, resadapt::GpuP75(adaptSession), now0.scale + lim.upStep,
+            resadapt::PredictGpu(resadapt::GpuP75(adaptSession), now0.scale, now0.scale + lim.upStep, lim.gpuFixedMs), lim.gpuTargetMs);
+        break;
     case Kind::Down:
         Log("res-adapt: %s %d %% too slow (%d of %d windows late, %.2f %% late images) -> next start %d %%\n", mode, now0.scale,
             adaptSession.lateWindows, adaptSession.windows, latePct, d.next.scale);
@@ -274,6 +360,17 @@ DWORD WINAPI Watch(LPVOID)
                           rd(L"ResAdaptGoodSessions", 2), rd(L"ResAdaptRetryAfter", 5)};
             qualityLimits = perfLimits;
             qualityLimits.min = rd(L"ResAdaptQualityMin", 100); qualityLimits.max = rd(L"ResAdaptQualityMax", 150);
+            // E070 GPU budget: % of the mode's frame time (Quality 2 periods); Performance off by default (its GPU
+            // timestamps can include the paced CPU, E061; play8 had no Performance session at its own size).
+            {
+                gpuQualityPct = rd(L"ResAdaptGpuQualityPct", 83); gpuPerfPct = rd(L"ResAdaptGpuPerfPct", 0);
+                gpuFixedMs = rd(L"ResAdaptGpuFixedTenthMs", 30) / 10.0;
+                qualityLimits.gpuFixedMs = perfLimits.gpuFixedMs = gpuFixedMs;
+                guardOn = rd(L"PerfGuard", 1) != 0;
+                guardHotPct = rd(L"PerfGuardHotPct", 92); guardCalmPct = rd(L"PerfGuardCalmPct", 75);
+                Log("res-adapt: GPU budget Quality %d %% of the frame time (2 periods), Performance %d %% (0 = off), fixed part %.1f ms; perf guard %s (foveation rings over %.0f %% / back under %.0f %% of the frame budget)\n",
+                    gpuQualityPct, gpuPerfPct, gpuFixedMs, guardOn ? "on" : "off (PerfGuard=0)", guardHotPct, guardCalmPct);
+            }
             if (adaptOn) {
                 adaptState = resadapt::Parse(gamecfg::LoadResAdaptText());
                 if (adaptState.profile < gamecfg::EyeSizeCacheProfile()) adaptState = resadapt::State{};
@@ -327,6 +424,7 @@ DWORD WINAPI Watch(LPVOID)
             if (saveForNextStart) { gamecfg::SaveEyeSize(wantW, wantH); Log("eye-size: %dx%d saved for the next start (in-session size changes are rebuilt to the start size, E059)\n", wantW, wantH); }
         }
         if (liveRecW && liveScale == 0) AutoStep();
+        if (liveRecW) GpuSample();
         if (liveRecW) AdaptStep();
         GetClientRect(window, &rc);
         void* vw = CVar("r_Width");
@@ -419,6 +517,7 @@ LRESULT CALLBACK EarlyCbt(int code, WPARAM wParam, LPARAM lParam)
 }
 }
 
+void SetFrameGenGpuQuery(bool (*query)(double&, unsigned&)) { fgGpuQuery = query; }
 void SetPaceQuery(void (*query)(unsigned long long&, unsigned long long&)) { paceQuery = query; }
 
 namespace {

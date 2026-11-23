@@ -22,5 +22,7 @@ void ArmFromRuntime(const std::filesystem::path& log, double scale, bool (*query
 // frame for width x height. Returns false (logged) if the hook cannot be installed.
 // E062: new-image pace counters (xrdiag::PaceTotals) for res-adapt (res_adapt.h, window_size.cpp).
 void SetPaceQuery(void (*query)(unsigned long long&, unsigned long long&));
+// E070: frame-generation GPU ms since the last call (xrfg::TakeGpu) for res-adapt's GPU budget and the perf guard.
+void SetFrameGenGpuQuery(bool (*query)(double&, unsigned&));
 bool ArmEarlyMaxTrack(const std::filesystem::path& log, int width, int height, unsigned long thread);
 }

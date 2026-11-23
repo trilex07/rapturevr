@@ -23,6 +23,9 @@ bool Enabled();
 void Stamp(ID3D11DeviceContext* context, Mark m);
 // End of the frame (after the last mark): closes the frame, collects finished older frames, logs every 10 s.
 void FrameEnd(ID3D11DeviceContext* context);
+// E070: GPU busy ms of the frames collected since the last call (whole frame minus the xrWaitFrame and
+// overlays/xrEndFrame phases, which contain CPU waits); any thread. false without data (GpuProfile=0).
+bool TakeBusy(double& sumMs, long& frames);
 
 // E061: segment census (INI GpuProfileCensus=1, needs GpuProfile=1). One stereo frame per second is cut at every
 // render-target bind from the eye-0 scene start to Present; each segment gets a GPU timestamp, its target (size,

@@ -346,7 +346,7 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         Text(dc, L"Comfort vignette (when moving):", kVigLabel, 32, false, kText, kLeft);
         const wchar_t* vnames[3] = {L"Off", L"Low", L"High"};
         for (int i = 0; i < 3; ++i) Button(dc, kVig[i].r, vnames[i], VignetteOf(kVig[i].element) == m.vignette, m.hover == kVig[i].element);
-        Text(dc, L"Resolution (next start):", kResLabel, 22, false, kText, kLeft);
+        Text(dc, L"Resolution (size next start):", kResLabel, 22, false, kText, kLeft);
         for (int i = 0; i < 6; ++i) { const int sc = vrsettings::RenderScaleChoices[i]; if (sc == 0) swprintf_s(value, L"Perform."); else if (sc == vrsettings::RenderScaleQuality) swprintf_s(value, L"Quality"); else swprintf_s(value, L"%d %%", sc); Button(dc, kRes[i].r, value, vrsettings::RenderScaleChoices[i] == m.scale, m.hover == kRes[i].element, 28); }
         Text(dc, L"Anti-aliasing:", kAaLabel, 32, false, kText, kLeft);
         Button(dc, kAa[0].r, L"Off", m.aa == 0, m.hover == AaOff, 30);
@@ -355,7 +355,7 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         Text(dc, L"Quality:", kFgLabel, 26, false, m.framegenAvailable ? kText : kDim, kLeft);
         Button(dc, kFg[0].r, L"Repeat", m.framegen == 0 && m.framegenAvailable, m.hover == FgRepeat, 22);
         Button(dc, kFg[1].r, L"Synth", m.framegen == 1 && m.framegenAvailable, m.hover == FgSynth, 22);
-        Button(dc, kFg[2].r, L"Extrap", m.framegen == 2 && m.framegenAvailable, m.hover == FgExtrap, 22);
+        Button(dc, kFg[2].r, L"Extrap*", m.framegen == 2 && m.framegenAvailable, m.hover == FgExtrap, 22);
         AccentButton(dc, kControlsBox, L"Controls", m.hover == Controls);
     }
     GdiFlush();

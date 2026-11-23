@@ -54,6 +54,7 @@ struct State {
     Options options;
     Zones eyeZones, fixedZones;   // E057
     Zones abZones, baseEye, baseFixed;
+    std::atomic<float> zoneScale{1.0f};   // E070 perf guard: ring radii x this (1 = as configured)
     bool abZonesOn{};
     bool armed{}, installed{}, failed{};
     int nvStatus{};
@@ -244,9 +245,11 @@ bool BuildEye(int index, int mode)
     const std::uint32_t tw = (s.sceneW + 15) / 16, th = (s.sceneH + 15) / 16;
     float cx = 0, cy = 0;
     if (mode == 2) GazeTangent(s.gaze, cx, cy);
-    const float inner = mode == 2 ? s.options.eyeInnerDeg : s.options.fixedInnerDeg;
-    const float outer = mode == 2 ? s.options.eyeOuterDeg : s.options.fixedOuterDeg;
-    const Zones& zones = mode == 2 ? s.eyeZones : s.fixedZones;
+    const float zk = s.zoneScale.load(std::memory_order_relaxed);
+    const float inner = (mode == 2 ? s.options.eyeInnerDeg : s.options.fixedInnerDeg) * zk;
+    const float outer = (mode == 2 ? s.options.eyeOuterDeg : s.options.fixedOuterDeg) * zk;
+    Zones zones = mode == 2 ? s.eyeZones : s.fixedZones;
+    if (zk != 1.0f) for (int i = 0; i < zones.count; ++i) zones.edgeDeg[i] *= zk;   // E070: tighter rings under GPU load
     const bool sameSize = m.texture[0] && m.tw == tw && m.th == th;
     if (sameSize && m.builtMode == mode && std::fabs(cx - m.cx) < 0.02f && std::fabs(cy - m.cy) < 0.02f && m.inner == inner &&
         m.maskBuilt == s.maskVersion.load())
@@ -362,10 +365,19 @@ void SetViewCant(int eye, float c, float cp)
     s.maskVersion.fetch_add(1);
 }
 bool GazeWanted() { return s.armed; }
+
+void SetZoneScale(float k)
+{
+    k = k < 0.3f ? 0.3f : k > 1.0f ? 1.0f : k;
+    s.zoneScale.store(k, std::memory_order_relaxed);
+}
+float ZoneScale() { return s.zoneScale.load(std::memory_order_relaxed); }
+int ActiveMode() { return s.effective.load(std::memory_order_relaxed); }
 void RingDegrees(int mode, float& inner, float& outer)
 {
-    inner = mode == 2 ? s.options.eyeInnerDeg : s.options.fixedInnerDeg;
-    outer = mode == 2 ? s.options.eyeOuterDeg : s.options.fixedOuterDeg;
+    const float k = s.zoneScale.load(std::memory_order_relaxed);   // E070: the perf guard narrows txfg's rings too
+    inner = (mode == 2 ? s.options.eyeInnerDeg : s.options.fixedInnerDeg) * k;
+    outer = (mode == 2 ? s.options.eyeOuterDeg : s.options.fixedOuterDeg) * k;
 }
 
 void Install(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapChain*)

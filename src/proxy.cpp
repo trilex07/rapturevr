@@ -22,6 +22,7 @@
 #include "sampler.h"
 #ifdef RAPTURE_OPENXR
 #include "xr_screen.h"
+#include "xr_framegen.h"
 #endif
 #include "vr_camera.h"
 #include "vr_aim.h"
@@ -763,6 +764,7 @@ void Diagnose()
                     const bool fovAspect = GetPrivateProfileIntW(L"RaptureVR", L"RenderAspect", 0, ini.c_str()) == 1;
                     const bool canted = GetPrivateProfileIntW(L"RaptureVR", L"VrCameraCanted", 0, ini.c_str()) != 0;
                     winsize::SetPaceQuery(&xrdiag::PaceTotals);   // E062
+                    winsize::SetFrameGenGpuQuery(&xrfg::TakeGpu);   // E070
                     winsize::ArmFromRuntime(logPath, scale, &xrdiag::RecommendedEyeSize, fovAspect ? (canted ? &xrdiag::CantedAspect : &xrdiag::CoverAspect) : nullptr,
                                            &xrdiag::ProjectedFrames, &xrdiag::TargetHz, &xrdiag::WaitTotals, &xrdiag::EyeImageSize,
                                            GetPrivateProfileIntW(L"RaptureVR", L"EyeSizeAtStart", 0, ini.c_str()) != 0);

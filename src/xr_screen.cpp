@@ -550,7 +550,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         in.eye[0]=state.images[0][index[0]].texture; in.eye[1]=state.images[1][index[1]].texture;
         in.format=state.format;
         for (unsigned eye=0;eye<2;++eye) { in.pose[eye]=renderedPose[eye]; in.fov[eye]=renderedFov[eye]; }
-        in.displayTime=frame.predictedDisplayTime;
+        in.displayTime=frame.predictedDisplayTime; in.period=frame.predictedDisplayPeriod;
         in.reset=recentredNow || state.noSceneStreak>0;
         in.gazeValid=state.gazeOk; std::memcpy(in.gaze,state.gaze,sizeof in.gaze);
         in.foveaMode=vrsettings::FoveationMode();
@@ -707,7 +707,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
                 }
                 ID3D11Texture2D* nativeImg[2]{ok2?state.images[0][index2[0]].texture:nullptr,ok2?state.images[1][index2[1]].texture:nullptr};
                 xrfg::Output ext;
-                ok2=ok2 && (native?xrfg::CopyNative(context,nativeImg):xrfg::SynthesizeNext(context,nativeImg,ext));
+                ok2=ok2 && (native?xrfg::CopyNative(context,nativeImg):xrfg::SynthesizeNext(context,nativeImg,ext,frame2.predictedDisplayTime));
                 for (unsigned eye=0;eye<2;++eye) if (got[eye]) { XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO}; if (!Ok(state.ReleaseSwapchainImage(state.chains[eye],&rel),"release image (native)")) ok2=false; }
                 if (ok2) for (unsigned eye=0;eye<2;++eye) {
                     views[eye].pose=ext.synthesized?ext.pose[eye]:renderedPose[eye]; views[eye].fov=ext.synthesized?ext.fov[eye]:renderedFov[eye];
