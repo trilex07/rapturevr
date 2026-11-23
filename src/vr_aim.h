@@ -31,6 +31,14 @@ int Mode();
 // Modes 1/2: added to the own body yaw. Mode 0: added to the game's view-angle yaw (located in the background while
 // VrSnapTurnDeg > 0). Returns false (logged, step dropped) while mode 0 has no verified location yet.
 bool RequestSnap(int turnDeg);
+// E072: the walking mode the player gets now. Head (1) / controller (2) walk either through the located view-angle write
+// (Mode() != 0) or, until then, by rotating the left stick (StickYaw) - so a requested 1/2 is always in effect.
+int WalkMode();
+// E072 (pad polling thread): yaw (radians, Cry + = left) to rotate the left stick by so the game, walking along its own
+// camera, walks where the head (1) / right controller (2) points. True only while mode 1/2 is requested, the view-angle
+// write is not in effect, and a scene frame with a tracked target was seen in the last 250 ms (no menus, loads,
+// cutscenes). *why gets a short reason when false.
+bool StickYaw(float* yaw, const char** why);
 // The game's own camera (Matrix34, translation in m[3], m[7], m[11]) of the last scene frame; false before the first.
 // Used for L3 evidence (walk distance, turn angle per pad step).
 bool GameCamera(float m[12]);

@@ -2,6 +2,7 @@
 #include "vr_math.h"
 #include "render_size.h"
 #include <cstdio>
+#include <cstdlib>
 
 using namespace vrm;
 static int failures = 0;
@@ -135,6 +136,22 @@ int main()
         at(0, 2728, 1.0, 0, 0, "no recommendation");
         if (rsize::ParseScale(L"0.75") != 0.75 || rsize::ParseScale(L"abc") != 1.0 || rsize::ParseScale(L"5") != 1.0 ||
             rsize::ParseScale(L"") != 1.0) { std::printf("FAIL RenderScale parsing\n"); ++failures; }
+    }
+    // E072 head walk: stick forward with the head turned 90 deg left walks left; 90 right walks right; 180 walks back;
+    // strafe right with the head left walks forward; length kept, clamped at the axis range.
+    {
+        const auto at = [&](short lx, short ly, float deg, int ex, int ey, const char* what) {
+            short x{}, y{};
+            vrm::RotateStick(lx, ly, deg / 57.29578f, &x, &y);
+            if (std::abs(x - ex) > 2 || std::abs(y - ey) > 2) { std::printf("FAIL head walk %s: (%d,%d) vs (%d,%d)\n", what, x, y, ex, ey); ++failures; }
+        };
+        at(0, 30000, 0, 0, 30000, "no turn");
+        at(0, 30000, 90, -30000, 0, "head left");
+        at(0, 30000, -90, 30000, 0, "head right");
+        at(0, 30000, 180, 0, -30000, "head back");
+        at(30000, 0, 90, 0, 30000, "strafe right, head left");
+        at(0, 32767, 45, -23170, 23170, "45 left");
+        at(32767, 32767, 45, 0, 32767, "corner clamp");
     }
     std::printf(failures ? "vr_math: %d failures\n" : "vr_math: all checks passed\n", failures);
     return failures ? 1 : 0;

@@ -402,6 +402,8 @@ void Discover()
 // ---- aim mode (main thread) ----------------------------------------------------------------
 std::atomic<bool> aimActive{false};
 std::atomic<float> aimBody{0};
+std::atomic<float> stickYaw{0};          // E072: target yaw relative to the game camera (mode 0 + requested 1/2), radians
+std::atomic<ULONGLONG> stickTick{0};     // E072: GetTickCount64 of the scene frame that set stickYaw (0 = none)
 std::atomic<float> pendingSnap{0};   // D028: radians (Cry yaw, + = left) to add once on the main thread
 std::atomic<long> snapsApplied{0}, snapsDropped{0};
 std::atomic<bool> synthOn{false};
@@ -803,6 +805,14 @@ bool AimFrame(const float gameCamera[12], const vrm::Q* head, const vrm::Q* aim,
     if (m == 0) {
         haveLastWrite = false;
         aimActive.store(false);
+        // E072: head (1) / controller (2) requested but the view-angle write is not in effect: hand the pad thread the
+        // target's yaw relative to the body (= the game camera in mode 0, see vr_camera BuildEye) to rotate the stick by.
+        if (const int want = requestedMode.load(); want == 1 || want == 2) {
+            const vrm::Q* t = synthOn.load() ? nullptr : want == 1 ? head : aim;
+            vrm::Q synth{};
+            if (synthOn.load()) { synth = SynthTarget(); t = &synth; }
+            if (t) { stickYaw.store(vrm::YawOf(*t)); stickTick.store(GetTickCount64()); }
+        }
         // D028: in mode 0 the game's own view angles are the body: add the snap step to their yaw once.
         if (const float snapStep = pendingSnap.exchange(0); snapStep != 0) {
             float x[3]{};
@@ -978,6 +988,24 @@ int SetMode(int requested)
     return mode.load();
 }
 int Mode() { return mode.load(); }
+int WalkMode()
+{
+    const int m = mode.load();
+    return m ? m : requestedMode.load();   // E072: a requested 1/2 walks by stick rotation until the write is in effect
+}
+
+bool StickYaw(float* yaw, const char** why)
+{
+    const char* reason = nullptr;
+    const int want = requestedMode.load();
+    if (want != 1 && want != 2) reason = "mode game";
+    else if (mode.load() != 0) reason = "view-angle write in effect";
+    else if (const ULONGLONG t = stickTick.load(); !t || GetTickCount64() - t > 250) reason = "no scene frame";
+    if (why) *why = reason;
+    if (reason) return false;
+    *yaw = stickYaw.load();
+    return true;
+}
 
 bool GameCamera(float m[12]) { return Camera(m); }
 

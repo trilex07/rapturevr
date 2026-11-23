@@ -42,6 +42,7 @@ std::mutex stepLock;
 Step step;                       // active synthetic step (until == 0: none)
 std::atomic<bool> virtualPad{};  // slot 0 reported connected (PadSteps, after the first step)
 std::atomic<DWORD> virtualPacket{1};
+long stickRotated{};   // E072: polls with the left stick rotated for head walk (10 s report)
 std::atomic<long> injectedTotal{0};
 // E030: controller pad (XrPad) state from the render thread.
 std::atomic<bool> externalOn{};
@@ -220,14 +221,15 @@ void SnapTurn(XINPUT_GAMEPAD& g)
 
 void Report(DWORD now)
 {
-    Log("pad: polls=%ld connected=[%ld %ld %ld %ld] capsCalls=%ld maxL=(%d,%d) maxR=(%d,%d) trig=(%d,%d) buttons=0x%04X injected=%ld pitchZeroed=%ld snaps=%ld snapZeroed=%ld controllerPolls=%ld thread=%lu viewYaw=%.1f\n",
+    Log("pad: polls=%ld connected=[%ld %ld %ld %ld] capsCalls=%ld maxL=(%d,%d) maxR=(%d,%d) trig=(%d,%d) buttons=0x%04X injected=%ld pitchZeroed=%ld snaps=%ld snapZeroed=%ld controllerPolls=%ld thread=%lu viewYaw=%.1f headWalkRotated=%ld\n",
         stats.polls, stats.connectedPolls[0], stats.connectedPolls[1], stats.connectedPolls[2], stats.connectedPolls[3],
         stats.capsCalls, stats.maxLx, stats.maxLy, stats.maxRx, stats.maxRy, stats.maxLt, stats.maxRt, stats.buttons,
-        stats.injected, stats.pitchZeroed, stats.snaps, stats.snapZeroed, externalPolls, pollThread, ViewYaw());
+        stats.injected, stats.pitchZeroed, stats.snaps, stats.snapZeroed, externalPolls, pollThread, ViewYaw(), stickRotated);
     walkCvar.Report();
     turnCvar.Report();
     stats = {};
     externalPolls = 0;
+    stickRotated = 0;
     lastReport = now;
 }
 
@@ -246,6 +248,53 @@ void NoteMotion(const XINPUT_GAMEPAD& g)
     const float turn = g.bLeftTrigger < 64 ? StickPart(g.sThumbRX) : 0.f;
     motionAmount.store((std::max)(walk, turn));
     motionTick.store(GetTickCount64());
+}
+
+// E072: head walk without a memory write (vr_aim.h StickYaw): rotate the left stick by the head's yaw relative to the
+// game camera. Transitions are logged (on, off with the reason); `stickRotated` counts polls in the 10 s report.
+void HeadWalk(XINPUT_GAMEPAD& g)
+{
+    static bool was{};
+    static const char* wasWhy = "";
+    float yaw{};
+    const char* why = nullptr;
+    const bool on = vraim::StickYaw(&yaw, &why);
+    if (on != was || (!on && why && std::strcmp(why, wasWhy))) {
+        if (on) Log("pad: head walk by stick rotation ON (aim mode %d requested, head yaw %.1f deg) tick=%lu\n", vraim::WalkMode(), yaw * 57.29578f, GetTickCount());
+        else if (was) Log("pad: head walk by stick rotation OFF (%s) tick=%lu\n", why ? why : "?", GetTickCount());
+        was = on;
+        wasWhy = why ? why : "";
+    }
+    // Walk segment evidence (first 300 per process): from the left stick leaving rest to its return, the game camera's
+    // displacement heading vs where the stick points in the world (game yaw + head yaw + stick angle; head yaw 0 in
+    // mode game). Logged when the segment covers >= 0.3 m.
+    static int segments{};
+    static bool walking{};
+    static float startPos[3]{}, expect{};
+    const bool deflected = g.sThumbLX < -8000 || g.sThumbLX > 8000 || g.sThumbLY < -8000 || g.sThumbLY > 8000;
+    float m[12]{};
+    if (segments < 300 && vraim::GameCamera(m)) {
+        const float gameYaw = std::atan2(-m[1], m[5]);
+        if (deflected) {
+            const float stickAngle = std::atan2(-static_cast<float>(g.sThumbLX), static_cast<float>(g.sThumbLY));   // + = left
+            expect = gameYaw + (on ? yaw : 0.f) + stickAngle;
+            if (!walking) { walking = true; startPos[0] = m[3]; startPos[1] = m[7]; startPos[2] = m[11]; }
+        } else if (walking) {
+            walking = false;
+            const float dx = m[3] - startPos[0], dy = m[7] - startPos[1];
+            const float dist = std::sqrt(dx * dx + dy * dy);
+            if (dist >= 0.3f) {
+                ++segments;
+                const float heading = std::atan2(-dx, dy);
+                Log("pad: walk segment %.2f m heading %.1f deg, stick points %.1f deg (error %.1f) gameYaw %.1f headWalk=%d headYaw %.1f tick=%lu\n",
+                    dist, heading * 57.29578f, expect * 57.29578f, std::remainder(heading - expect, 6.2831853f) * 57.29578f,
+                    gameYaw * 57.29578f, on ? 1 : 0, on ? yaw * 57.29578f : 0.f, GetTickCount());
+            }
+        }
+    }
+    if (!on || (!g.sThumbLX && !g.sThumbLY)) return;
+    vrm::RotateStick(g.sThumbLX, g.sThumbLY, yaw, &g.sThumbLX, &g.sThumbLY);
+    ++stickRotated;
 }
 
 DWORD WINAPI HookGetState(DWORD index, XINPUT_STATE* state)
@@ -302,7 +351,7 @@ DWORD WINAPI HookGetState(DWORD index, XINPUT_STATE* state)
         }
         if (connected && state) {
             ++stats.connectedPolls[index];
-            if (index == 0) { SnapTurn(state->Gamepad); ApplyWalkSpeed(now); }
+            if (index == 0) { HeadWalk(state->Gamepad); SnapTurn(state->Gamepad); ApplyWalkSpeed(now); }
             // Left trigger held = the game's tilt mode (rapture_tilt_enable), which needs right-stick Y.
             if (options.noPitch && state->Gamepad.sThumbRY && state->Gamepad.bLeftTrigger < 64) { state->Gamepad.sThumbRY = 0; ++stats.pitchZeroed; }
             const XINPUT_GAMEPAD& g = state->Gamepad;
@@ -314,6 +363,16 @@ DWORD WINAPI HookGetState(DWORD index, XINPUT_STATE* state)
             if (g.bRightTrigger > stats.maxRt) stats.maxRt = g.bRightTrigger;
             stats.buttons |= g.wButtons;
             if (index == 0) NoteMotion(g);
+            // E072: the game reads a new state only when the packet number changes. A rotated stick changes while the
+            // physical one is held still (the head turns), so give a changed state a new packet number.
+            if (index == 0) {
+                static XINPUT_GAMEPAD lastOut{};
+                static DWORD lastPacket{};
+                if (std::memcmp(&lastOut, &g, sizeof g) && state->dwPacketNumber == lastPacket)
+                    state->dwPacketNumber = virtualPacket.fetch_add(1) + 1;
+                lastOut = g;
+                lastPacket = state->dwPacketNumber;
+            }
         }
         if (index == 0) if (auto observer = buttonObserver.load()) observer(connected && state ? state->Gamepad.wButtons : 0);
         if (index == 0) if (auto task = pollTask.exchange(nullptr)) task();

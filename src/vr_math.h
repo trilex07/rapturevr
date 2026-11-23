@@ -153,6 +153,18 @@ inline AimFrame AimStep(float bodyYaw, float gameYaw, bool haveLastWrite, float 
     return {bodyYaw, WrapPi(bodyYaw + YawOf(targetRelBody)), pitch};
 }
 
+// E072 head walk without a memory write: the game walks along its own camera (= the eye body yaw in mode 0), so a
+// stick vector rotated by the head's yaw relative to that body walks where the head looks. yaw: Cry yaw, + = left.
+// XInput axes: lx + = right, ly + = forward. Length kept; components clamped to the axis range.
+inline void RotateStick(short lx, short ly, float yaw, short* ox, short* oy)
+{
+    const float c = std::cos(yaw), s = std::sin(yaw);
+    const float x = lx * c - ly * s, y = lx * s + ly * c;
+    const auto clamp = [](float v) { return static_cast<short>(v > 32767.f ? 32767 : v < -32767.f ? -32767 : std::lround(v)); };
+    *ox = clamp(x);
+    *oy = clamp(y);
+}
+
 // Symmetric fallback: the smallest symmetric frustum containing an asymmetric XR fov.
 struct Fov { float left{}, right{}, up{}, down{}; };   // radians, OpenXR signs (left/down negative)
 inline Fov SymmetricCover(const Fov& f)

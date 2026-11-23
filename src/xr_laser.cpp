@@ -170,7 +170,7 @@ const wchar_t* const kAutoSave = L"Changes are saved automatically.";
 ULONGLONG recentreTick{};
 void RefreshModel()
 {
-    s.model.active = vraim::Mode();
+    s.model.active = vraim::WalkMode();   // E072: head walk by stick rotation needs no located write
     s.model.foveaMode = vrsettings::FoveationMode();
     s.model.foveaAvailable = vrsettings::FoveationAvailable();
     s.model.foveaStatus = fovea::StatusLabel();
