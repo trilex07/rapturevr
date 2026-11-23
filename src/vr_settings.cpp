@@ -35,6 +35,7 @@ std::atomic<int> frameGen{0};   // E066
 int ClampHaptics(int v) { return v < 0 ? 0 : v > 3 ? 3 : v; }
 std::atomic<int> overscanQ{8}, overscanP{0}, startChoice{-1};   // E069 overscan (%), choice at the first load
 std::atomic<bool> engineSharpen{false};   // E069 VrSharpenEngine
+std::atomic<int> sharpenQ{0}, overshootQ{0}, kneeQ{0};   // E071 VrSharpeningQuality / VrSharpenOvershootQuality
 int ClampScale(int v) { return v == 0 || v == RenderScaleQuality ? v : v < 25 ? 25 : v > 200 ? 200 : v; }   // E051: 0 = Auto; E060: 1 = Quality
 int ClampVignette(int v) { return v < 0 ? 0 : v > 2 ? 2 : v; }
 int ClampSharpen(int v) { return v < -1 ? -1 : v > 100 ? 100 : v; }
@@ -242,6 +243,14 @@ void Load(const std::filesystem::path& ini, std::string* log)
     overscanP.store(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"XrOverscanPerf", 0, ini.c_str())));
     if (startChoice.load() < 0) startChoice.store(v.scale);
     engineSharpen.store(GetPrivateProfileIntW(L"RaptureVR", L"VrSharpenEngine", 0, ini.c_str()) != 0);
+    {   // E071
+        const int q = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrSharpeningQuality", 0, ini.c_str()));
+        const int o = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrSharpenOvershootQuality", 0, ini.c_str()));
+        sharpenQ.store(q < 0 ? 0 : q > 500 ? 500 : q);
+        overshootQ.store(o < 0 ? 0 : o > 50 ? 50 : o);
+        const int k = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrSharpenKneeQuality", 0, ini.c_str()));
+        kneeQ.store(k < 0 ? 0 : k > 100 ? 100 : k);
+    }
     if (log) {
         char line[1024];
         sprintf_s(line, "vr-settings: user file %ls %s; aim=%d fovea=%d walk=%d snap=%d turn=%d screen=%d (INI aim=%d fovea=%d walk=%d snap=%d turn=%d screen=%d)%s\n",
@@ -277,6 +286,17 @@ double Overscan(int choice)
 }
 
 bool EngineSharpen() { return engineSharpen.load(); }
+int SharpenQualityPercent() { return sharpenQ.load(); }
+float SharpenAmount(bool quality)
+{
+    if (engineSharpen.load()) return 0.f;   // E069: the engine sharpens instead
+    int p = sharpen.load();
+    if (p < 0) p = 0;
+    if (quality && sharpenQ.load() > p) p = sharpenQ.load();
+    return p * 0.006f;
+}
+float SharpenOvershoot(bool quality) { return quality ? overshootQ.load() / 100.f : 0.f; }
+float SharpenKnee(bool quality) { return quality ? kneeQ.load() / 100.f : 0.f; }
 double StartOverscan() { const int c = startChoice.load(); return c < 0 ? 1.0 : Overscan(c); }
 void SetRenderScalePercent(int percent) { renderScale.store(ClampScale(percent)); }
 int AdaptiveTriggers() { return adaptiveTriggers.load(); }

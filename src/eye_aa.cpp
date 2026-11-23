@@ -43,6 +43,7 @@ History hist[2];
 struct TaaConstants { float rcp[2]; float alpha; float valid; float tanCur[4]; float tanPrev[4]; float m[3][4]; float opt[4]; };
 static_assert(sizeof(TaaConstants) == 112, "cbuffer layout");
 long temporalPasses{}, temporalFresh{}, temporalResets{};
+float lastSharpAmount{}, lastOvershoot{}, lastKnee{};   // E071: effective values of the last pass (log)
 
 void Log(const char* format, ...)
 {
@@ -172,8 +173,13 @@ float4 pssharp(V i) : SV_Target {
     float3 n = hist.Load(int3(clamp(p + int2(0, -1), 0, lim), 0)).rgb, s = hist.Load(int3(clamp(p + int2(0, 1), 0, lim), 0)).rgb;
     float3 w = hist.Load(int3(clamp(p + int2(-1, 0), 0, lim), 0)).rgb, e = hist.Load(int3(clamp(p + int2(1, 0), 0, lim), 0)).rgb;
     float3 mn = min(c, min(min(n, s), min(w, e))), mx = max(c, max(max(n, s), max(w, e)));
-    float3 r = c + opt.y * (4 * c - n - s - w - e) * 0.25;
-    return float4(clamp(r, mn, mx), 1);
+    float3 rg = mx - mn;
+    // E071: contrast-adaptive amount (m1.w = knee, 0 = off): full on low-contrast texture detail, fading to none where
+    // the cross range reaches the knee (aliased high-contrast edges, power lines, foliage: what flickers under motion).
+    float amt = m1.w > 0 ? opt.y * saturate(1 - max(rg.x, max(rg.y, rg.z)) / m1.w) : opt.y;
+    float3 r = c + amt * (4 * c - n - s - w - e) * 0.25;
+    float3 g = rg * opt.x;   // E071: allowed overshoot past the local range (0 = E063 clamp)
+    return float4(clamp(r, mn - g, mx + g), 1);
 }
 )";
 
@@ -445,8 +451,12 @@ bool ApplyTemporal(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Tex
     context->OMSetDepthStencilState(nullptr, 0);
     // E069: with the engine's sharpening off (VrSharpenEngine=0) the panel's value (0..100 %) sharpens here: 100 % = 0.6
     // (e63-taa6: 0.3 = visibly sharper). The INI EyeTaaSharpen stays the minimum.
-    float sharpAmount = taaOptions.sharpen;
-    if (!vrsettings::EngineSharpen()) { const int p = vrsettings::SharpenPercent(); if (p > 0) sharpAmount = (std::max)(sharpAmount, p * 0.006f); }
+    // E071: in Quality max(panel, VrSharpeningQuality) and the Quality overshoot (vr_settings.h).
+    const bool qualityMode = vrsettings::RenderScalePercent() == vrsettings::RenderScaleQuality;
+    const float sharpAmount = (std::max)(taaOptions.sharpen, vrsettings::SharpenAmount(qualityMode));
+    const float overshoot = sharpAmount > 0 ? vrsettings::SharpenOvershoot(qualityMode) : 0.f;
+    const float knee = sharpAmount > 0 ? vrsettings::SharpenKnee(qualityMode) : 0.f;
+    lastSharpAmount = sharpAmount; lastOvershoot = overshoot; lastKnee = knee;
     const bool sharpen = sharpAmount > 0;
     // Without sharpening one MRT pass writes the swapchain image and the next history. With it, target 0 is a dummy
     // (the history again is not allowed: same resource twice), so pass 1 writes the history only (null RTV in slot 0).
@@ -456,7 +466,7 @@ bool ApplyTemporal(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Tex
     ID3D11ShaderResourceView* none[2]{};
     context->PSSetShaderResources(0, 2, none);
     if (sharpen) {
-        TaaConstants k = c; k.opt[1] = sharpAmount;
+        TaaConstants k = c; k.opt[0] = overshoot; k.opt[1] = sharpAmount; k.m[1][3] = knee;
         context->UpdateSubresource(taaConstants.Get(), 0, nullptr, &k, 0, 0);
         ID3D11RenderTargetView* one[2] = {rtv.Get(), nullptr};
         context->OMSetRenderTargets(2, one, nullptr);
@@ -474,9 +484,9 @@ bool ApplyTemporal(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Tex
     const DWORD now = GetTickCount();
     if (!lastReport) lastReport = now;
     if (now - lastReport >= 10000) {
-        Log("eye-aa: passes=%ld temporal=%ld fresh=%ld resets=%ld (last 10 s; alpha %.2f gamma %.2f fxaa %d sharpen %.2f thr %.3f/%.4f)\n",
+        Log("eye-aa: passes=%ld temporal=%ld fresh=%ld resets=%ld (last 10 s; alpha %.2f gamma %.2f fxaa %d sharpen %.2f overshoot %.2f knee %.2f (effective, E071) thr %.3f/%.4f)\n",
             applied, temporalPasses, temporalFresh, temporalResets, taaOptions.alpha, taaOptions.gamma, taaOptions.fxaa ? 1 : 0,
-            taaOptions.sharpen, fxaaRel, fxaaAbs);
+            lastSharpAmount, lastOvershoot, lastKnee, fxaaRel, fxaaAbs);
         applied = temporalPasses = temporalFresh = temporalResets = 0; lastReport = now;
     }
     return true;

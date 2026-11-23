@@ -335,7 +335,8 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         Button(dc, kResetBox, L"Reset to defaults", false, m.hover == Reset);
 
         // E043: engine sharpening (r_Sharpening), both eyes.
-        if (m.sharpen >= 0) swprintf_s(value, L"Sharpening: %d %%", m.sharpen);
+        // E071: Quality uses max(panel, VrSharpeningQuality)
+        if (m.sharpen >= 0) ((vrsettings::RenderScalePercent() == vrsettings::RenderScaleQuality && vrsettings::SharpenQualityPercent() > m.sharpen && !vrsettings::EngineSharpen()) ? swprintf_s(value, L"Sharpening: %d %% (Quality %d %%)", m.sharpen, vrsettings::SharpenQualityPercent()) : swprintf_s(value, L"Sharpening: %d %%", m.sharpen));
         else swprintf_s(value, L"Sharpening: game value");
         Text(dc, value, kSharpLabel, 32, false, kText, kLeft);
         for (int i = 0; i < 5; ++i) {

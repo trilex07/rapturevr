@@ -307,7 +307,8 @@ bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
                 Btn(g, reset, L"Reset to defaults", false, m.hover == Reset);
                 if (skin.icon[IReset]) IconAt(g, IReset, reset.left + 24.f, reset.top + (reset.bottom - reset.top - 40) / 2.f, 40);
 
-                if (m.sharpen >= 0) swprintf_s(value, L"Sharpening: %d %%", m.sharpen); else swprintf_s(value, L"Sharpening: game value");
+                // E071: Quality uses max(panel, VrSharpeningQuality)
+                if (m.sharpen >= 0) ((vrsettings::RenderScalePercent() == vrsettings::RenderScaleQuality && vrsettings::SharpenQualityPercent() > m.sharpen && !vrsettings::EngineSharpen()) ? swprintf_s(value, L"Sharpening: %d %% (Quality %d %%)", m.sharpen, vrsettings::SharpenQualityPercent()) : swprintf_s(value, L"Sharpening: %d %%", m.sharpen)); else swprintf_s(value, L"Sharpening: game value");
                 Label(g, kSharpLabel, value, ISharpen, kTextC);
                 for (int i = 0; i < 5; ++i) {
                     if (i == 0) swprintf_s(value, L"Off"); else swprintf_s(value, L"%d", vrsettings::SharpenChoices[i]);

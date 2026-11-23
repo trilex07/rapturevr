@@ -88,6 +88,16 @@ double StartOverscan();
 // prompt signal does not see (no hand, game dots stay). VrSharpenEngine=0 (default): r_Sharpening is held at 0 and the
 // panel's sharpening value drives the mod's own TAA sharpening instead; 1 = E043 behaviour (engine sharpening).
 bool EngineSharpen();
+// E071 (L4 play9: Quality "a bit soft" with the panel at 100 %): in Quality (half rate, TAA over 45 engine fps) the own TAA
+// sharpening uses max(panel %, VrSharpeningQuality %) (0..500, 100 % = 0.6 on the EyeTaaSharpen scale; 0 = panel value
+// only) and may pass the 4-neighbour min/max by VrSharpenOvershootQuality % of that local range (0..50; Performance 0).
+// SharpenAmount(quality) = the shader amount (0 = no sharpening pass), SharpenOvershoot(quality) = fraction.
+int SharpenQualityPercent();
+float SharpenAmount(bool quality);
+float SharpenOvershoot(bool quality);
+// E071 contrast knee (VrSharpenKneeQuality %, 0..100 of the UNORM range, 0 = off): the amount fades to 0 where the
+// 4-neighbour range reaches the knee, so aliased high-contrast edges are not sharpened (motion flicker), textures are.
+float SharpenKnee(bool quality);
 // E052 own anti-aliasing on the eye images (src/eye_aa.cpp): 0 off, 1 FXAA, 2 FXAA + temporal accumulation (E063 TAA).
 // INI/file `VrAntiAliasing`.
 int AntiAliasing();
