@@ -134,6 +134,9 @@ int diagReports{};
 // E041: scene frames and cutscene detection.
 std::atomic<unsigned> sceneFrames{0};   // main thread: +1 per frame in which the stereo scene function set both eye cameras
 unsigned sceneSeen{};                   // present thread: last value TakeSceneFrame saw
+std::atomic<unsigned> wideFrames{0};    // B005: eye cameras widened to 16:9 (main thread counts, present thread reads)
+unsigned wideSeen{};
+long wideEyes{}, wideViews{};
 std::atomic<bool> cutscene{false};      // a scripted camera owns the view: eye cameras are left to the engine
 std::atomic<bool> setCameraHooked{false};  // until the SetCamera hook is in, TakeSceneFrame reports a scene for every frame
 int cutCandidate{}, cutClear{};         // main thread: consecutive frames for / against the cutscene signal
@@ -334,6 +337,22 @@ void PollAbKeys()
     }
 }
 
+// B005 (tester report 2026-11-25): the cutscenes are framed for 16:9, the eye images are near-square, so a third of the
+// picture was missing left and right on the cinema screen. Same vertical FOV, horizontal extent of a 16:9 frame: the
+// image is anamorphic in the eye texture and xr_screen shows it on a 16:9 quad. The engine's stereo shift is kept.
+void WidenCamera(std::uint8_t* camera)
+{
+    int width, height;
+    std::memcpy(&width, camera + camWidth, 4);
+    std::memcpy(&height, camera + camHeight, 4);
+    const float fov = F(camera, camFov), nearPlane = F(camera, camNear), farPlane = F(camera, camFar);
+    if (width < 16 || height < 16 || !(fov > 0.05f && fov < 3.0f) || !(nearPlane > 0) || !(farPlane > nearPlane)) return;
+    const float asym[4]{F(camera, camAsymL), F(camera, camAsymR), F(camera, camAsymB), F(camera, camAsymT)};
+    setFrustum(camera, width, height, fov, nearPlane, farPlane, (static_cast<float>(width) / height) / (16.0f / 9.0f));
+    SetF(camera, camAsymL, asym[0]); SetF(camera, camAsymR, asym[1]); SetF(camera, camAsymB, asym[2]); SetF(camera, camAsymT, asym[3]);
+    updateFrustum(camera);
+}
+
 // E041: the game's own camera FOV leaves the forced cl_fov (VrCullFovDegrees) only while a Track View
 // camera drives the view (intro: Camera1 60 deg, Camera_player_blend 52 deg; levels: 60/80 deg). Main thread,
 // once per scene frame (left eye). Enter after 3 frames, leave after 15 (hysteresis against single frames).
@@ -392,6 +411,7 @@ void __fastcall HookSetCamera(void* renderer, void* camera)
             // E041: the engine's own stereo eyes of the scripted camera; xr_screen shows them on the cinema screen.
             if (eye == 1) gameCentreValid = false;
             aimActive = false;
+            if (options.cutsceneWide) { WidenCamera(cam); ++wideEyes; if (eye == 1) wideFrames.fetch_add(1); }
             originalSetCamera(renderer, camera);
             return;
         }
@@ -493,6 +513,11 @@ LONG CALLBACK ViewBreakpoint(EXCEPTION_POINTERS* info)
     if (cutscene.load()) {   // E041: culling/streaming with the scripted camera itself
         if (!viewPoseFresh) { AcquirePose(); viewPoseFresh = true; }
         gameCentreValid = false;
+        if (options.cutsceneWide && c->Rdx) {   // B005: cull and stream for the 16:9 frame the eyes draw
+            std::memcpy(viewCopy, reinterpret_cast<const void*>(c->Rdx), sizeof viewCopy);
+            WidenCamera(viewCopy);
+            c->Rdx = reinterpret_cast<DWORD64>(viewCopy); ++wideViews;
+        }
     } else if (c->Rdx && cullLive && RotateViewCamera(reinterpret_cast<const void*>(c->Rdx))) c->Rdx = reinterpret_cast<DWORD64>(viewCopy);
     c->Dr6 = 0;
     c->EFlags |= 0x10000;   // RF: execute the instruction without trapping again
@@ -728,6 +753,9 @@ void Arm(const std::filesystem::path& log, const Options& o)
 #ifdef RAPTURE_OPENXR
 void RequestRecentre() { recentreRequest.store(true); }
 bool CutsceneActive() { return cutscene.load(); }
+void LogWide() { if (wideEyes || wideViews) { Log("vrcam-cut: 16:9 frustum eyes=%ld cullViews=%ld\n", wideEyes, wideViews); wideEyes = wideViews = 0; } }
+bool CutsceneWide() { return options.cutsceneWide && cutscene.load(); }
+bool CutsceneWideFrame() { const unsigned n = wideFrames.load(); const bool fresh = n != wideSeen; wideSeen = n; return fresh; }
 // E065: the latest matched pose/FOV per eye (this frame's when matched, else the previous one), without clearing.
 // Render thread (HUD draws, before the submit takes the frame).
 bool PeekRenderedViews(XrPosef pose[2], XrFovf fov[2])
@@ -828,6 +856,7 @@ bool TakeRenderedViews(XrPosef pose[2], XrFovf fov[2], bool ok[2])
             Log("vrcam-cut: active=%d frames=%ld enters=%ld leaves=%ld fovDeg=%.1f cl_fov=%.0f(%s) view=%p viewSwitches=%ld\n",
                 cutscene.load() ? 1 : 0, cutFrames, cutEnters, cutLeaves, cutFovDeg, options.cullFov, cullFovLive ? "live" : "not set",
                 activeView, viewSwitches);
+        LogWide();
         cutFrames = 0;
         Log("vrcam: built=%ld centreMismatch=%ld noPose=%ld rtCalls=%ld matchedL=%ld matchedR=%ld framesBoth=%ld framesOne=%ld bestMiss=%.5f conventionCols=%ld conventionRows=%ld\n",
             stats.built, stats.centreMismatch, stats.noPose, stats.rtCalls, stats.rtMatched[0], stats.rtMatched[1],

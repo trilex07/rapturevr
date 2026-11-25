@@ -53,7 +53,7 @@ if(RAPTURE_XR_TOOLS)
   find_path(RAPTURE_OPENXR_INCLUDE_DIR openxr/openxr.h HINTS "${OPENXR_SDK}/include" "$ENV{OPENXR_SDK}/include" REQUIRED)
   find_library(RAPTURE_OPENXR_LIBRARY openxr_loader HINTS "${OPENXR_SDK}/x64/lib" "${OPENXR_SDK}/lib" "$ENV{OPENXR_SDK}/x64/lib" REQUIRED)
   find_file(RAPTURE_OPENXR_DLL openxr_loader.dll HINTS "${OPENXR_SDK}/x64/bin" "${OPENXR_SDK}/bin" "$ENV{OPENXR_SDK}/x64/bin" REQUIRED)
-  target_sources(RaptureVR PRIVATE src/xr_framegen.cpp src/xr_screen.cpp src/gpu_eye_copy.cpp src/vr_camera.cpp src/xr_input.cpp src/xr_laser.cpp src/xr_icon.cpp src/xr_hud.cpp src/xr_vignette.cpp src/eye_aa.cpp src/prompt_hook.cpp src/prompt_draw.cpp src/movie_watch.cpp src/psvr2_triggers.cpp)
+  target_sources(RaptureVR PRIVATE src/xr_framegen.cpp src/xr_screen.cpp src/gpu_eye_copy.cpp src/vr_camera.cpp src/xr_input.cpp src/xr_laser.cpp src/xr_icon.cpp src/xr_hud.cpp src/xr_vignette.cpp src/eye_aa.cpp src/video_wide.cpp src/prompt_hook.cpp src/prompt_draw.cpp src/movie_watch.cpp src/psvr2_triggers.cpp)
   target_include_directories(RaptureVR PRIVATE "${RAPTURE_OPENXR_INCLUDE_DIR}")
   target_compile_definitions(RaptureVR PRIVATE RAPTURE_OPENXR)
   # E066: trilex-xr-framegen (txfg, MIT, own library) for the Quality-mode synthesized frame. Static library, static CRT

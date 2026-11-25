@@ -707,6 +707,7 @@ void Diagnose()
                 vr.cullFov = static_cast<float>(GetPrivateProfileIntW(L"RaptureVR", L"VrCullFovDegrees", 0, ini.c_str()));
                 vr.abHotkeys = GetPrivateProfileIntW(L"RaptureVR", L"VrAbHotkeys", 0, ini.c_str()) != 0;
                 vr.cutsceneScreen = GetPrivateProfileIntW(L"RaptureVR", L"VrCutsceneScreen", 0, ini.c_str()) != 0;
+                vr.cutsceneWide = vr.cutsceneScreen && GetPrivateProfileIntW(L"RaptureVR", L"VrCutsceneWide", 1, ini.c_str()) != 0;   // B005
                 xrdiag::EnableProjection(GetPrivateProfileIntW(L"RaptureVR", L"XrProjectionLayer", 1, ini.c_str()) != 0);
                 vrcam::Arm(logPath, vr);
                 // VrAimMode (vr_aim.cpp): game camera follows the head (1) or the right controller (2); 0 = game.
@@ -811,6 +812,7 @@ void Diagnose()
             if (!safeMode && !censusOn) {
                 promptdraw::Options pd;
                 pd.traceEveryMs = 1000u * GetPrivateProfileIntW(L"RaptureVR", L"InteractionPromptDrawTrace", 0, ini.c_str());
+                pd.wide2d = GetPrivateProfileIntW(L"RaptureVR", L"VrCutsceneScreen", 0, ini.c_str()) != 0 && GetPrivateProfileIntW(L"RaptureVR", L"VrCutsceneWide", 1, ini.c_str()) != 0;   // B005
                 pd.censusEveryMs = 1000u * GetPrivateProfileIntW(L"RaptureVR", L"InteractionHudCensus", 0, ini.c_str());
                 pd.signal = GetPrivateProfileIntW(L"RaptureVR", L"InteractionIcon", 0, ini.c_str()) != 0;
                 pd.hide = pd.signal && GetPrivateProfileIntW(L"RaptureVR", L"InteractionPromptHide", 0, ini.c_str()) != 0;

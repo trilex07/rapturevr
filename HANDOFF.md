@@ -2,6 +2,18 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 13:20 (2026-11-25) - E076: 16:9 cutscene / intro video / subtitles canvas, L2 passed for cutscene and video, installed (dinput8 6e9eb621...), headset check pending
+- New: `VrCutsceneWide=1` (default; 0 = off): cutscene eye + culling cameras 16:9, cinema screen 16:9 for those frames, 2D draws squeezed, intro video drawn by `src/video_wide.cpp` (own YUV pass). Subtitle canvas 1.6x wider to the right (long lines). Details and limits: ENGINE_NOTES E076, BUGS.md.
+- L2 `e76-video3`: whole video frame and title, full cutscene frame. Not checked: long subtitle line, 140 % hand prompt (B003), chapter titles (B006), colours/first-start graphics preset (B007: preset sets every sys_spec to 1), blur (B002).
+- Lab helpers (ignored): `test-output/matrix/e76*-wait.ps1` (wait for the lab, save backup, uninstall, sim-run, restore, reinstall) and `e76-early-shots.ps1` (simulator shots during start-up/video).
+- Headset checklist: start a New Game (intro video + cutscene on a 16:9 screen, whole title, no stretched picture); pause in/out (E075); a long subtitle line; sit down + L3+R3.
+- Working tree uncommitted (E075 + E076).
+
+### Update 10:50 (2026-11-25) - tester report (docs/BUGS.md B001-B007, F001) and B001 fix E075, L2 passed (`e75-pause1`), installed (dinput8 f0310c8b...), headset check pending
+- Tester (installer 1.1.4, fixed 140 %) reported: misaligned eyes around the pause menu + eye strain (B001), blur on head turns (B002), hand icon stops (B003), subtitles cut right (B004), intro video cut (B005), chapter titles cut at the bottom (B006), washed colours (B007), seated mode request (F001). All suspects in BUGS.md are unverified code reading.
+- E075: `XrScreenFlatMono` never ran with anti-aliasing on (branch order in `xr_screen.cpp`); fixed, also for class-1 frames outside a cutscene. Release build + ctest 24/24 (L1). Working tree uncommitted. L2 `e75-pause1`: monoFlat = flat frames in every window, cutscene stereo kept; save restored 11/11.
+- Next: headset check of pause in/out and menus (E075); F001 seated = sit + L3+R3 (code reading, unchecked). Ask the tester for `Bin64\RaptureVR.log`, headset, GPU, monitor size.
+
 ### Update 17:55 (2026-11-23) — E074: duchy bliskich obiektów przy chodzeniu gałką usunięte w symulatorze (wektory ruchu z głębi oczu; lista kontrolna do gogli poniżej)
 **Zainstalowane (E074):** dinput8 8976353e6209e869…, INI 7e11e9c7c90197a3…. Wszystko z E073 (foveacja, upscaler Off, Quality 115–120 %) bez zmian. Zapis gry przywrócony po testach (11/11 SHA-256 po przywróceniu; gra przepisała tylko profile.xml); `res-adapt.txt` nietknięty; `eye-size.txt` przepisany przez zwykły start na 3176x3240 = te same 115 % Quality, które wybrał res-adapt.
 

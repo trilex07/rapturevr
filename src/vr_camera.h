@@ -32,6 +32,7 @@ struct Options {
     bool cullAnyCaller{};  // VrCullAnyCaller: rotate every SetViewCamera call, not only the view update's
     bool cullFollowHead{}; // VrCullFollowHead: rotate the game's view camera (culling, streaming) with the head (E024)
     bool abHotkeys{};      // VrAbHotkeys: Ctrl+F1..F4 toggle FOV mode / 6DoF / culling follow / cl_fov live, Ctrl+F12 ends (E027 A/B)
+    bool cutsceneWide{};   // VrCutsceneWide (B005): cutscene eye and culling cameras get a 16:9 frustum (anamorphic in the eye image); xr_screen shows them on a 16:9 screen
     bool cutsceneScreen{}; // VrCutsceneScreen (E041/D031): while a scripted camera owns the view, leave the engine's own
                            // stereo eye cameras alone, so the frame goes to the anchored cinema screen instead of the projection layer
 };
@@ -54,6 +55,10 @@ void RequestRecentre();
 bool TakeSceneFrame();
 // E041: a scripted camera (Track View sequence) owns the view (VrCutsceneScreen). Any thread.
 bool CutsceneActive();
+// B005: frames built with the 16:9 cutscene frustum since the last call (present thread; xr_screen's screen aspect).
+bool CutsceneWideFrame();
+// B005: a cutscene owns the view and the 16:9 option is on (any thread).
+bool CutsceneWide();
 // E065: latest matched pose/FOV per eye without clearing (render thread, for the HUD placement). False before both
 // eyes were ever matched or while a cutscene owns the view.
 bool PeekRenderedViews(XrPosef pose[2], XrFovf fov[2]);

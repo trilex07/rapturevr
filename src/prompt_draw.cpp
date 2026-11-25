@@ -3,6 +3,7 @@
 #include "gfx_probe.h"
 #include "hud_place.h"
 #include "xr_hud.h"
+#include "video_wide.h"
 #include "vr_camera.h"
 #include "xr_icon.h"
 #include "xr_screen.h"
@@ -309,7 +310,7 @@ void OnPSResources(unsigned start, unsigned count, ID3D11ShaderResourceView* con
 }
 void OnTargets(ID3D11DeviceContext*, unsigned count, ID3D11RenderTargetView* const* views, ID3D11DepthStencilView*)
 {
-    if (options.signal || options.hudPlace || options.uiRects) targetRes = count && views ? TargetResource(views[0]) : nullptr;
+    if (options.signal || options.hudPlace || options.uiRects || options.wide2d) targetRes = count && views ? TargetResource(views[0]) : nullptr;
 }
 void OnPSShader(void* shader) { curShader = shader; }
 
@@ -688,6 +689,142 @@ void HudRestoreAfter(ID3D11DeviceContext* context)
     if (hudRestore.scCount) context->RSSetScissorRects(hudRestore.scCount, hudRestore.sc);
 }
 
+// --- B005 (tester report 2026-11-25): 2D content on the 16:9 cinema screen ---
+// The game's Flash content (intro video, logo, fades) is laid out for 16:9 and fitted to the HEIGHT of the near-square eye
+// image, so the video lost its left and right thirds. While a cutscene owns the view (vrcam::CutsceneWide: from the first
+// scene frame of a level until the scripted camera hands over, which includes the intro video) or a video frame was seen,
+// every 2D draw into an eye image gets its viewport squeezed horizontally about the centre by (eye aspect) / (16:9); the
+// viewport does not clip in D3D11, so the parts beyond the eye image come back in. xr_screen shows such frames on a 16:9
+// quad, which undoes the squeeze. Full-screen passes (Draw <= 4 vertices: tone map, copies) are left alone.
+struct Wide2D {
+    bool videoPrev{}, videoNow{};
+    long prevDraws{};          // draws of the previous frame: < minSceneDraws = a frame without a 3D scene
+    long squeezedNow{};
+    bool toned[2]{};           // scene frames: the eye's tone map was drawn, the HUD follows it
+    int logs{};
+    long statSqueezed{}, statFrames{}, statVideoFrames{}, statVideoDraws{};
+    bool own{};                // inside the own video pass (its Draw comes back through the hook)
+    bool replaced{};           // this draw was replaced by the own video pass: the game's draw is skipped
+} wide;
+std::atomic<unsigned> wideSerial{0};
+
+bool UiAtlas(ID3D11ShaderResourceView* view);
+bool WideVideoTexture(ID3D11ShaderResourceView* view, unsigned ew, unsigned eh)
+{
+    if (!view) return false;
+    unsigned w{}, h{}; int f{};
+    TexDesc(view, w, h, f);
+    if (w < 640 || w > 4096 || h < 360 || (w == ew && h == eh)) return false;   // e76-census1: an 8192x4096 texture is not a video
+    if ((f >= 70 && f <= 84) || (f >= 94 && f <= 99)) return false;   // block-compressed = shipped art, not a decoded frame
+    const double a = static_cast<double>(w) / h;
+    return a > 1.70 && a < 1.82;   // the intro video frame is 1920x1080 f28, drawn with Draw(4) (e76-census1)
+}
+
+bool WideSqueeze(ID3D11DeviceContext* context, const gfx::DrawCall& call)
+{
+    wide.replaced = false;
+    if (!options.wide2d || !targetRes || hudRestore.active) return false;
+    unsigned ew = eyeW, eh = eyeH;
+    if (!ew && !xrdiag::EyeImageSize(ew, eh)) return false;
+    if (!ew || !eh) return false;
+    const double s = (static_cast<double>(ew) / eh) / (16.0 / 9.0);
+    if (!(s > 0.2 && s < 0.98)) return false;
+    const bool cut = vrcam::CutsceneWide();
+    const bool flat = wide.prevDraws < static_cast<long>(minSceneDraws);
+    if (flat && !wide.videoNow && WideVideoTexture(curSrv[0], ew, eh)) {
+        wide.videoNow = true;
+        if (wide.logs < 6) {
+            ++wide.logs;
+            unsigned w{}, h{}; int f{}; TexDesc(curSrv[0], w, h, f);
+            Log("wide2d: video frame (draw kind=%d count=%u, slot 0 %ux%u f%d), cutscene=%d\n", call.kind, call.count, w, h, f, cut ? 1 : 0);
+        }
+    }
+    if (!cut && !(flat && (wide.videoPrev || wide.videoNow))) return false;
+    const int eye = targetRes == eyeInputs[0] ? 0 : targetRes == eyeInputs[1] ? 1 : -1;
+    const bool fullScreen = call.kind == 1 && call.count <= 4;
+    if (!flat) {   // scene frame of a cutscene: only what follows the tone map in the compositor's own eye textures (E065 rule)
+        if (eye < 0) return false;
+        if (fullScreen) { wide.toned[eye] = true; return false; }
+        // e76-video2: the loading logo over the first scene frames is not preceded by a Draw(<=4) tone map; the game's Flash
+        // draws (block-compressed atlas / glyph cache / vector fill in slot 0) into the compositor's eye textures count too.
+        if (!wide.toned[eye] && !(UiAtlas(curSrv[0]) || TextAtlas(curSrv[0]) || slot0FillKind == 1)) return false;
+    } else {
+        if (fullScreen && !WideVideoTexture(curSrv[0], ew, eh)) return false;   // copies stay; the video quad itself is a Draw(4)
+        if (fullScreen) {
+            // The video quad: the game crops it on the CPU (texture coordinates), so the frame is drawn here in full, at the
+            // place the 16:9 stage gives it (e76-video2: top 90/1080, height 951/1080, centred), squeezed like the rest.
+            unsigned uw{}, uh{}; int uf{}; unsigned yw{}, yh{}; int yf{};
+            TexDesc(curSrv[0], yw, yh, yf);
+            TexDesc(curSrv[1], uw, uh, uf);
+            ID3D11BlendState* b{}; float bf[4]; UINT bm{}; context->OMGetBlendState(&b, bf, &bm);
+            bool blend = false;
+            if (b) { D3D11_BLEND_DESC bd{}; b->GetDesc(&bd); blend = bd.RenderTarget[0].BlendEnable != 0; Release(b); }
+            const bool planes = (yf == 65 || yf == 61) && curSrv[1] && curSrv[2] && (uf == 65 || uf == 61) && uw * 2 == yw && uh * 2 == yh;
+            if (!planes || !blend || call.count != 4) return false;   // a stale binding under another pass (the eye's clear) is not the video
+            unsigned tw{}, th{}; int tf{};
+            TargetDesc(context, tw, th, tf);
+            if (tw != ew || th != eh) return false;
+            const double hFrac = 951.0 / 1080.0, top = 90.0 / 1080.0;
+            const D3D11_VIEWPORT rect{static_cast<float>(ew * (1.0 - hFrac) * 0.5), static_cast<float>(eh * top), static_cast<float>(ew * hFrac),
+                                      static_cast<float>(eh * hFrac), 0.f, 1.f};
+            ID3D11ShaderResourceView* keepSrv[8]; std::memcpy(keepSrv, curSrv, sizeof keepSrv);
+            void* keepShader = curShader; ID3D11Resource* keepTarget = targetRes; const int keepFill = slot0FillKind; const bool keepFillOn = slot0Fill;
+            wide.own = true;
+            const bool drawn = videowide::Draw(context, keepSrv[0], keepSrv[1], keepSrv[2], rect);
+            wide.own = false;
+            std::memcpy(curSrv, keepSrv, sizeof keepSrv); curShader = keepShader; targetRes = keepTarget; slot0FillKind = keepFill; slot0Fill = keepFillOn;
+            if (!drawn) return false;
+            ++wide.squeezedNow; ++wide.statSqueezed; ++wide.statVideoDraws;
+            wide.replaced = true;
+            return true;
+        }
+        if (eye < 0) {
+            unsigned tw{}, th{}; int tf{};
+            TargetDesc(context, tw, th, tf);
+            if (tw != ew || th != eh || !(tf == 27 || tf == 28 || tf == 29 || tf == 87 || tf == 90 || tf == 91)) return false;
+        }
+    }
+    hudRestore.vpCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    context->RSGetViewports(&hudRestore.vpCount, hudRestore.vp);
+    hudRestore.scCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    context->RSGetScissorRects(&hudRestore.scCount, hudRestore.sc);
+    if (!hudRestore.vpCount) return false;
+    const double cx = ew * 0.5;
+    D3D11_VIEWPORT vp = hudRestore.vp[0];
+    vp.TopLeftX = static_cast<float>(cx + (vp.TopLeftX - cx) * s);
+    vp.Width = static_cast<float>(vp.Width * s);
+    context->RSSetViewports(1, &vp);
+    if (hudRestore.scCount) {
+        D3D11_RECT sc = hudRestore.sc[0];
+        if (!(sc.left <= 0 && sc.right >= static_cast<LONG>(ew))) {   // an element's own scissor moves with it; a full-view one stays open
+            sc.left = static_cast<LONG>(std::floor(cx + (sc.left - cx) * s));
+            sc.right = static_cast<LONG>(std::ceil(cx + (sc.right - cx) * s));
+            context->RSSetScissorRects(1, &sc);
+        }
+    }
+    hudRestore.targets = false; hudRestore.active = true;
+    ++wide.squeezedNow; ++wide.statSqueezed;
+    return true;
+}
+
+void WideAtPresent()
+{
+    if (!options.wide2d) return;
+    if (wide.squeezedNow) { wideSerial.fetch_add(1); ++wide.statFrames; }
+    if (wide.videoNow) ++wide.statVideoFrames;
+    wide.videoPrev = wide.videoNow; wide.videoNow = false;
+    wide.prevDraws = frameAllDraws;
+    wide.squeezedNow = 0; wide.toned[0] = wide.toned[1] = false;
+    static DWORD last{};
+    const DWORD now = GetTickCount();
+    if (!last) last = now;
+    if (now - last >= 10000) {
+        if (wide.statFrames || wide.statVideoFrames)
+            Log("wide2d: squeezed frames=%ld draws=%ld videoFrames=%ld ownVideoDraws=%ld\n", wide.statFrames, wide.statSqueezed, wide.statVideoFrames, wide.statVideoDraws);
+        wide.statFrames = wide.statSqueezed = wide.statVideoFrames = wide.statVideoDraws = 0; last = now;
+    }
+}
+
 void HudAtPresent()
 {
     if (hudMovedThisFrame) ++statHudFrames;
@@ -838,6 +975,7 @@ void UiAtPresent()
 
 bool OnDraw(ID3D11DeviceContext* context, const gfx::DrawCall& call)
 {
+    if (wide.own) return false;   // B005: the own video pass
     ++frameAllDraws;
     // E057: the engine's desktop compositor (full-screen 4-vertex draw with the learned compositor shader) is skipped
     // while the left-eye mirror replaces its picture; its inputs stay bound for xr_screen at Present.
@@ -875,6 +1013,7 @@ bool OnDraw(ID3D11DeviceContext* context, const gfx::DrawCall& call)
         }
     }
     if (HudMove(context, call)) return true;
+    if (WideSqueeze(context, call) && wide.replaced) return true;   // B005 (true + replaced: the video frame was drawn by video_wide)
     if (!tracing) return false;
     ++frameDraws;
     if (options.traceHudOnly && !TextAtlas(curSrv[0]) && slot0FillKind != 1) return false;   // E067 lab: HUD draws only
@@ -984,6 +1123,7 @@ void OnPresent(IDXGISwapChain*)
     if (options.signal) SignalAtPresent();
     if (options.uiRects) UiAtPresent();
     if (options.signal || options.hudPlace || options.uiRects) CommitCompositorAtPresent();
+    WideAtPresent();
     HudAtPresent();
     framePromptDraws = 0;
     frameAllDraws = 0;
@@ -1004,6 +1144,8 @@ void OnPresent(IDXGISwapChain*)
 }
 }
 
+bool TakeWideFrame() { static unsigned seen{}; const unsigned n = wideSerial.load(); const bool fresh = n != seen; seen = n; return fresh; }
+
 unsigned TakeUiRects(unsigned short (*rects)[4], unsigned capacity, bool& unbounded)
 {
     unbounded = uiReadyUnbounded;
@@ -1020,7 +1162,7 @@ bool Arm(const std::filesystem::path& log, const Options& o)
     logPath = log;
     options = o;
     boxX0 = o.traceBox[0]; boxY0 = o.traceBox[1]; boxX1 = o.traceBox[2]; boxY1 = o.traceBox[3];
-    if (!options.traceEveryMs && !options.signal && !options.censusEveryMs && !options.hudPlace && !options.uiRects) return false;
+    if (!options.traceEveryMs && !options.signal && !options.censusEveryMs && !options.hudPlace && !options.uiRects && !options.wide2d) return false;
     gfx::DrawClient client;
     client.install = &OnInstall;
     client.psResources = &OnPSResources;

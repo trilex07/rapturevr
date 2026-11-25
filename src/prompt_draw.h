@@ -37,11 +37,17 @@ struct Options {
     // into the eye-size targets after the eye's tone map, so the synthesized frame takes those pixels from the newest
     // native frame instead of interpolating the letters (txfg ui_rects).
     bool uiRects{};
+    // B005: squeeze the game's 2D draws horizontally while a cutscene owns the view or a video plays, for the 16:9 cinema
+    // screen (VrCutsceneWide, see prompt_draw.cpp).
+    bool wide2d{};
 };
 // E066: the HUD rectangles of the last finished frame (eye-image pixels, [x0,x1) x [y0,y1), padded, merged to at most
 // `capacity`), the same for both eyes (the HUD is drawn at the same pixels in both eye images). Render thread only.
 // Returns the rectangle count; `unbounded` is set when a HUD-like draw had no scissor (rects then incomplete).
 unsigned TakeUiRects(unsigned short (*rects)[4], unsigned capacity, bool& unbounded);
+
+// B005: 2D draws were squeezed for the 16:9 screen in a frame since the last call (render thread, xr_screen).
+bool TakeWideFrame();
 
 // Registers the draw client (before the first Present). Returns false if nothing was enabled.
 bool Arm(const std::filesystem::path& log, const Options& options);

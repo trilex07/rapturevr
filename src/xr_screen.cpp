@@ -6,6 +6,8 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include "xr_screen.h"
+#include "prompt_draw.h"
+#include "video_wide.h"
 #include "gpu_prof.h"
 #include "gpu_eye_copy.h"
 #include "gfx_probe.h"
@@ -118,6 +120,7 @@ struct State {
     bool copyBeforeAa{};          // E057 XrCopyBeforeAa=1: copy the pair before FXAA (old order); default 0 = FXAA writes
     bool mirrorLeft{};            // E056 XrMirrorLeftEye=1: the desktop window shows the left eye instead of the SBS frame
     bool mirrorRefused{};
+    unsigned wideHold{};          // B005: frames left in which class-1 images count as 16:9 cutscene frames
     bool flatMono{};              // XrScreenFlatMono=1: class-2 frames show the left eye image in both eyes
     int frameClass{-1};
     unsigned classFrames[4]{}, classStreak{};
@@ -349,7 +352,8 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     eyedepth::Configure(state.log);   // E074
     xrvignette::Create(state.get, state.instance, state.session, device, state.format);
     if (xricon::Enabled()) xricon::Create(state.get, state.instance, state.session, device, state.format);
-    xrhud::SetLog(state.log);   // E069 text layer (HudPlace=3)
+    xrhud::SetLog(state.log);
+    videowide::SetLog(state.log);   // B005   // E069 text layer (HudPlace=3)
     if (xrhud::Wanted()) xrhud::Create(state.get, state.instance, state.session, state.format);
     Log("xr-screen: ready %ux%u per eye; TWO NATIVE EYE SCREEN layers, head-locked, NO game camera tracking\n",width,height);
     return true;
@@ -537,6 +541,10 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         const bool aaWrites=vrsettings::AntiAliasing()>=1 && !state.copyBeforeAa;
         copied=gfx::CopyStereoPair(context,sources,{dst[0],dst[1]},!aaWrites)==gfx::EyeCopyResult::Copied;
         gpuprof::Stamp(context,gpuprof::AfterCopy);
+        // B001 (tester report 2026-11-25): frames for the cinema screen that are not a Track View cutscene show the left
+        // image in both eyes: class 2 (menu, pause, video: the eye textures can hold different, canted scene frames) and
+        // class 1 outside a cutscene (transition frames). A cutscene keeps the engine's own stereo pair (E041).
+        const bool monoScreen=state.flatMono && (cls==2 || (cls==1 && !vrcam::CutsceneActive()));
         if (!copied) Log("xr-screen: pair copy rejected; submitting no layers\n");
         else if (vrsettings::AntiAliasing() >= 1) {   // E052: FXAA over the copied eyes (falls back to the plain copy)
             // E063: VrAntiAliasing=2 adds temporal accumulation on projection frames (both eyes rendered with known views);
@@ -545,6 +553,8 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             const bool temporal=vrsettings::AntiAliasing()==2 && cls==0 && vrcam::RenderedWorldRotation(rot,rotOk,pos);
             if (!temporal) eyeaa::ResetTemporal();
             for (unsigned eye=0;eye<2;++eye) {
+                // B001: the mono rule below never ran with anti-aliasing on (this branch comes first); same rule here.
+                if (eye==1 && monoScreen) { context->CopyResource(dst[1],dst[0]); ++state.monoFrames; break; }
                 bool done=false;
                 if (temporal) {
                     eyeaa::TemporalView v;
@@ -559,7 +569,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             }
             gpuprof::Stamp(context,gpuprof::AfterAa);
         }
-        else if (cls==2 && state.flatMono) {
+        else if (monoScreen) {
             // E041: no 3D scene this frame (menu, splash, loading card, video): the picture is 2D, so both eyes get the
             // left image; it can only fuse at the screen distance, also when the eye textures hold different frames.
             context->CopyResource(dst[1],sources[0]);
@@ -612,6 +622,11 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         if (!Ok(state.ReleaseSwapchainImage(state.chains[eye],&release),"release image")) copied=false;
     }
     step(3);
+    {   // B005: frames whose image is anamorphic for 16:9 (cutscene eye frustum, squeezed 2D draws); the render thread runs a frame or two behind
+        const bool wideEyes=vrcam::CutsceneWideFrame(), wide2d=promptdraw::TakeWideFrame();
+        if (wideEyes || wide2d) state.wideHold=6; else if (state.wideHold) --state.wideHold;
+    }
+    const bool wideScreen=(cls==1 || cls==2) && state.wideHold>0;
     std::array<XrCompositionLayerQuad,2> layers{};
     std::array<const XrCompositionLayerBaseHeader*,2> headers{};
     for (unsigned eye=0;eye<2;++eye) {
@@ -622,7 +637,8 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         layer.pose.orientation.w=1; layer.pose.position.z=-2;
         // E042: size from vr_settings (INI XrScreenFovDegrees, user file, VR panel); same clamp as screenFovDeg.
         layer.size.height=4.f*std::tan(static_cast<float>(vrsettings::ScreenFovDeg())*0.5f*3.14159265f/180.f);
-        layer.size.width=layer.size.height*state.width/state.height;
+        // B005: a cutscene rendered with the 16:9 frustum (anamorphic in the eye image) goes on a 16:9 screen.
+        layer.size.width=wideScreen?layer.size.height*16.f/9.f:layer.size.height*state.width/state.height;
         headers[eye]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer);
     }
     // Phase 3: projection layer with the pose/FOV each eye was rendered with (vr_camera matched them).

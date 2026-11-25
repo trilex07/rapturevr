@@ -28,7 +28,7 @@ void Configure(bool on, const Geometry& g) { c.on = on; c.g = g; }
 bool Wanted() { return c.on; }
 bool Ready() { return c.on && c.ready.load(); }
 
-Quad Place(const Geometry& g, double aspectHW)
+Quad Place(const Geometry& g, double aspectHW, double extend)
 {
     const double pi = 3.14159265358979323846;
     const double p = -g.belowDeg * pi / 180.0, d = g.distM;
@@ -37,20 +37,21 @@ Quad Place(const Geometry& g, double aspectHW)
     // anchor on the line of sight p below the gaze; quad perpendicular to it (rotation about +X by p)
     const double ax = 0, ay = d * std::sin(p), az = -d * std::cos(p);
     const double upY = std::cos(p), upZ = std::sin(p);
-    const double offUp = (g.anchorY - 0.5) * qh, offRight = (0.5 - g.anchorX) * qw;
+    const double offUp = (g.anchorY - 0.5) * qh, offRight = (0.5 - g.anchorX) * qw + (extend - 1.0) * qw * 0.5;   // B004: extra width to the right
     Quad q{};
     q.px = static_cast<float>(ax + offRight);
     q.py = static_cast<float>(ay + upY * offUp);
     q.pz = static_cast<float>(az + upZ * offUp);
     q.qx = static_cast<float>(std::sin(p * 0.5)); q.qy = 0; q.qz = 0; q.qw = static_cast<float>(std::cos(p * 0.5));
-    q.w = static_cast<float>(qw); q.h = static_cast<float>(qh);
+    q.w = static_cast<float>(qw * extend); q.h = static_cast<float>(qh);
     return q;
 }
 
 bool BindCanvas(ID3D11DeviceContext* context, unsigned eyeW, unsigned eyeH, const D3D11_VIEWPORT& vp, const D3D11_RECT* sc, bool first)
 {
     if (!c.on || !eyeW || !eyeH) return false;
-    const unsigned w = 2048, h = static_cast<unsigned>(std::lround(2048.0 * eyeH / eyeW));
+    const unsigned ew = 2048, h = static_cast<unsigned>(std::lround(2048.0 * eyeH / eyeW));
+    const unsigned w = (static_cast<unsigned>(std::lround(ew * CanvasExtend)) + 7u) & ~7u;   // B004: room to the right of the eye image
     if (!c.tex || c.w != w || c.h != h) {
         if (c.tex && c.ready.load()) return false;   // the layer's swapchain has the old size; keep the game's draw
         ComPtr<ID3D11Device> device; context->GetDevice(&device);
@@ -67,7 +68,7 @@ bool BindCanvas(ID3D11DeviceContext* context, unsigned eyeW, unsigned eyeH, cons
     if (first) { const float zero[4]{}; context->ClearRenderTargetView(c.rtv.Get(), zero); }
     ID3D11RenderTargetView* rt = c.rtv.Get();
     context->OMSetRenderTargets(1, &rt, nullptr);
-    const double k = static_cast<double>(w) / eyeW;
+    const double k = static_cast<double>(ew) / eyeW;
     D3D11_VIEWPORT v = vp;
     v.TopLeftX = static_cast<float>(vp.TopLeftX * k); v.TopLeftY = static_cast<float>(vp.TopLeftY * k);
     v.Width = static_cast<float>(vp.Width * k); v.Height = static_cast<float>(vp.Height * k);
@@ -75,7 +76,8 @@ bool BindCanvas(ID3D11DeviceContext* context, unsigned eyeW, unsigned eyeH, cons
     if (sc) {
         D3D11_RECT r = *sc;
         auto cl = [](double x, unsigned hi) { return static_cast<LONG>(x < 0 ? 0 : x > hi ? hi : x); };
-        r.left = cl(std::floor(sc->left * k), w); r.right = cl(std::ceil(sc->right * k), w);
+        r.left = cl(std::floor(sc->left * k), w);
+        r.right = sc->right >= static_cast<LONG>(eyeW) ? static_cast<LONG>(w) : cl(std::ceil(sc->right * k), w);   // B004: a full-view scissor opens the extra width
         r.top = cl(std::floor(sc->top * k), h); r.bottom = cl(std::ceil(sc->bottom * k), h);
         context->RSSetScissorRects(1, &r);
     }
@@ -199,7 +201,7 @@ int Frame(ID3D11DeviceContext* context, XrSpace view, bool tracked, XrCompositio
     if (!waited) return 0;
     c.copiedSerial = c.frameSerial;
     ++L.copies; ++L.shown;
-    const Quad q = Place(c.g, static_cast<double>(c.h) / c.w);
+    const Quad q = Place(c.g, static_cast<double>(c.h) / 2048.0, c.w / 2048.0);
     *out = {XR_TYPE_COMPOSITION_LAYER_QUAD};
     out->layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;   // premultiplied (CanvasBlend)
     out->space = view;
