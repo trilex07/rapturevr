@@ -15,7 +15,7 @@ What it does, in this order:
   3. Copies into <game>\Bin64: dinput8.dll (the proxy), openxr_loader.dll, RaptureVR.ini (= the VR profile), and the
      VR panel art (assets/ui/*.png, E045) into <game>\Bin64\RaptureVR-ui\ (folder created and removed by uninstall).
   4. Backs up the game's user settings (Saved Games\Rapture\game.cfg) and sets what the headset runner set there:
-     windowed (r_fullscreen=0), render size start value, every sys_spec group 1, antialiasing 0, anisotropy 1.
+     windowed (r_fullscreen=0), render size start value, antialiasing 0, anisotropy 1 (B007: the sys_spec groups stay as saved by the user).
 Diagnostics stay off (they are keys in the profile). The focus pause, timer, AA hold etc. are profile keys too.
 Files created later by the mod or the VR panel (settings files, logs) are not listed and never deleted, except
 RaptureVR.log when it did not exist before the install.
@@ -152,7 +152,7 @@ if (-not $SkipGameCfg) {
             $script:text = [regex]::Replace($text, "(?mi)^($pattern)(\s*=\s*)\S+", ('${1}${2}' + $value))
         } else { $script:text = $text.TrimEnd() + "`r`n$name = $value`r`n" }
     }
-    $text = [regex]::Replace($text, '(?m)^(sys_spec(?:_\w+)?\s*=\s*)\d+', '${1}1')
+    # B007 (2026-11-25): sys_spec* are no longer set to 1; the graphics quality saved by the user stays.
     & $set 'r_antialiasingmode' 'r_antialiasingmode' '0'
     & $set 'r_TexMinAnisotropy' 'r_TexMinAnisotropy' '1'
     & $set 'r_TexMaxAnisotropy' 'r_TexMaxAnisotropy' '1'

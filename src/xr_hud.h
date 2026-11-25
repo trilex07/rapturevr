@@ -28,11 +28,12 @@ ID3D11BlendState* CanvasBlend(ID3D11Device* device, ID3D11BlendState* game);
 void NoteFrameText();        // text reached the canvas in this frame (render thread)
 // Pure geometry (tested offline): quad pose/size in VIEW space for a canvas of aspect h/w.
 struct Quad { float px, py, pz, qx, qy, qz, qw, w, h; };
-// B004: `extend` (>= 1) = canvas width / the part that maps the eye image; the extra width lies to the right of it.
+// B004: `extend` (>= 1) = canvas width / the part that maps the eye image; the extra width lies on both sides of it.
 Quad Place(const Geometry& g, double canvasAspectHW, double extend = 1.0);
-// B004 (tester report 2026-11-25): the game lays its subtitle box out for 16:9 (80 % of a 1920-wide stage, scaled by the
-// height), so at the near-square eye size a long line runs to about 1.55 eye widths and was cut at the canvas edge. The
-// viewport does not clip in D3D11 (the scissor does), so the canvas is this much wider than the mapped eye image.
+// B004 (tester report 2026-11-25): HUD_2D.gfx has a 1680x720 stage; the subtitle fields are 1225 stage px wide, centre-
+// aligned and centred on the stage (E077, read from the game's pak), scaled for a 16:9 view of the eye height. At the
+// near-square eye size a full line is about 1.3 eye widths, centred, and was cut at the canvas edges. The viewport does
+// not clip in D3D11 (the scissor does), so the canvas is this much wider than the mapped eye image, half on each side.
 constexpr double CanvasExtend = 1.6;
 }
 

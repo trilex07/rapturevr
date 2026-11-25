@@ -2,6 +2,12 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 17:45 (2026-11-25) - E077: saved graphics quality kept (B007), symmetric text canvas (B004), B003/B006/B002 still open; installed, uncommitted
+- B007: `game_cfg.cpp` / `tools/install.ps1` no longer set `sys_spec*` to 1; one-time restore from `game.cfg.before-vr` when the old all-1 preset is untouched (`gamecfg\specs-restored`); GPU-guard lowering is undone at the next start (`gamecfg\spec-guard.txt`). Owner's game.cfg is now 3 / Shadows 2 again (frame rate will be lower than with all-1).
+- B004: text canvas 1.6x with the eye image in the middle (the game's text is centre-aligned; layout read from `Libs/UI/HUD_2D.gfx`, see ENGINE_NOTES E077). L1 only.
+- B003: three more L2 walks (`e77-h140a/b`, `e77-spec1`) missed the doors - not reproduced, not fixed. B006: needs one L4 capture of a chapter heading (New Game, walk to Yaughton until "Jeremy" shows). B002: needs the tester log.
+- Lab helper: `test-output/matrix/e77-wait.ps1` (series), `e77-cvar.ps1` (cvar change N s into the scene). PHASE_PLAN status has an E075-E077 line.
+
 ### Update 13:20 (2026-11-25) - E076: 16:9 cutscene / intro video / subtitles canvas, L2 passed for cutscene and video, installed (dinput8 6e9eb621...), headset check pending
 - New: `VrCutsceneWide=1` (default; 0 = off): cutscene eye + culling cameras 16:9, cinema screen 16:9 for those frames, 2D draws squeezed, intro video drawn by `src/video_wide.cpp` (own YUV pass). Subtitle canvas 1.6x wider to the right (long lines). Details and limits: ENGINE_NOTES E076, BUGS.md.
 - L2 `e76-video3`: whole video frame and title, full cutscene frame. Not checked: long subtitle line, 140 % hand prompt (B003), chapter titles (B006), colours/first-start graphics preset (B007: preset sets every sys_spec to 1), blur (B002).

@@ -1,6 +1,7 @@
 // See cvar_ab.h.
 #include "cvar_ab.h"
 #include "vr_settings.h"
+#include "game_cfg.h"
 #include <Windows.h>
 #include <cstdarg>
 #include <cstdint>
@@ -143,6 +144,7 @@ void CapSpecs(unsigned& overrides)
         const float before = GetF(var);
         if (before <= static_cast<float>(maxSpec)) continue;
         SetI(var, maxSpec);
+        gamecfg::NoteGuardLowered(name, static_cast<int>(before), maxSpec);   // B007: the saved value comes back at the next start
         ++overrides;
         Log("spec-guard: GPU behind, %s=%g -> %g (VrMaxGraphicsSpec=%d, E043) overrides=%u tick=%llu\n", name, before, GetF(var),
             maxSpec, overrides, GetTickCount64());

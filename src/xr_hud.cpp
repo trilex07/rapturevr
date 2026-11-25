@@ -37,7 +37,7 @@ Quad Place(const Geometry& g, double aspectHW, double extend)
     // anchor on the line of sight p below the gaze; quad perpendicular to it (rotation about +X by p)
     const double ax = 0, ay = d * std::sin(p), az = -d * std::cos(p);
     const double upY = std::cos(p), upZ = std::sin(p);
-    const double offUp = (g.anchorY - 0.5) * qh, offRight = (0.5 - g.anchorX) * qw + (extend - 1.0) * qw * 0.5;   // B004: extra width to the right
+    const double offUp = (g.anchorY - 0.5) * qh, offRight = (0.5 - g.anchorX) * qw;   // B004: the extra canvas width lies on both sides of the eye image (centred text)
     Quad q{};
     q.px = static_cast<float>(ax + offRight);
     q.py = static_cast<float>(ay + upY * offUp);
@@ -51,7 +51,7 @@ bool BindCanvas(ID3D11DeviceContext* context, unsigned eyeW, unsigned eyeH, cons
 {
     if (!c.on || !eyeW || !eyeH) return false;
     const unsigned ew = 2048, h = static_cast<unsigned>(std::lround(2048.0 * eyeH / eyeW));
-    const unsigned w = (static_cast<unsigned>(std::lround(ew * CanvasExtend)) + 7u) & ~7u;   // B004: room to the right of the eye image
+    const unsigned w = (static_cast<unsigned>(std::lround(ew * CanvasExtend)) + 7u) & ~7u;   // B004: room on both sides of the eye image (the game's text is centre-aligned)
     if (!c.tex || c.w != w || c.h != h) {
         if (c.tex && c.ready.load()) return false;   // the layer's swapchain has the old size; keep the game's draw
         ComPtr<ID3D11Device> device; context->GetDevice(&device);
@@ -68,16 +68,16 @@ bool BindCanvas(ID3D11DeviceContext* context, unsigned eyeW, unsigned eyeH, cons
     if (first) { const float zero[4]{}; context->ClearRenderTargetView(c.rtv.Get(), zero); }
     ID3D11RenderTargetView* rt = c.rtv.Get();
     context->OMSetRenderTargets(1, &rt, nullptr);
-    const double k = static_cast<double>(ew) / eyeW;
+    const double k = static_cast<double>(ew) / eyeW, ox = (w - ew) * 0.5;
     D3D11_VIEWPORT v = vp;
-    v.TopLeftX = static_cast<float>(vp.TopLeftX * k); v.TopLeftY = static_cast<float>(vp.TopLeftY * k);
+    v.TopLeftX = static_cast<float>(vp.TopLeftX * k + ox); v.TopLeftY = static_cast<float>(vp.TopLeftY * k);
     v.Width = static_cast<float>(vp.Width * k); v.Height = static_cast<float>(vp.Height * k);
     context->RSSetViewports(1, &v);
     if (sc) {
         D3D11_RECT r = *sc;
         auto cl = [](double x, unsigned hi) { return static_cast<LONG>(x < 0 ? 0 : x > hi ? hi : x); };
-        r.left = cl(std::floor(sc->left * k), w);
-        r.right = sc->right >= static_cast<LONG>(eyeW) ? static_cast<LONG>(w) : cl(std::ceil(sc->right * k), w);   // B004: a full-view scissor opens the extra width
+        r.left = sc->left <= 0 ? 0 : cl(std::floor(sc->left * k + ox), w);
+        r.right = sc->right >= static_cast<LONG>(eyeW) ? static_cast<LONG>(w) : cl(std::ceil(sc->right * k + ox), w);   // B004: a full-view scissor opens the extra width on both sides
         r.top = cl(std::floor(sc->top * k), h); r.bottom = cl(std::ceil(sc->bottom * k), h);
         context->RSSetScissorRects(1, &r);
     }

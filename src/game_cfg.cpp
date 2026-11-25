@@ -7,6 +7,8 @@
 #include <cstring>
 #include <sstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace gamecfg {
 namespace {
@@ -103,9 +105,8 @@ std::string Edit(const std::string& text, bool first, int eyeW, int eyeH)
 {
     std::string out = text;
     if (first) {
-        std::string specs;
-        Replace(out, [](const std::string& key) { return _strnicmp(key.c_str(), "sys_spec", 8) == 0 && (key.size() == 8 || key[8] == '_'); }, "1", specs);
-        out = specs;
+        // B007 (tester report 2026-11-25): the sys_spec groups are no longer set to 1 here; the graphics quality the
+        // user saved in the game stays (the GPU guard of cvar_ab lowers it for one session only, see UndoGuard).
         out = Set(out, "r_antialiasingmode", "0");
         out = Set(out, "r_TexMinAnisotropy", "1");
         out = Set(out, "r_TexMaxAnisotropy", "1");
@@ -125,6 +126,79 @@ std::string Edit(const std::string& text, bool first, int eyeW, int eyeH)
         out = Set(out, "r_TexMaxAnisotropy", std::to_string(anisotropy).c_str());
     }
     return Set(out, "r_fullscreen", "0");
+}
+
+namespace {
+bool SpecKey(const std::string& key) { return _strnicmp(key.c_str(), "sys_spec", 8) == 0 && (key.size() == 8 || key[8] == '_'); }
+std::string Trim(std::string v)
+{
+    while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '\r' || v.back() == '\n')) v.pop_back();
+    size_t a = 0;
+    while (a < v.size() && (v[a] == ' ' || v[a] == '\t')) ++a;
+    return v.substr(a);
+}
+// key and value of every "key = value" line accepted by `match`, in file order.
+template <typename Match>
+std::vector<std::pair<std::string, std::string>> Values(const std::string& text, Match match)
+{
+    std::vector<std::pair<std::string, std::string>> out;
+    size_t start = 0;
+    while (start < text.size()) {
+        size_t end = text.find('\n', start);
+        end = end == std::string::npos ? text.size() : end + 1;
+        const std::string line = text.substr(start, end - start);
+        start = end;
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = Trim(line.substr(0, eq));
+        if (match(key)) out.emplace_back(key, Trim(line.substr(eq + 1)));
+    }
+    return out;
+}
+std::string SetExisting(const std::string& text, const std::string& name, const std::string& value)
+{
+    std::string replaced;
+    return Replace(text, [&](const std::string& key) { return SameKey(key, name.c_str()); }, value.c_str(), replaced) ? replaced : text;
+}
+}
+
+std::string RestoreSpecs(const std::string& text, const std::string& original)
+{
+    const auto now = Values(text, SpecKey);
+    if (now.empty()) return text;
+    for (const auto& kv : now) if (kv.second != "1") return text;   // the user changed something since: theirs
+    std::string out = text;
+    for (const auto& kv : Values(original, SpecKey)) out = SetExisting(out, kv.first, kv.second);
+    return out;
+}
+
+std::string UndoGuard(const std::string& text, const std::string& guardText)
+{
+    std::string out = text;
+    std::istringstream in(guardText);
+    std::string name, user, guard;
+    while (in >> name >> user >> guard) {
+        if (!SpecKey(name)) continue;
+        bool lowered = false;   // still at the guard's value; otherwise the user changed it afterwards: kept
+        for (const auto& kv : Values(out, [&](const std::string& key) { return SameKey(key, name.c_str()); })) lowered = kv.second == guard;
+        if (lowered) out = SetExisting(out, name, user);
+    }
+    return out;
+}
+
+void NoteGuardLowered(const char* name, int userValue, int guardValue)
+{
+    const auto local = EnvPath(L"LOCALAPPDATA");
+    if (local.empty()) return;
+    const auto file = local / L"RaptureVR" / L"gamecfg" / L"spec-guard.txt";
+    std::string text;
+    ReadAll(file, text);
+    std::istringstream in(text);
+    std::string n, u, g;
+    while (in >> n >> u >> g) if (SameKey(n, name)) return;   // the first (the user's) value of a session chain is kept
+    std::error_code ec;
+    std::filesystem::create_directories(file.parent_path(), ec);
+    WriteAtomic(file, text + name + " " + std::to_string(userValue) + " " + std::to_string(guardValue) + "\r\n");
 }
 
 namespace {
@@ -218,10 +292,30 @@ void Apply(const std::filesystem::path& log, int eyeW, int eyeH)
         Log(log, "game-cfg: backup to %ls failed (error %lu); nothing changed\n", backup.c_str(), GetLastError());
         return;
     }
-    const std::string edited = Edit(text, first, eyeW, eyeH);
+    // B007: the user's saved graphics quality. (1) Once per machine: builds up to 20261123 set every sys_spec group to 1
+    // at the first start; if all of them are still 1, the values of the pre-VR original come back. (2) What the GPU
+    // guard lowered in the last session (spec-guard.txt, cvar_ab) goes back to the user's value unless they changed it.
+    const auto restoredMark = dir / L"specs-restored", guardFile = dir / L"spec-guard.txt";
+    std::string wanted = text;
+    if (!first && !std::filesystem::exists(restoredMark, ec)) {
+        std::string original;
+        if (ReadAll(backup, original)) {
+            wanted = RestoreSpecs(text, original);
+            Log(log, wanted == text ? "game-cfg: sys_spec values are not the old all-1 preset (or equal the original); kept\n"
+                                    : "game-cfg: old all-1 sys_spec preset found; the values of the pre-VR game.cfg are restored (B007)\n");
+        }
+    }
+    if (std::string guardText; ReadAll(guardFile, guardText)) {
+        const std::string undone = UndoGuard(wanted, guardText);
+        if (undone != wanted) Log(log, "game-cfg: sys_spec values lowered by the GPU guard in the last session are set back to the saved ones (B007)\n");
+        wanted = undone;
+    }
+    const std::string edited = Edit(wanted, first, eyeW, eyeH);
+    { std::ofstream mark(restoredMark, std::ios::binary | std::ios::app); }
+    std::filesystem::remove(guardFile, ec);
     if (edited == text) { Log(log, "game-cfg: already set (%s; eye size %dx%d)\n", first ? "first start" : "windowed", eyeW, eyeH); return; }
     if (!WriteAtomic(cfg, edited)) { Log(log, "game-cfg: writing %ls failed (error %lu)\n", cfg.c_str(), GetLastError()); return; }
-    Log(log, "game-cfg: %s applied to %ls%s%ls\n", first ? "VR start preset (sys_spec 1, AA 0, anisotropy 1, windowed 2560x1440)" : "windowed (r_fullscreen 0)",
+    Log(log, "game-cfg: %s applied to %ls%s%ls\n", first ? "VR start preset (AA 0, anisotropy 1, windowed 2560x1440; sys_spec kept)" : "windowed (r_fullscreen 0)",
         cfg.c_str(), first ? "; original kept as " : "", first ? backup.c_str() : L"");
     if (eyeW >= 64 && eyeH >= 64) Log(log, "game-cfg: eye size %dx%d written as r_Width/r_Height before the engine reads it (E059)\n", eyeW, eyeH);
 }

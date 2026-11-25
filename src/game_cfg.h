@@ -17,6 +17,14 @@ namespace gamecfg {
 // E059: eyeW/eyeH (>= 64) are written as r_Width/r_Height on every start (the engine keeps its eye targets at the
 // game.cfg size; a later r_Width change is rebuilt back to it). 0 = leave the size alone (old behaviour).
 std::string Edit(const std::string& text, bool first, int eyeW = 0, int eyeH = 0);
+// B007: the first start no longer touches sys_spec*. RestoreSpecs: when every sys_spec* line of `text` is 1 (the preset
+// of builds up to 20261123), the values of `original` (the pre-VR game.cfg) are put back; otherwise `text` unchanged.
+std::string RestoreSpecs(const std::string& text, const std::string& original);
+// B007: `guardText` = lines "name userValue guardValue" (what the GPU guard lowered in the last session; the game saves
+// the lowered values on exit). Each name still at guardValue goes back to userValue.
+std::string UndoGuard(const std::string& text, const std::string& guardText);
+// Called by the GPU guard (cvar_ab) when it lowers a sys_spec group: appends to gamecfg\spec-guard.txt.
+void NoteGuardLowered(const char* name, int userValue, int guardValue);
 // E063: INI GameCfgAnisotropy (1/2/4/8/16; 0 = leave): r_TexMin/MaxAnisotropy written by Edit on every start.
 void SetAnisotropy(int n);
 // Applies the preset to the real files; appends one line per action to `log`.

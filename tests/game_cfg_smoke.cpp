@@ -13,7 +13,16 @@ int main()
         "r_antialiasingmode = 3\r\nr_TexMaxAnisotropy = 16\r\nr_TexMinAnisotropy = 16\r\n";
     const std::string first = gamecfg::Edit(original, true);
     CHECK(first.find("r_fullscreen = 0\r\n") != std::string::npos);
-    CHECK(first.find("sys_spec = 1\r\n") != std::string::npos && first.find("sys_spec_Shadows = 1\r\n") != std::string::npos);
+    // B007: the first start keeps the user's graphics quality.
+    CHECK(first.find("sys_spec = 3\r\n") != std::string::npos && first.find("sys_spec_Shadows = 4\r\n") != std::string::npos);
+    const std::string preset = "sys_spec = 1\r\nsys_spec_Shadows = 1\r\nr_Width = 2560\r\n";
+    CHECK(gamecfg::RestoreSpecs(preset, original) == "sys_spec = 3\r\nsys_spec_Shadows = 4\r\nr_Width = 2560\r\n");
+    CHECK(gamecfg::RestoreSpecs("sys_spec = 1\r\nsys_spec_Shadows = 2\r\n", original) == "sys_spec = 1\r\nsys_spec_Shadows = 2\r\n");
+    CHECK(gamecfg::RestoreSpecs("r_Width = 5\r\n", original) == "r_Width = 5\r\n");
+    // B007: the GPU guard's lowering is undone unless the value was changed afterwards.
+    CHECK(gamecfg::UndoGuard("sys_spec_Shadows = 2\r\nsys_spec_Water = 3\r\n", "sys_spec_Shadows 4 2\r\nsys_spec_Water 4 2\r\nr_Width 9 2\r\n") ==
+          "sys_spec_Shadows = 4\r\nsys_spec_Water = 3\r\n");
+    CHECK(gamecfg::UndoGuard(preset, "") == preset);
     CHECK(first.find("r_antialiasingmode = 0") != std::string::npos && first.find("r_TexMaxAnisotropy = 1\r\n") != std::string::npos);
     CHECK(first.find("r_Width = 2560") != std::string::npos && first.find("r_Height = 1440") != std::string::npos);
     CHECK(first.find("-- [Game-Configuration]") == 0);
