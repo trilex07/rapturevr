@@ -26,6 +26,8 @@ std::atomic<int> turnSpeed{100};
 std::atomic<int> screenFov{52};
 std::atomic<int> sharpen{-1};
 std::atomic<int> vignette{0};
+std::atomic<int> colourBoost{0};   // E078
+std::atomic<int> seatedMode{0};    // E079
 std::atomic<int> tiltMode{0};
 std::atomic<int> renderScale{100};
 std::atomic<int> antiAliasing{0};
@@ -62,6 +64,8 @@ void Apply(const Values& v)
     screenFov.store(v.screen < ScreenFovMin ? ScreenFovMin : v.screen > ScreenFovMax ? ScreenFovMax : v.screen);
     sharpen.store(ClampSharpen(v.sharpen));
     vignette.store(ClampVignette(v.vignette));
+    colourBoost.store(ClampVignette(v.colour));
+    seatedMode.store(v.seated ? 1 : 0);
     tiltMode.store(v.tilt == 1 ? 1 : 0);
     renderScale.store(ClampScale(v.scale));
     antiAliasing.store(v.aa >= 0 && v.aa <= 2 ? v.aa : 0);
@@ -98,7 +102,7 @@ bool ReadText(const std::filesystem::path& path, std::string& text)
 
 struct Key { const char* name; int Values::*field; };
 const Key kKeys[] = {{"VrAimMode", &Values::aim}, {"FoveatedRendering", &Values::fovea}, {"VrWalkSpeed", &Values::walk},
-                     {"VrSnapTurnDeg", &Values::snap}, {"VrTurnSpeed", &Values::turn}, {"XrScreenFovDegrees", &Values::screen}, {"VrSharpening", &Values::sharpen}, {"VrVignette", &Values::vignette}, {"VrTiltMode", &Values::tilt}, {"VrRenderScale", &Values::scale}, {"VrAntiAliasing", &Values::aa}, {"VrAdaptiveTriggers", &Values::triggers}, {"VrHaptics", &Values::haptics}, {"XrFrameGen", &Values::framegen}, {"XrUpscale", &Values::upscale}, {"VrSettingsProfile", &Values::profile}};
+                     {"VrSnapTurnDeg", &Values::snap}, {"VrTurnSpeed", &Values::turn}, {"XrScreenFovDegrees", &Values::screen}, {"VrSharpening", &Values::sharpen}, {"VrVignette", &Values::vignette}, {"VrTiltMode", &Values::tilt}, {"VrRenderScale", &Values::scale}, {"VrAntiAliasing", &Values::aa}, {"VrAdaptiveTriggers", &Values::triggers}, {"VrHaptics", &Values::haptics}, {"XrFrameGen", &Values::framegen}, {"XrUpscale", &Values::upscale}, {"VrColourBoost", &Values::colour}, {"VrSeated", &Values::seated}, {"VrSettingsProfile", &Values::profile}};
 
 std::string Trim(const std::string& s)
 {
@@ -132,6 +136,8 @@ bool Valid(const char* key, int v)
     if (!std::strcmp(key, "XrScreenFovDegrees")) return v >= ScreenFovMin && v <= ScreenFovMax;
     if (!std::strcmp(key, "VrSharpening")) return v >= 0 && v <= 100;
     if (!std::strcmp(key, "VrVignette")) return v >= 0 && v <= 2;
+    if (!std::strcmp(key, "VrColourBoost")) return v >= 0 && v <= 2;
+    if (!std::strcmp(key, "VrSeated")) return v >= 0 && v <= 1;
     if (!std::strcmp(key, "VrTiltMode")) return v == 0 || v == 1;
     if (!std::strcmp(key, "VrRenderScale")) return v == 0 || v == RenderScaleQuality || (v >= 25 && v <= 200);
     if (!std::strcmp(key, "VrAntiAliasing")) return v >= 0 && v <= 2;
@@ -170,13 +176,13 @@ Values ParseOver(const Values& base, const std::string& text, std::vector<std::s
 
 std::string Serialize(const Values& v)
 {
-    char text[768];
+    char text[896];
     sprintf_s(text,
               "; RaptureVR settings chosen in the in-headset VR panel. Loaded at start over RaptureVR.ini.\r\n"
               "; Delete this file (or use \"Reset to defaults\" in the panel) to go back to the INI values.\r\n"
               "[RaptureVR]\r\nVrAimMode=%d\r\nFoveatedRendering=%d\r\nVrWalkSpeed=%d\r\nVrSnapTurnDeg=%d\r\nVrTurnSpeed=%d\r\n"
-              "XrScreenFovDegrees=%d\r\nVrVignette=%d\r\nVrTiltMode=%d\r\nVrRenderScale=%d\r\nVrAntiAliasing=%d\r\nVrAdaptiveTriggers=%d\r\nVrHaptics=%d\r\nXrFrameGen=%d\r\nXrUpscale=%d\r\nVrSettingsProfile=%d\r\n%s",
-              v.aim, v.fovea, v.walk, v.snap, v.turn, v.screen, v.vignette, v.tilt, v.scale, v.aa, v.triggers, v.haptics, v.framegen, v.upscale, v.profile,
+              "XrScreenFovDegrees=%d\r\nVrVignette=%d\r\nVrTiltMode=%d\r\nVrRenderScale=%d\r\nVrAntiAliasing=%d\r\nVrAdaptiveTriggers=%d\r\nVrHaptics=%d\r\nXrFrameGen=%d\r\nXrUpscale=%d\r\nVrColourBoost=%d\r\nVrSeated=%d\r\nVrSettingsProfile=%d\r\n%s",
+              v.aim, v.fovea, v.walk, v.snap, v.turn, v.screen, v.vignette, v.tilt, v.scale, v.aa, v.triggers, v.haptics, v.framegen, v.upscale, v.colour, v.seated, v.profile,
               v.sharpen >= 0 ? ("VrSharpening=" + std::to_string(v.sharpen) + "\r\n").c_str() : "");
     return text;
 }
@@ -213,6 +219,8 @@ void Load(const std::filesystem::path& ini, std::string* log)
         d.framegen = f == 2 ? 2 : f == 1 ? (_wcsicmp(mode, L"extrap") == 0 ? 2 : 1) : 0;
     }
     d.upscale = ValidUpscale(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"XrUpscale", 0, ini.c_str())));   // E073
+    d.seated = GetPrivateProfileIntW(L"RaptureVR", L"VrSeated", 0, ini.c_str()) ? 1 : 0;   // E079
+    d.colour = ClampVignette(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrColourBoost", 0, ini.c_str())));   // E078
     d.vignette = ClampVignette(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrVignette", 0, ini.c_str())));
     d.sharpen = ClampSharpen(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrSharpening", -1, ini.c_str())));
     d.profile = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrSettingsProfile", 0, ini.c_str()));
@@ -326,6 +334,10 @@ int TiltMode() { return tiltMode.load(); }
 void SetTiltMode(int mode) { tiltMode.store(mode == 1 ? 1 : 0); }
 int VignetteMode() { return vignette.load(); }
 void SetVignetteMode(int mode) { vignette.store(ClampVignette(mode)); }
+int ColourBoost() { return colourBoost.load(); }
+void SetColourBoost(int mode) { colourBoost.store(ClampVignette(mode)); }
+int Seated() { return seatedMode.load(); }
+void SetSeated(int mode) { seatedMode.store(mode ? 1 : 0); }
 int SharpenPercent() { return sharpen.load(); }
 void SetSharpenPercent(int percent) { sharpen.store(ClampSharpen(percent)); }
 int ScreenFovDeg() { return screenFov.load(); }
@@ -339,6 +351,8 @@ Values Choices()
     v.turn = turnSpeed.load(); v.screen = screenFov.load(); v.sharpen = sharpen.load(); v.vignette = vignette.load(); v.tilt = tiltMode.load(); v.scale = renderScale.load(); v.aa = antiAliasing.load();
     v.triggers = adaptiveTriggers.load(); v.haptics = hapticsStrength.load(); v.framegen = frameGen.load();
     v.upscale = upscaleChoice.load();
+    v.colour = colourBoost.load();
+    v.seated = seatedMode.load();
     v.profile = profileCurrent.load();
     return v;
 }

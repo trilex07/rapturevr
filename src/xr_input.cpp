@@ -5,6 +5,7 @@
 #include "xr_input.h"
 #ifdef RAPTURE_OPENXR
 #include <Windows.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdarg>
@@ -337,6 +338,94 @@ void Feedback(bool focused, bool pointer)
 }
 }
 
+// E078 lab tool (INI LabAutopilot=x,y;x,y;... in game-world metres; off when empty): walks the listed waypoints with the
+// pad the game sees - left stick forward, right stick turn towards the waypoint, sprint held - from the eye position and
+// forward axis vr_camera matched for the last frame. For simulator runs only (a timed stick script ends somewhere else at
+// every frame rate). Extras: LabAutopilotUse=1 presses A for 0.3 s at the end; LabAutopilotFace=x,y turns to that point there.
+struct LabPilot {
+    bool read{}, on{}, done{}, face{};
+    float wp[48][2]{}, faceXY[2]{};
+    int count{}, at{}, use{}, pause{}, useAt{};
+    ULONGLONG useFrom{};
+    ULONGLONG lastLog{}, doneAt{};
+} pilot;
+void LabPilotStep(pad::External& out)
+{
+    if (!pilot.read) {
+        pilot.read = true;
+        const auto ini = logPath.parent_path() / L"RaptureVR.ini";
+        char text[2048]{};
+        GetPrivateProfileStringA("RaptureVR", "LabAutopilot", "", text, sizeof text, ini.string().c_str());
+        for (const char* p = text; *p && pilot.count < 48;) {
+            float x{}, y{}; int n{};
+            if (sscanf_s(p, " %f , %f%n", &x, &y, &n) != 2) break;
+            pilot.wp[pilot.count][0] = x; pilot.wp[pilot.count][1] = y; ++pilot.count;
+            p += n; while (*p == ';' || *p == ' ') ++p;
+        }
+        char face[64]{};
+        GetPrivateProfileStringA("RaptureVR", "LabAutopilotFace", "", face, sizeof face, ini.string().c_str());
+        pilot.face = sscanf_s(face, " %f , %f", &pilot.faceXY[0], &pilot.faceXY[1]) == 2;
+        pilot.use = GetPrivateProfileIntA("RaptureVR", "LabAutopilotUse", 0, ini.string().c_str());
+        pilot.useAt = GetPrivateProfileIntA("RaptureVR", "LabAutopilotUseAt", 0, ini.string().c_str());   // A for 0.3 s at this waypoint (1-based), then 2.5 s rest
+        pilot.pause = GetPrivateProfileIntA("RaptureVR", "LabAutopilotPause", 0, ini.string().c_str());
+        pilot.on = pilot.count > 0;
+        if (pilot.on) Log("lab-pilot: %d waypoint(s), first %.1f,%.1f (E078 lab tool)\n", pilot.count, pilot.wp[0][0], pilot.wp[0][1]);
+    }
+    if (!pilot.on) return;
+    // LabAutopilotPause=1: LabAutopilotPause=N: pause menu in N s after the route ended and out 7 s later (START held 0.25 s each); before the
+    // view check, because menu frames have no matched eye views.
+    if (pilot.done && pilot.pause) {
+        const ULONGLONG since = GetTickCount64() - pilot.doneAt;
+        const ULONGLONG t0 = 1000ull * pilot.pause;   // LabAutopilotPause = seconds after the route ended
+        if ((since > t0 && since < t0 + 250) || (since > t0 + 7000 && since < t0 + 7250)) out.buttons |= 0x0010;
+    }
+    float rot[2][9]; bool ok[2]; float pos[2][3];
+    if (vrcam::CutsceneActive() || !vrcam::RenderedWorldRotation(rot, ok, pos)) return;
+    const ULONGLONG now = GetTickCount64();
+    const float fx = -rot[0][6], fy = -rot[0][7];   // eye forward in the game world (x east, y north)
+    const float tx = pilot.done ? pilot.faceXY[0] : pilot.wp[pilot.at][0], ty = pilot.done ? pilot.faceXY[1] : pilot.wp[pilot.at][1];
+    const float dx = tx - pos[0][0], dy = ty - pos[0][1];
+    const float dist = std::sqrt(dx * dx + dy * dy);
+    const float err = std::atan2(fx * dy - fy * dx, fx * dx + fy * dy);   // + = target to the left
+    auto axis = [](float v) { v = v < -1 ? -1 : v > 1 ? 1 : v; return static_cast<short>(std::lround(v * 32767)); };
+    if (now - pilot.lastLog >= 2000) {
+        pilot.lastLog = now;
+        Log("lab-pilot: pos %.1f,%.1f,%.1f wp %d/%d dist %.1f err %.0f deg%s tick=%llu\n", pos[0][0], pos[0][1], pos[0][2], pilot.at + 1, pilot.count, dist,
+            err * 57.29578f, pilot.done ? " (done)" : "", now);
+    }
+    if (pilot.done) {
+        out.lx = out.ly = 0; out.rx = 0;
+        if (pilot.face && std::fabs(err) > 0.03f) { const float t = -err * 1.2f; out.rx = axis(t > 0 ? (std::max)(t, 0.35f) : (std::min)(t, -0.35f)); }
+        if (pilot.use && now - pilot.doneAt > 3000 && now - pilot.doneAt < 3300) out.buttons |= 0x1000;
+        return;
+    }
+    if (pilot.useFrom && now - pilot.useFrom < 2500) {
+        out.lx = out.ly = out.rx = 0;
+        if (now - pilot.useFrom < 300) out.buttons |= 0x1000;
+        return;
+    }
+    if (dist < 0.8f) {
+        if (pilot.at + 1 == pilot.useAt) pilot.useFrom = now;
+        Log("lab-pilot: waypoint %d reached at %.1f,%.1f tick=%llu\n", pilot.at + 1, pos[0][0], pos[0][1], now);
+        if (++pilot.at >= pilot.count) { pilot.done = true; pilot.doneAt = now; out.lx = out.ly = out.rx = 0; }
+        return;
+    }
+    // stuck (no progress for 4 s): give up on this waypoint and take the next one
+    static float stuckX{}, stuckY{}; static ULONGLONG stuckSince{};
+    if (std::fabs(pos[0][0] - stuckX) > 0.5f || std::fabs(pos[0][1] - stuckY) > 0.5f || !stuckSince) { stuckX = pos[0][0]; stuckY = pos[0][1]; stuckSince = now; }
+    else if (now - stuckSince > 4000) {
+        Log("lab-pilot: stuck at %.1f,%.1f on the way to waypoint %d; skipping it tick=%llu\n", pos[0][0], pos[0][1], pilot.at + 1, now);
+        stuckSince = 0;
+        if (++pilot.at >= pilot.count) { pilot.done = true; pilot.doneAt = now; }
+        return;
+    }
+    const float turn = -err * 1.5f;
+    out.rx = std::fabs(err) < 0.03f ? 0 : axis(turn > 0 ? (std::max)(turn, 0.15f) : (std::min)(turn, -0.15f));
+    out.lx = 0;
+    out.ly = std::fabs(err) < 0.5f ? axis(dist < 3.f ? 0.6f : 1.f) : 0;
+    out.rt = dist > 6.f && std::fabs(err) < 0.3f ? 255 : 0;
+}
+
 void Sync()
 {
     if (!ready) return;
@@ -424,6 +513,7 @@ void Sync()
             if (pointerWas && !pointer && use) holdUse = true;
             pointerWas = pointer;
             if (use && !pointer) out.buttons |= 0x1000;    // XINPUT_GAMEPAD_A
+            LabPilotStep(out);   // E078 lab tool: off unless LabAutopilot is set
             if (btn(aBack)) out.buttons |= 0x2000;   // B
             if (btn(aX)) out.buttons |= 0x4000;      // X
             // E031: L3+R3 together (rising edge of "both held") recentres the view and the cinema screen.

@@ -41,7 +41,12 @@ inline const Box kAa[3] = {{AaOff, {300, 928, 434, 994}}, {AaFxaa, {442, 928, 57
 // E068: third button Extrap (extrapolated txfg frame); label and buttons narrower.
 inline const RECT kFgLabel{726, 924, 846, 998};
 inline const Box kFg[3] = {{FgRepeat, {848, 928, 942, 994}}, {FgSynth, {946, 928, 1040, 994}}, {FgExtrap, {1044, 928, 1136, 994}}};
-inline const RECT kControlsBox{16, 1010, 1136, 1084};
+// E078 colour boost row (under the anti-aliasing row).
+inline const RECT kColLabel{28, 1008, 296, 1082};
+inline const Box kCol[3] = {{ColOff, {300, 1012, 434, 1078}}, {ColSoft, {442, 1012, 576, 1078}}, {ColVivid, {584, 1012, 718, 1078}}};
+// E079 posture Standing / Seated, right of the colour row.
+inline const Box kPos[2] = {{PosStand, {734, 1012, 930, 1078}}, {PosSeat, {940, 1012, 1136, 1078}}};
+inline const RECT kControlsBox{16, 1094, 1136, 1168};
 // E049 Controls page: tilt input row. E073: rows moved up 30 px (binding list packed tighter) for the upscaler row.
 inline const RECT kTiltLabel{40, 712, 560, 760};
 inline const Box kTilt[2] = {{TiltStick, {584, 704, 852, 770}}, {TiltHand, {868, 704, 1136, 770}}};

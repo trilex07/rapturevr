@@ -910,6 +910,9 @@ void Enable(const std::filesystem::path& log) {
         t.moveGamma=static_cast<float>(moveClip<25?25:moveClip>400?400:moveClip)/100.f;
         t.moveMetres=static_cast<float>(moveMm)/1000.f;
         t.catmull=GetPrivateProfileIntW(L"RaptureVR",L"EyeTaaCatmull",1,ini.c_str())!=0;
+        const UINT turnAlpha=GetPrivateProfileIntW(L"RaptureVR",L"EyeTaaTurnAlpha",50,ini.c_str());   // B002
+        const UINT turnDeg=GetPrivateProfileIntW(L"RaptureVR",L"EyeTaaTurnDeg100",100,ini.c_str());
+        t.turnAlpha=static_cast<float>(turnAlpha>100?100:turnAlpha)/100.f; t.turnDegrees=static_cast<float>(turnDeg)/100.f;
         eyeaa::ConfigureTemporal(t);
     }
     state.skipDesk=GetPrivateProfileIntW(L"RaptureVR",L"XrSkipDesktopCompositor",0,ini.c_str())!=0;

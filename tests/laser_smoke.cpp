@@ -157,6 +157,11 @@ int main(int argc, char** argv)
     CHECK(lr.vignette == 1 && loco.vignette == 1);
     lr = vrpanel::Click(loco, vrpanel::SharpFirst + 3);
     CHECK(lr.sharpen == 75 && loco.sharpen == 75);
+    // E078 colour boost and E079 posture rows: hit at their centres, a click reports the new value once.
+    CHECK(centreHits(loco, vrpanel::ColVivid) && centreHits(loco, vrpanel::PosSeat) && centreHits(loco, vrpanel::PosStand));
+    CHECK(vrpanel::Click(loco, vrpanel::ColVivid).colour == 2 && loco.colour == 2 && vrpanel::Click(loco, vrpanel::ColVivid).colour == -1);
+    CHECK(vrpanel::Click(loco, vrpanel::PosSeat).seated == 1 && loco.seated == 1 && vrpanel::Click(loco, vrpanel::PosSeat).seated == -1);
+    CHECK(vrpanel::Click(loco, vrpanel::PosStand).seated == 0 && vrpanel::Click(loco, vrpanel::PosSeat).Changed());
     CHECK(vrpanel::Click(loco, vrpanel::Controls).Changed() == false && loco.controls);
     CHECK(vrpanel::CentreOf(loco, vrpanel::SharpFirst, cu, cv) && vrpanel::HitElement(loco, cu, cv) == vrpanel::None);   // page: settings hidden
     CHECK(vrpanel::Click(loco, vrpanel::VigOff).vignette == -1 && loco.vignette == 1);

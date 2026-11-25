@@ -14,7 +14,7 @@
 #include <vector>
 
 namespace vrpanel {
-constexpr int Width = 1152, HeaderHeight = 80, ExpandedHeight = 1096;   // E043/E044/E050: + sharpening / vignette row, resolution row, Controls button
+constexpr int Width = 1152, HeaderHeight = 80, ExpandedHeight = 1180;   // E043/E044/E050: + sharpening / vignette row, resolution row, Controls button
 enum Element : int { None = 0, Header = 1, OptHead = 2, OptController = 3, OptGame = 4, FovOff = 5, FovFixed = 6, FovEye = 7,
                      SnapOff = 8, Snap30 = 9, Snap45 = 10, Snap60 = 11,
                      // D028 walk-speed slider: one cell per 10 % from 50 % (SpeedFirst) to 200 % (SpeedLast).
@@ -40,7 +40,11 @@ enum Element : int { None = 0, Header = 1, OptHead = 2, OptController = 3, OptGa
                      FgRepeat = 108, FgSynth = 109,
                      FgExtrap = 110,                // E068 extrapolated frame (txfg t = 1.5)
                      // E073 Controls page: txfg upscaler off / render 0.67 / render 0.5 per axis (next start).
-                     UpsOff = 111, UpsQuality = 112, UpsPerf = 113 };
+                     UpsOff = 111, UpsQuality = 112, UpsPerf = 113,
+                     // E078 colour boost Off / Soft / Vivid (eye_aa grade; needs FXAA or TAA).
+                     ColOff = 114, ColSoft = 115, ColVivid = 116,
+                     // E079 posture Standing / Seated (F001): a change recentres the view (head height included).
+                     PosStand = 117, PosSeat = 118 };
 
 struct Model {
     bool expanded{};
@@ -68,6 +72,8 @@ struct Model {
     int haptics{1};          // E064: 0 off / 1 light / 2 medium / 3 strong
     int framegen{0};         // E066: 0 repeat / 1 synthesized (Quality mode); E068: 2 extrapolated
     bool framegenAvailable{};   // E066: txfg built in (row greyed otherwise)
+    int colour{0};           // E078: 0 off / 1 soft / 2 vivid
+    int seated{0};           // E079: 0 standing / 1 seated
     int upscale{0};          // E073: 0 off / 67 / 50 (the choice; applies at the next start)
     int upscaleActive{0};    // E073: percent in effect this session (0 = native)
     bool recentred{};        // shows "Recentred" for a moment after the button
@@ -77,7 +83,7 @@ struct Model {
     {
         return expanded == o.expanded && hover == o.hover && aimMode == o.aimMode && active == o.active &&
                foveaMode == o.foveaMode && foveaAvailable == o.foveaAvailable && foveaStatus == o.foveaStatus &&
-               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg && sharpen == o.sharpen && vignette == o.vignette && controls == o.controls && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && framegenAvailable == o.framegenAvailable && upscale == o.upscale && upscaleActive == o.upscaleActive &&
+               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg && sharpen == o.sharpen && vignette == o.vignette && colour == o.colour && seated == o.seated && controls == o.controls && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && framegenAvailable == o.framegenAvailable && upscale == o.upscale && upscaleActive == o.upscaleActive &&
                recentred == o.recentred && saveStatus == o.saveStatus;
     }
 };
@@ -86,9 +92,9 @@ inline int Height(const Model& m) { return m.expanded ? ExpandedHeight : HeaderH
 int HitElement(const Model& m, float u, float v);
 // Applies a click; returns what to set (-1 each when unchanged) and the one-shot actions.
 struct ClickResult {
-    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1}; int sharpen{-1}; int vignette{-1}; int tilt{-1}; int scale{-1}; int aa{-1}; int triggers{-1}; int haptics{-1}; int framegen{-1}; int upscale{-1};
+    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1}; int sharpen{-1}; int vignette{-1}; int tilt{-1}; int scale{-1}; int aa{-1}; int triggers{-1}; int haptics{-1}; int framegen{-1}; int upscale{-1}; int colour{-1}; int seated{-1};
     bool recentre{}; bool reset{};
-    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0 || sharpen >= 0 || vignette >= 0 || tilt >= 0 || scale >= 0 || aa >= 0 || triggers >= 0 || haptics >= 0 || framegen >= 0 || upscale >= 0; }
+    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0 || sharpen >= 0 || vignette >= 0 || tilt >= 0 || scale >= 0 || aa >= 0 || triggers >= 0 || haptics >= 0 || framegen >= 0 || upscale >= 0 || colour >= 0 || seated >= 0; }
 };
 ClickResult Click(Model& m, int element);
 int AimModeOf(int element);   // -1 for non-option elements

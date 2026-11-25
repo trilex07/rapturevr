@@ -147,6 +147,8 @@ bool RectOf(int element, RECT& r)
     for (const Box& b : kScreen) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kSharp) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kVig) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kCol) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kPos) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kRes) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kAa) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kFg) if (b.element == element) { r = b.r; return true; }
@@ -194,6 +196,8 @@ int HitElement(const Model& m, float u, float v)
     for (const Box& b : kScreen) if (Inside(b.r, x, y)) return b.element;
     for (const Box& b : kSharp) if (Inside(b.r, x, y)) return b.element;
     for (const Box& b : kVig) if (Inside(b.r, x, y)) return b.element;
+    for (const Box& b : kCol) if (Inside(b.r, x, y)) return b.element;
+    for (const Box& b : kPos) if (Inside(b.r, x, y)) return b.element;
     for (const Box& b : kRes) if (Inside(b.r, x, y)) return b.element;
     for (const Box& b : kAa) if (Inside(b.r, x, y)) return b.element;
     if (m.framegenAvailable) for (const Box& b : kFg) if (Inside(b.r, x, y)) return b.element;
@@ -246,6 +250,10 @@ ClickResult Click(Model& m, int element)
     }
     const int vig = VignetteOf(element);
     if (vig >= 0 && vig != m.vignette) { m.vignette = vig; r.vignette = vig; }
+    const int col = element >= ColOff && element <= ColVivid ? element - ColOff : -1;   // E078
+    if (col >= 0 && col != m.colour) { m.colour = col; r.colour = col; }
+    const int pos = element == PosStand ? 0 : element == PosSeat ? 1 : -1;   // E079: a change also recentres (xr_laser)
+    if (pos >= 0 && pos != m.seated) { m.seated = pos; r.seated = pos; }
     r.recentre = element == Recentre;
     r.reset = element == Reset;
     return r;
@@ -367,6 +375,12 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         Button(dc, kFg[0].r, L"Repeat", m.framegen == 0 && m.framegenAvailable, m.hover == FgRepeat, 22);
         Button(dc, kFg[1].r, L"Synth", m.framegen == 1 && m.framegenAvailable, m.hover == FgSynth, 22);
         Button(dc, kFg[2].r, L"Extrap*", m.framegen == 2 && m.framegenAvailable, m.hover == FgExtrap, 22);
+        Text(dc, m.colour && !m.aa ? L"Colour (needs AA):" : L"Colour boost:", kColLabel, 30, false, kText, kLeft);   // E078
+        Button(dc, kCol[0].r, L"Off", m.colour == 0, m.hover == ColOff, 30);
+        Button(dc, kCol[1].r, L"Soft", m.colour == 1, m.hover == ColSoft, 30);
+        Button(dc, kCol[2].r, L"Vivid", m.colour == 2, m.hover == ColVivid, 30);
+        Button(dc, kPos[0].r, L"Standing", m.seated == 0, m.hover == PosStand, 28);   // E079
+        Button(dc, kPos[1].r, L"Seated", m.seated == 1, m.hover == PosSeat, 28);
         AccentButton(dc, kControlsBox, L"Controls", m.hover == Controls);
     }
     GdiFlush();

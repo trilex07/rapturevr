@@ -29,7 +29,10 @@ param([Parameter(Mandatory)][ValidatePattern('^[a-z0-9-]+$')][string]$EvidenceNa
       [string]$StartHover = '',
       # E067 (lab): 1 = NOWA GRA (Up x4 to the top item, then Down x StartDown, Enter, then Right + Enter = Potwierdz in the
       # confirmation dialog), so the user's save must be backed up and restored by the caller (New Game autosaves).
-      [ValidateRange(0, 3)][int]$StartDown = 0)
+      [ValidateRange(0, 3)][int]$StartDown = 0,
+      # E078: 1 = once the scene is running, a pause menu opened by the run itself is left alone (the resume step below would
+      # press Enter on the menu - with StartDown 1 that starts a New Game again).
+      [ValidateRange(0, 1)][int]$NoAutoResume = 0)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $gameRoot = 'D:\SteamLibrary\steamapps\common\Rapture'
@@ -235,6 +238,7 @@ try {
             }
             if ($t -ge $SceneSeconds -and $next -ge $steps.Count) { "scene window of $SceneSeconds s complete $(Get-Date -Format T)"; break }
         } else {
+            if ($NoAutoResume -and $stable) { Start-Sleep -Milliseconds 250; continue }
             $stable = $null
             if ($mmrm -ge 0 -and $last -and ((Get-Date) - $lastResume).TotalSeconds -ge 30) { Press-Enter; $lastResume = Get-Date; "resume after MMRM $(Get-Date -Format T)" }
         }

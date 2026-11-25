@@ -181,6 +181,8 @@ void RefreshModel()
     s.model.screenDeg = vrsettings::ScreenFovDeg();
     s.model.sharpen = vrsettings::SharpenPercent();
     s.model.vignette = vrsettings::VignetteMode();
+    s.model.colour = vrsettings::ColourBoost();
+    s.model.seated = vrsettings::Seated();
     s.model.tilt = vrsettings::TiltMode();
     s.model.scale = vrsettings::RenderScalePercent();
     s.model.aa = vrsettings::AntiAliasing();
@@ -212,7 +214,7 @@ void Save(const char* why)
 void PanelClick(int element)
 {
     ++s.panelClicks;
-    const vrpanel::ClickResult result = vrpanel::Click(s.model, element);
+    vrpanel::ClickResult result = vrpanel::Click(s.model, element);
     const int mode = result.aim;
     if (result.fovea >= 0) {
         vrsettings::SetFoveationMode(result.fovea);
@@ -260,6 +262,7 @@ void PanelClick(int element)
         vrsettings::SetHapticsStrength(result.haptics);
         Log("vr-settings: VrHaptics -> %d from the VR panel\n", vrsettings::HapticsStrength());
     }
+    if (result.colour >= 0) { vrsettings::SetColourBoost(result.colour); Log("vr-settings: VrColourBoost -> %d from the VR panel (E078)\n", vrsettings::ColourBoost()); }
     if (result.vignette >= 0) {
         vrsettings::SetVignetteMode(result.vignette);
         Log("vr-settings: VrVignette -> %d from the VR panel\n", vrsettings::VignetteMode());
@@ -280,6 +283,11 @@ void PanelClick(int element)
         vrsettings::SetAimMode(effective);
         Log("vr-settings: VrAimMode requested %d (%s) from the VR panel, in effect %d\n", mode,
             mode == 1 ? "head" : mode == 2 ? "controller" : "game", effective);
+    }
+    if (result.seated >= 0) {   // E079 (F001): the new posture becomes the reference: recentre, head height included
+        vrsettings::SetSeated(result.seated);
+        result.recentre = true;
+        Log("vr-settings: VrSeated -> %d from the VR panel; recentring (E079)\n", vrsettings::Seated());
     }
     if (result.recentre) {
         // Same path as L3+R3: xr_screen recentres the head-tracked view (vr_camera) and re-anchors the cinema screen.

@@ -34,6 +34,8 @@ float fxaaRel = 0.125f, fxaaAbs = 0.0312f;   // E052 thresholds (E063: INI EyeFx
 ComPtr<ID3D11PixelShader> psTaa;
 ComPtr<ID3D11PixelShader> psSharp;   // E063: optional sharpening of the accumulated image (EyeTaaSharpen)
 ComPtr<ID3D11Buffer> taaConstants;
+ComPtr<ID3D11Buffer> gradeConstants;   // E078 colour boost (b2)
+int gradeSent{-1};
 TemporalOptions taaOptions;
 struct History {
     ComPtr<ID3D11Texture2D> tex[2]; ComPtr<ID3D11ShaderResourceView> srv[2]; ComPtr<ID3D11RenderTargetView> rtv[2];
@@ -61,6 +63,29 @@ const char* kShader = R"(
 cbuffer C : register(b0) { float2 rcp; float2 thr; };   // thr: FXAA relative / absolute edge threshold (E063)
 Texture2D tex : register(t0);
 SamplerState smp : register(s0);
+// E078 colour boost (method of the Singularity VR OLED presets, without its game-specific hue boosts): display-referred,
+// on sRGB-encoded values; shadow toe + midtone S-curve with a highlight shoulder on the luminance, then vibrance that
+// lifts muted colours more than saturated ones. grade = contrast, shadow toe, vibrance, on; grade2.x = shoulder.
+cbuffer G : register(b2) { float4 grade; float4 grade2; };
+float3 Grade(float3 c) {
+    if (grade.w < 0.5) return c;
+    float3 s = saturate(c);
+    float3 lin = (s <= 0.04045) ? s / 12.92 : pow(max((s + 0.055) / 1.055, 0), 2.4);
+    float Y = dot(lin, float3(0.2126, 0.7152, 0.0722));
+    float v = pow(max(Y, 0), 1.0 / 2.2);
+    float sw = saturate(1 - v / 0.5); sw *= sw;
+    float vs = pow(max(v, 0), 1 + (grade.y - 1) * sw);
+    float sc = vs * vs * (3 - 2 * vs) - vs;
+    float roll = 1;
+    if (vs > grade2.x) { float t = saturate((vs - grade2.x) / max(1 - grade2.x, 1e-4)); roll = 1 - t * t; }
+    float vg = saturate(vs + grade.x * sc * roll);
+    float Yg = pow(vg, 2.2);
+    float3 g = Y > 1e-6 ? lin * (Yg / Y) : float3(0, 0, 0);
+    float cmax = max(g.r, max(g.g, g.b)), cmin = min(g.r, min(g.g, g.b));
+    float sat = cmax > 1e-5 ? (cmax - cmin) / cmax : 0;
+    g = saturate(lerp(float3(Yg, Yg, Yg), g, 1 + grade.z * (1 - sat)));
+    return (g <= 0.0031308) ? g * 12.92 : 1.055 * pow(max(g, 0), 1.0 / 2.4) - 0.055;
+}
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 V vsmain(uint id : SV_VertexID) {
     V o; float2 t = float2((id << 1) & 2, id & 2);
@@ -76,7 +101,7 @@ float4 psmain(V i) : SV_Target {
     float lm = L(m), lnw = L(nw), lne = L(ne), lsw = L(sw), lse = L(se);
     float lmin = min(lm, min(min(lnw, lne), min(lsw, lse)));
     float lmax = max(lm, max(max(lnw, lne), max(lsw, lse)));
-    if (lmax - lmin < max(thr.y, lmax * thr.x)) return float4(m, 1);
+    if (lmax - lmin < max(thr.y, lmax * thr.x)) return float4(Grade(m), 1);
     float2 dir = float2(-((lnw + lne) - (lsw + lse)), (lnw + lsw) - (lne + lse));
     float reduce = max((lnw + lne + lsw + lse) * (0.25 / 8.0), 1.0 / 128.0);
     float rmin = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
@@ -84,7 +109,7 @@ float4 psmain(V i) : SV_Target {
     float3 a = 0.5 * (S(i.uv + dir * (1.0 / 3.0 - 0.5)) + S(i.uv + dir * (2.0 / 3.0 - 0.5)));
     float3 b = a * 0.5 + 0.25 * (S(i.uv - dir * 0.5) + S(i.uv + dir * 0.5));
     float lb = L(b);
-    return float4((lb < lmin || lb > lmax) ? a : b, 1);
+    return float4(Grade((lb < lmin || lb > lmax) ? a : b), 1);
 }
 cbuffer T : register(b1) {
     float2 rcpT; float alpha; float valid;
@@ -140,7 +165,7 @@ O pstaa(V i) {
             cur = (lb < lmin || lb > lmax) ? a : b;
         }
     }
-    O o; o.c = o.h = float4(cur, 1);
+    O o; o.h = float4(cur, 1); o.c = float4(Grade(cur), 1);   // E078: the history stays ungraded
     if (valid < 0.5) return o;
     // rotation-only reprojection: current pixel ray -> previous eye
     float3 d = float3(lerp(tanCur.x, tanCur.y, i.uv.x), lerp(tanCur.z, tanCur.w, i.uv.y), -1);
@@ -164,7 +189,7 @@ O pstaa(V i) {
     float ma = max(a3.x, max(a3.y, a3.z));
     if (ma > 1) h = ce + v / ma;
     float3 r = lerp(RG(h), cur, alpha);
-    o.c = o.h = float4(r, 1);
+    o.h = float4(r, 1); o.c = float4(Grade(r), 1);
     return o;
 }
 float4 pssharp(V i) : SV_Target {
@@ -179,7 +204,7 @@ float4 pssharp(V i) : SV_Target {
     float amt = m1.w > 0 ? opt.y * saturate(1 - max(rg.x, max(rg.y, rg.z)) / m1.w) : opt.y;
     float3 r = c + amt * (4 * c - n - s - w - e) * 0.25;
     float3 g = rg * opt.x;   // E071: allowed overshoot past the local range (0 = E063 clamp)
-    return float4(clamp(r, mn - g, mx + g), 1);
+    return float4(Grade(clamp(r, mn - g, mx + g)), 1);
 }
 )";
 
@@ -228,8 +253,9 @@ bool Init(ID3D11DeviceContext* context)
     D3D11_RASTERIZER_DESC rd{};
     rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
     D3D11_BUFFER_DESC tb = bd; tb.ByteWidth = sizeof(TaaConstants);
+    D3D11_BUFFER_DESC gb = bd; gb.ByteWidth = 32;
     if (FAILED(device->CreateSamplerState(&sd, &sampler)) || FAILED(device->CreateBuffer(&bd, nullptr, &constants)) ||
-        FAILED(device->CreateBuffer(&tb, nullptr, &taaConstants)) ||
+        FAILED(device->CreateBuffer(&tb, nullptr, &taaConstants)) || FAILED(device->CreateBuffer(&gb, nullptr, &gradeConstants)) ||
         FAILED(device->CreateRasterizerState(&rd, &raster))) { Log("eye-aa: state objects failed; off\n"); return false; }
     Log("eye-aa: ready (FXAA, isolated context state, feature level 0x%x)\n", level);
     return true;
@@ -242,6 +268,19 @@ void ConfigureFxaa(float relative, float absolute)
     if (relative > 0 && relative < 1) fxaaRel = relative;
     if (absolute > 0 && absolute < 1) fxaaAbs = absolute;
 }
+// E078: binds the colour-boost constants (b2) for the pass being set up; values follow the panel choice live.
+void BindGrade(ID3D11DeviceContext* context)
+{
+    const int mode = vrsettings::ColourBoost();
+    if (mode != gradeSent) {
+        // contrast, shadow toe, vibrance, on; shoulder. 1 = the Singularity "Balanced" values, 2 = stronger.
+        static const float presets[3][8] = {{0, 1, 0, 0, 0.88f, 0, 0, 0}, {0.08f, 1.06f, 0.10f, 1, 0.88f, 0, 0, 0}, {0.16f, 1.12f, 0.24f, 1, 0.88f, 0, 0, 0}};
+        context->UpdateSubresource(gradeConstants.Get(), 0, nullptr, presets[mode < 0 ? 0 : mode > 2 ? 2 : mode], 0, 0);
+        gradeSent = mode;
+    }
+    context->PSSetConstantBuffers(2, 1, gradeConstants.GetAddressOf());
+}
+
 void ConfigureTemporal(const TemporalOptions& options) { taaOptions = options; }
 void ResetTemporal()
 {
@@ -291,6 +330,7 @@ bool Apply(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Texture2D* 
     context->VSSetShader(vs.Get(), nullptr, 0);
     context->PSSetShader(ps.Get(), nullptr, 0);
     context->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
+    BindGrade(context);
     context->PSSetShaderResources(0, 1, srv.GetAddressOf());
     context->PSSetSamplers(0, 1, sampler.GetAddressOf());
     context->RSSetState(raster.Get());
@@ -423,6 +463,18 @@ bool ApplyTemporal(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Tex
         for (int k = 0; k < 3; ++k) d += h.view.rot[3 * i + k] * view.rot[3 * j + k];
         c.m[i][j] = d;
     }
+    // B002: head turn per frame from the relative rotation (trace = 1 + 2 cos angle).
+    if (h.valid && taaOptions.turnDegrees > 0 && taaOptions.turnAlpha > c.alpha) {
+        float cosA = (c.m[0][0] + c.m[1][1] + c.m[2][2] - 1.f) * 0.5f;
+        cosA = cosA > 1 ? 1 : cosA < -1 ? -1 : cosA;
+        float turn = std::acos(cosA) * 57.29578f / taaOptions.turnDegrees;
+        turn = turn > 1 ? 1 : turn;
+        const float a = taaOptions.alpha + (taaOptions.turnAlpha - taaOptions.alpha) * turn;
+        if (a > c.alpha) c.alpha = a;
+        static float turnMax{}; static DWORD turnLast{};
+        if (turn > turnMax) turnMax = turn;
+        if (const DWORD now = GetTickCount(); now - turnLast >= 10000) { turnLast = now; Log("eye-aa: head turn factor max %.2f in the last 10 s (alpha up to %.2f, B002)\n", turnMax, taaOptions.alpha + (taaOptions.turnAlpha - taaOptions.alpha) * turnMax); turnMax = 0; }
+    }
     c.m[0][3] = taaOptions.catmull ? 1.f : 0.f;
     c.opt[0] = taaOptions.gamma + ((taaOptions.moveGamma < taaOptions.gamma ? taaOptions.moveGamma : taaOptions.gamma) - taaOptions.gamma) * move; c.opt[1] = taaOptions.fxaa ? 1.f : 0.f;
     c.opt[2] = static_cast<float>(sdsc.Width); c.opt[3] = static_cast<float>(sdsc.Height);
@@ -441,6 +493,7 @@ bool ApplyTemporal(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Tex
     context->PSSetShader(psTaa.Get(), nullptr, 0);
     ID3D11Buffer* cbs[2] = {constants.Get(), taaConstants.Get()};
     context->PSSetConstantBuffers(0, 2, cbs);
+    BindGrade(context);
     ID3D11ShaderResourceView* in[2] = {srv.Get(), h.srv[prev].Get()};
     context->PSSetShaderResources(0, 2, in);
     context->PSSetSamplers(0, 1, sampler.GetAddressOf());

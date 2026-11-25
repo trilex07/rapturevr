@@ -32,7 +32,10 @@ void ConfigureFxaa(float relative, float absolute);
 // clip tightens towards moveGamma, reaching them at moveMetres of eye travel per frame (near ground would smear otherwise).
 struct TemporalOptions { float alpha{0.12f}; float gamma{1.25f}; bool fxaa{true}; float sharpen{0.f};
                          float moveAlpha{0.4f}; float moveGamma{0.75f}; float moveMetres{0.04f};
-                         bool catmull{true}; };   // history sample: Catmull-Rom (sharper) or bilinear (cheaper)
+                         bool catmull{true};
+                         // B002 (tester: blur on head turns): the history is resampled on every frame of a head turn, which softens
+                         // the picture; alpha rises towards turnAlpha, reached at turnDegrees of eye rotation per frame.
+                         float turnAlpha{0.2f}; float turnDegrees{1.f}; };   // history sample: Catmull-Rom (sharper) or bilinear (cheaper)
 // tan: tangents of the eye's FOV (left, right, up, down; OpenXR signs); rot: OpenXR eye axes in world, rot[3*c + r].
 struct TemporalView { float tan[4]{}; float rot[9]{}; float pos[3]{}; bool havePos{}; };   // pos: eye in the world (m)
 void ConfigureTemporal(const TemporalOptions& options);

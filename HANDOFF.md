@@ -2,6 +2,17 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 22:40 (2026-11-25) - E079: Standing / Seated in the VR panel (recentres on change); tester package built; installed, uncommitted
+- `VrSeated` 0/1, panel buttons right of the colour row; a change = recentre (same path as L3 + R3). No separate camera path.
+- Tester package: `test-output/packages/RaptureVR-preview-20261125.zip` (Bin64 files + README-TESTER.txt), built from the working tree on top of 0ab7971; not published anywhere.
+- Follow-up results of E078 (B002 measured +25 % detail at mid-turn; B003 not reproducible in eight cases) are in ENGINE_NOTES E078.
+
+### Update 21:35 (2026-11-25) - E078: colour boost in the VR panel, head-turn TAA term (B002), lab autopilot; B003 not reproducible; installed, uncommitted
+- New panel row "Colour boost: Off / Soft / Vivid" (`VrColourBoost`, default 0; needs FXAA/TAA). `EyeTaaTurnAlpha=50` (0 = old). Both L2 only.
+- Lab: `LabAutopilot=x,y;...` walks world waypoints (door: `1099.6,703.9;1101.8,706.0`), `LabAutopilotPause=N`, `tools/sim-run.ps1 -NoAutoResume 1`; series wrappers `test-output/matrix/e78*-wait.ps1`.
+- B003: the prompt works at 140 %, after the guard's quality change and after pause - need the tester's log. B006 dropped by the owner. Details: ENGINE_NOTES E078.
+- Headset checklist adds: Colour boost Soft/Vivid on PSVR2; head turns in the park (blur); the taller panel (laser reaches the bottom rows).
+
 ### Update 17:45 (2026-11-25) - E077: saved graphics quality kept (B007), symmetric text canvas (B004), B003/B006/B002 still open; installed, uncommitted
 - B007: `game_cfg.cpp` / `tools/install.ps1` no longer set `sys_spec*` to 1; one-time restore from `game.cfg.before-vr` when the old all-1 preset is untouched (`gamecfg\specs-restored`); GPU-guard lowering is undone at the next start (`gamecfg\spec-guard.txt`). Owner's game.cfg is now 3 / Shadows 2 again (frame rate will be lower than with all-1).
 - B004: text canvas 1.6x with the eye image in the middle (the game's text is centre-aligned; layout read from `Libs/UI/HUD_2D.gfx`, see ENGINE_NOTES E077). L1 only.

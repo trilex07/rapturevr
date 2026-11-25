@@ -65,6 +65,15 @@ void SetSharpenPercent(int percent);     // clamped to -1..100
 // E044 comfort vignette (src/xr_vignette.cpp): 0 off / 1 low / 2 high; INI/file `VrVignette`, default 0.
 int VignetteMode();
 void SetVignetteMode(int mode);          // clamped to 0..2
+// E078 colour boost (eye_aa grade, after the method of the Singularity VR OLED presets): 0 off / 1 soft / 2 vivid;
+// INI/file `VrColourBoost`, default 0. Applied in the mod's FXAA/TAA pass (VrAntiAliasing 1 or 2).
+int ColourBoost();
+void SetColourBoost(int mode);           // clamped to 0..2
+// E079 posture (F001): 0 standing / 1 seated; INI/file `VrSeated`, default 0. The recentre origin is the whole head
+// position, height included, so the game's eye height is wherever the head was at the recentre; the option records the
+// user's choice and a change of it recentres the view (xr_laser). Both modes use the same camera path.
+int Seated();
+void SetSeated(int mode);                // clamped to 0..1
 // E049 tilt (resonance) input: 0 = L2 + right stick (the game's own), 1 = L2 + tilting the left controller. INI/file `VrTiltMode`.
 int TiltMode();
 void SetTiltMode(int mode);              // clamped to 0..1
@@ -130,13 +139,15 @@ struct Values {
     int triggers{1}, haptics{1};   // E064
     int framegen{0};               // E066
     int upscale{0};                // E073 (0 / 67 / 50)
+    int colour{0};                 // E078 (0 / 1 / 2)
+    int seated{0};                 // E079 (0 / 1)
     // E056: settings profile of the file (INI VrSettingsProfile). A file from an older profile keeps every choice except
     // VrRenderScale, which falls back to the INI default (a new performance default reaches users with a saved file).
     // Not part of operator==.
     int profile{0};
     bool operator==(const Values& o) const
     {
-        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && upscale == o.upscale;
+        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && upscale == o.upscale && colour == o.colour && seated == o.seated;
     }
 };
 // Pure helpers (no files, no globals; tests/laser_smoke.cpp covers them at L1).
