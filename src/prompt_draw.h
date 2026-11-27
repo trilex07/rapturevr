@@ -30,7 +30,9 @@ struct Options {
     // E065 HUD placement (subtitles): every other game HUD draw into the eye images in head-tracked gameplay gets a per-eye
     // viewport/scissor so the canvas point (anchorX, anchorY) lands on a head-locked point pitchDeg below the gaze at
     // distM metres, scaled by scale (1 = the game's pixel size). Off = the game's own placement (screen pixels).
-    int hudPlace{};   // E067: 1 = text (glyph-cache) draws only, 2 = every HUD draw after the tone map (E065), 3 = text layer (E069, xr_hud)
+    int hudPlace{};
+    bool hudLayerImages{true};   // E083 (B006): HUD images / fills after the tone map go to the text layer too
+    // hudPlace (above), E067: 1 = text (glyph-cache) draws only, 2 = every HUD draw after the tone map (E065), 3 = text layer (E069, xr_hud)
     bool fill2AnyEyeTarget{false};   // E069: sharpening variant of the prompt fill accepted in any exact eye-size target (PromptFillAnyEyeTarget)
     double hudPitchDeg{-17}, hudDistM{2.0}, hudScale{0.6}, hudAnchorX{0.5}, hudAnchorY{0.93};   // E067: subtitle line at y 0.915-0.944 (e67-new8)
     // E066 frame generation: collect the scissor rectangles of the game's HUD draws (Scaleform/Flash: subtitles, prompts)

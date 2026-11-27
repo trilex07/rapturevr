@@ -830,6 +830,7 @@ void Diagnose()
                 }
                 {   // E065: subtitles / HUD placed below the gaze in head-tracked gameplay (HudPlace=0 = the game's screen pixels)
                     pd.hudPlace = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"HudPlace", 0, ini.c_str()));
+                    pd.hudLayerImages = GetPrivateProfileIntW(L"RaptureVR", L"HudLayerImages", 1, ini.c_str()) != 0;
                     if (pd.hudPlace < 0 || pd.hudPlace > 3) pd.hudPlace = 0;
                     auto real = [&](const wchar_t* key, double fallback, double lo, double hi) {
                         wchar_t text[32]{};

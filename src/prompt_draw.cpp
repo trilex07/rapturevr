@@ -575,6 +575,32 @@ bool HudTargets()
     return true;
 }
 
+bool UiAtlas(ID3D11ShaderResourceView* view);
+long statImageDraws{};   // E083: HUD image / fill draws sent to the text layer
+// E069: redirects the current draw into the text layer's canvas; the game's state comes back in HudRestoreAfter.
+bool hudRestoreBindCanvas(ID3D11DeviceContext* context)
+{
+    hudRestore.vpCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    context->RSGetViewports(&hudRestore.vpCount, hudRestore.vp);
+    hudRestore.scCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    context->RSGetScissorRects(&hudRestore.scCount, hudRestore.sc);
+    if (!hudRestore.vpCount) return false;
+    context->OMGetRenderTargets(1, &hudRestore.rtv, &hudRestore.dsv);
+    context->OMGetBlendState(&hudRestore.blend, hudRestore.blendFactor, &hudRestore.sampleMask);
+    if (!xrhud::BindCanvas(context, eyeW, eyeH, hudRestore.vp[0], hudRestore.scCount ? &hudRestore.sc[0] : nullptr, !hud.canvasCleared)) {
+        context->OMSetRenderTargets(1, &hudRestore.rtv, hudRestore.dsv);
+        Release(hudRestore.rtv); Release(hudRestore.dsv); Release(hudRestore.blend);
+        ++statHudRefused; return false;
+    }
+    if (!hud.canvasCleared) { hud.canvasCleared = true; xrhud::NoteFrameText(); }
+    hud.layer = true;
+    ID3D11Device* dev{}; context->GetDevice(&dev);
+    if (ID3D11BlendState* mine = xrhud::CanvasBlend(dev, hudRestore.blend)) context->OMSetBlendState(mine, hudRestore.blendFactor, hudRestore.sampleMask);
+    Release(dev);
+    hudRestore.targets = true; hudRestore.active = true;
+    return true;
+}
+
 // E069: true = skip the game's draw (HudPlace=3: the right eye's text, which the text layer already shows).
 bool HudMove(ID3D11DeviceContext* context, const gfx::DrawCall& call)
 {
@@ -590,6 +616,22 @@ bool HudMove(ID3D11DeviceContext* context, const gfx::DrawCall& call)
         // E067 (L2 e67-new7): the subtitles are 1 Draw(436) + ~23 DrawIndexed per eye with the 1024x1024 A8 glyph cache, into
         // the two eye textures (exact eye size/format), left eye first. The learned compositor pair had the wrong right
         // texture there, so the eye comes from the order of the text targets in this frame (first = 0, second = 1).
+        // E083 (B006, tester 2026-11-26: chapter heading and the pad-picture icon too low): only glyph-cache text went to
+        // the layer; images (BC atlases) and vector fills stayed in the eye image at the game's stage place, 30-45 deg below
+        // the gaze in the 135 deg eye. HudLayerImages=1: such draws into the compositor's own eye textures after that eye's
+        // tone map go to the layer too (left eye drawn, right eye skipped); e83b showed the 'after the tone map' gate never opens. The prompt dots are hidden before this point.
+        const int imgEye = targetRes == eyeInputs[0] ? 0 : targetRes == eyeInputs[1] ? 1 : -1;
+        if (!text && options.hudPlace == 3 && options.hudLayerImages && imgEye >= 0) {
+            // No tone-map gate: in XR the tone map does not end in these textures (L2 e83b: layerImages=0); E036 - only the
+            // tone map and the HUD write into the compositor's eye textures, so a block-compressed image there is HUD.
+            if (call.kind == 1 && call.count <= 4) return false;
+            if (!(UiAtlas(curSrv[0]) || slot0FillKind == 1)) return false;
+            if (!(xrhud::Ready() && xrdiag::FrameClass() == 0 && !vrcam::CutsceneActive())) return false;
+            ++statImageDraws;
+            if (imgEye == 1) return true;
+            if (!hudRestoreBindCanvas(context)) return false;
+            return false;
+        }
         if (!text || !(targetRes == eyeInputs[0] || targetRes == eyeInputs[1] || EyeSizedTarget(context))) return false;
         if (targetRes == hud.textTarget[0]) eye = 0;
         else if (targetRes == hud.textTarget[1]) eye = 1;
@@ -603,23 +645,7 @@ bool HudMove(ID3D11DeviceContext* context, const gfx::DrawCall& call)
     if (layer) {
         hud.layer = true; ++statTextDraws; ++statHudMoved; hudMovedThisFrame = true;
         if (eye == 1) { ++statHudLayerSkipped; return true; }   // the layer shows the left eye's canvas to both eyes
-        hudRestore.vpCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
-        context->RSGetViewports(&hudRestore.vpCount, hudRestore.vp);
-        hudRestore.scCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
-        context->RSGetScissorRects(&hudRestore.scCount, hudRestore.sc);
-        if (!hudRestore.vpCount) return false;
-        context->OMGetRenderTargets(1, &hudRestore.rtv, &hudRestore.dsv);
-        context->OMGetBlendState(&hudRestore.blend, hudRestore.blendFactor, &hudRestore.sampleMask);
-        if (!xrhud::BindCanvas(context, eyeW, eyeH, hudRestore.vp[0], hudRestore.scCount ? &hudRestore.sc[0] : nullptr, !hud.canvasCleared)) {
-            context->OMSetRenderTargets(1, &hudRestore.rtv, hudRestore.dsv);
-            Release(hudRestore.rtv); Release(hudRestore.dsv); Release(hudRestore.blend);
-            ++statHudRefused; return false;
-        }
-        if (!hud.canvasCleared) { hud.canvasCleared = true; xrhud::NoteFrameText(); }
-        ID3D11Device* dev{}; context->GetDevice(&dev);
-        if (ID3D11BlendState* mine = xrhud::CanvasBlend(dev, hudRestore.blend)) context->OMSetBlendState(mine, hudRestore.blendFactor, hudRestore.sampleMask);
-        Release(dev);
-        hudRestore.targets = true; hudRestore.active = true;
+        if (!hudRestoreBindCanvas(context)) return false;
         if (hudLogged < 4) {
             ++hudLogged;
             D3D11_BLEND_DESC bd{}; if (hudRestore.blend) hudRestore.blend->GetDesc(&bd);
@@ -1105,10 +1131,10 @@ void SignalAtPresent()
     }
     if (!statLast) statLast = now;
     if (now - statLast >= 10000) {
-        Log("prompt-draw: frames=%ld promptFrames=%ld crosshairFrames=%ld shows=%ld hiddenDraws=%ld prompt=%d deskSkipped=%ld hudFrames=%ld hudMoved=%ld hudRefused=%ld hudLayerSkipped=%ld fill2Relaxed=%ld\n",
-            statFrames, statPromptFrames, statCrosshairFrames, statShows, statHidden, promptOn ? 1 : 0, statDeskSkipped, statHudFrames, statHudMoved, statHudRefused, statHudLayerSkipped, statFill2Relaxed);
+        Log("prompt-draw: frames=%ld promptFrames=%ld crosshairFrames=%ld shows=%ld hiddenDraws=%ld prompt=%d deskSkipped=%ld hudFrames=%ld hudMoved=%ld hudRefused=%ld hudLayerSkipped=%ld fill2Relaxed=%ld layerImages=%ld\n",
+            statFrames, statPromptFrames, statCrosshairFrames, statShows, statHidden, promptOn ? 1 : 0, statDeskSkipped, statHudFrames, statHudMoved, statHudRefused, statHudLayerSkipped, statFill2Relaxed, statImageDraws);
         statFrames = statPromptFrames = statHidden = statShows = statDeskSkipped = statCrosshairFrames = 0;
-        statHudFrames = statHudMoved = statHudRefused = statHudLayerSkipped = statFill2Relaxed = 0;
+        statHudFrames = statHudMoved = statHudRefused = statHudLayerSkipped = statFill2Relaxed = statImageDraws = 0;
         statLast = now;
     }
 }
