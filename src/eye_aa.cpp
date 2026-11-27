@@ -505,7 +505,7 @@ bool ApplyTemporal(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Tex
     // E069: with the engine's sharpening off (VrSharpenEngine=0) the panel's value (0..100 %) sharpens here: 100 % = 0.6
     // (e63-taa6: 0.3 = visibly sharper). The INI EyeTaaSharpen stays the minimum.
     // E071: in Quality max(panel, VrSharpeningQuality) and the Quality overshoot (vr_settings.h).
-    const bool qualityMode = vrsettings::RenderScalePercent() == vrsettings::RenderScaleQuality;
+    const bool qualityMode = vrsettings::RenderScalePercent() == vrsettings::RenderScaleQuality || vrsettings::SynthPacing();   // E082
     const float sharpAmount = (std::max)(taaOptions.sharpen, vrsettings::SharpenAmount(qualityMode));
     const float overshoot = sharpAmount > 0 ? vrsettings::SharpenOvershoot(qualityMode) : 0.f;
     const float knee = sharpAmount > 0 ? vrsettings::SharpenKnee(qualityMode) : 0.f;

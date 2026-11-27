@@ -72,6 +72,11 @@ void SetColourBoost(int mode);           // clamped to 0..2
 // E079 posture (F001): 0 standing / 1 seated; INI/file `VrSeated`, default 0. The recentre origin is the whole head
 // position, height included, so the game's eye height is wherever the head was at the recentre; the option records the
 // user's choice and a change of it recentres the view (xr_laser). Both modes use the same camera path.
+// E082: the pacing in effect shows synthesized frames (Quality, or the pace guard's half rate / two-thirds cadence at a
+// fixed size). Set by xr_screen; eye_aa uses the Quality sharpening then (the Quality amount was tuned for the softer
+// synthesized picture, E071).
+bool SynthPacing();
+void SetSynthPacing(bool on);
 int Seated();
 void SetSeated(int mode);                // clamped to 0..1
 // E049 tilt (resonance) input: 0 = L2 + right stick (the game's own), 1 = L2 + tilting the left controller. INI/file `VrTiltMode`.

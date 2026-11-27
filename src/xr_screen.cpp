@@ -101,7 +101,15 @@ struct State {
     // E060 Quality mode: every submitted frame is submitted again (same layers, same images) for the next display period,
     // so new eye images arrive exactly every second period. gapHist: display periods between frames with NEW images
     // (from predictedDisplayTime, projection frames only), [0] = 1, [1] = 2, [2] = 3, [3] = 4+; repeats = repeat submissions.
-    bool halfRate{}, livePace{true}; XrTime lastNewDisplay{}; unsigned gapHist[4]{}, repeats{}, repeatFails{};
+    bool halfRate{}, livePace{true}; XrTime lastNewDisplay{};
+    // E080 pace guard (B002): a fixed render size that misses the full rate is paced like Quality (half rate + frame
+    // generation) for the rest of the session or until the resolution choice changes.
+    // E081 two-thirds cadence (60 engine frames + 30 synthesized at 90 Hz): engine frames alternate between two display
+    // periods (A: the previous frame, then itself) and one (B: S(A, B)); see Submit.
+    bool cad3{}, autoCad3{}, pace3{true}, forceCad3{}; unsigned cadPhase{}; bool heldValid{};
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> held[2]; XrPosef heldPose[2]{}; XrFovf heldFov[2]{};
+    unsigned cad3Shown[3]{}, cad3Slow{};
+    bool paceGuard{true}, autoHalf{}; int paceScale{-12345}; unsigned paceSlow{}, paceN{}, paceSkip{}; double paceWallMs{}, pacePeriodMs{11.1}; unsigned gapHist[4]{}, repeats{}, repeatFails{};
     LARGE_INTEGER lastNewWall{}; unsigned wallHist[4]{};   // wall clock between new images: <16.7, <27.8, <38.9, more ms
     unsigned stepFrames{};
     LARGE_INTEGER lastSubmitEnd{};
@@ -228,6 +236,9 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     {   // E069: XrPaceLive=0 restores the E060 rule (pacing fixed for the session)
         const auto ini=state.log.parent_path()/L"RaptureVR.ini";
         state.livePace=GetPrivateProfileIntW(L"RaptureVR",L"XrPaceLive",1,ini.c_str())!=0;
+        state.paceGuard=GetPrivateProfileIntW(L"RaptureVR",L"XrPaceGuard",1,ini.c_str())!=0;   // E080
+        state.pace3=GetPrivateProfileIntW(L"RaptureVR",L"XrPaceTwoThirds",1,ini.c_str())!=0;   // E081
+        state.forceCad3=GetPrivateProfileIntW(L"RaptureVR",L"XrPaceForce",0,ini.c_str())==3;   // E081 lab: two-thirds cadence from the start
     }
     // App-local loader deployed by receipt, never a path from the working dir.
     wchar_t executable[MAX_PATH]{}; GetModuleFileNameW(nullptr, executable, MAX_PATH);
@@ -456,11 +467,19 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         // (full rate) and the user chose Quality in the panel; the pacing waited for a restart that never came, so the
         // whole session ran 3744x3824 at 90 Hz (GPU 17 ms, new images 69 % one / 30 % two periods = the uneven fps in
         // fpsVR) and frame generation never ran. The eye size still changes only at the next start (E059).
-        const bool want=state.livePace ? vrsettings::RenderScalePercent()==vrsettings::RenderScaleQuality : state.halfRate;
+        const int scale=vrsettings::RenderScalePercent();
+        if (scale!=state.paceScale) { state.paceScale=scale; state.autoHalf=false; state.autoCad3=false; state.paceSlow=0; state.cad3Slow=0; }   // E080: a new choice starts over
+        const bool want=state.livePace ? (scale==vrsettings::RenderScaleQuality || state.autoHalf) : state.halfRate;
         if (want!=state.halfRate) {
-            state.halfRate=want;
-            Log("xr-pace: pacing switched live to %s (VR panel; eye size %ux%u stays until the next start)\n",
-                want?"Quality (half rate)":"Performance (full rate)",state.width,state.height);
+            state.halfRate=want; state.paceSkip=1; state.paceN=0; state.paceWallMs=0;   // E082: the window of a change mixes two cadences
+            Log("xr-pace: pacing switched live to %s (%s; eye size %ux%u stays until the next start)\n",
+                want?"Quality (half rate)":"Performance (full rate)",state.autoHalf?"pace guard, E080":"VR panel",state.width,state.height);
+        }
+        // E081: two-thirds cadence while the guard chose it (never together with the half rate or the upscaler).
+        const bool want3=state.livePace && (state.autoCad3 || state.forceCad3) && !state.halfRate && !state.upscale && xrfg::Wanted();
+        if (want3!=state.cad3) {
+            state.cad3=want3; state.cadPhase=0; state.heldValid=false; state.paceSkip=1; state.paceN=0; state.paceWallMs=0;
+            Log("xr-pace: two-thirds cadence %s (2 engine frames + 1 synthesized per 3 display periods, E081)\n",want3?"on":"off");
         }
     }
     static LARGE_INTEGER frequency{}; if (!frequency.QuadPart) QueryPerformanceFrequency(&frequency);
@@ -581,6 +600,8 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
     xrfg::Output fgOut;
     xrfg::Next fgNext=xrfg::Next::None;
     const bool fgFrame=copied && cls==0 && renderedOk[0] && renderedOk[1] && frame.shouldRender!=XR_FALSE;
+    bool cadSingle=false;   // E081: this engine frame takes one display period (B of the pair)
+    if (state.cad3 && !fgFrame) { state.cadPhase=0; state.heldValid=false; }
     if ((state.halfRate && fgFrame && xrfg::Wanted()) || (!state.halfRate && fgFrame)) {
         xrfg::Input in;
         in.eye[0]=state.images[0][index[0]].texture; in.eye[1]=state.images[1][index[1]].texture;
@@ -604,6 +625,41 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             }
         }
         if (state.halfRate && xrfg::Wanted()) fgNext=xrfg::Synthesize(context,in,fgOut);
+        else if (state.cad3) {
+            // E081: engine frames come alternately two and one display periods apart (A, B, A', B' at 0, 2, 3, 5 ...), because
+            // A takes two periods here and B one. Shown with one constant delay: A | S(A, B) | B | A' | S(A', B') | B' ...
+            //   B (phase 1): this period shows S(A, B) (t = 0.5 of a two-period pair, as in Quality); B itself is kept.
+            //   A (phase 0): this period shows the kept B, the next one A itself (txfg's newest, as in Quality).
+            ID3D11Texture2D* cur[2]{in.eye[0],in.eye[1]};
+            if (!state.held[0] || !state.held[1]) {
+                Microsoft::WRL::ComPtr<ID3D11Device> dev; context->GetDevice(&dev);
+                for (unsigned eye=0;eye<2;++eye) {
+                    D3D11_TEXTURE2D_DESC d{}; cur[eye]->GetDesc(&d);
+                    d.BindFlags=D3D11_BIND_SHADER_RESOURCE; d.MiscFlags=0; d.Usage=D3D11_USAGE_DEFAULT; d.CPUAccessFlags=0;
+                    if (!dev || FAILED(dev->CreateTexture2D(&d,nullptr,&state.held[eye]))) { state.held[0].Reset(); state.held[1].Reset(); break; }
+                }
+            }
+            const bool haveHeldTex=state.held[0] && state.held[1];
+            if (state.cadPhase==1 && haveHeldTex) {
+                for (unsigned eye=0;eye<2;++eye) { context->CopyResource(state.held[eye].Get(),cur[eye]); state.heldPose[eye]=renderedPose[eye]; state.heldFov[eye]=renderedFov[eye]; }
+                state.heldValid=true;
+                const xrfg::Next n=xrfg::Synthesize(context,in,fgOut,1);
+                // Native = S is in the image (shown with its own poses); None = fallback, the image holds B itself.
+                fgNext=n==xrfg::Next::Native?xrfg::Next::Native:xrfg::Next::None;
+                ++state.cad3Shown[fgNext==xrfg::Next::Native?1:2];
+                cadSingle=true; state.cadPhase=0;
+            } else {
+                xrfg::Synthesize(context,in,fgOut,2);   // push A (no synthesis); the image still holds A
+                fgOut=xrfg::Output{}; fgOut.eyeWritten=true;
+                if (state.heldValid && haveHeldTex) {
+                    for (unsigned eye=0;eye<2;++eye) { context->CopyResource(cur[eye],state.held[eye].Get()); fgOut.pose[eye]=state.heldPose[eye]; fgOut.fov[eye]=state.heldFov[eye]; }
+                    fgOut.synthesized=true;
+                    fgNext=xrfg::Next::Native;   // second period: A from txfg's history, with A's poses
+                } else fgNext=xrfg::Next::None;   // nothing kept (first frame, after a menu): A for both periods
+                state.heldValid=false; ++state.cad3Shown[0];
+                state.cadPhase=haveHeldTex?1:0;
+            }
+        }
         else if (!state.upscale) xrfg::TruthStep(context,in);   // E073 lab (XrFrameGenTruth), no-op otherwise
         if (state.halfRate && !xrfg::Wanted()) xrfg::NoteRepeat();
     } else if (state.halfRate) xrfg::NoteRepeat();
@@ -740,13 +796,14 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         if (state.lastNewWall.QuadPart) {
             const double ms=(nowWall.QuadPart-state.lastNewWall.QuadPart)*1000.0/frequency.QuadPart;
             if (ms<1000.0) ++state.wallHist[ms<16.7?0:ms<27.8?1:ms<38.9?2:3];
+            if (ms<200.0) { state.paceWallMs+=ms; ++state.paceN; if (frame.predictedDisplayPeriod>0) state.pacePeriodMs=frame.predictedDisplayPeriod/1e6; }   // E080
             if (ms<1000.0) {   // late: 1.5 display periods (2.5 in Quality)
                 const double periodMs=frame.predictedDisplayPeriod>0?frame.predictedDisplayPeriod/1e6:11.1;
                 qualityNew.fetch_add(1,std::memory_order_relaxed); if (ms>=periodMs*(state.halfRate?2.5:1.5)) qualityLate.fetch_add(1,std::memory_order_relaxed); }
         }
         state.lastNewWall=nowWall;
     }
-    if (state.halfRate && endOk && copied && projectionHeader) {   // gameplay only: menus/cinema screen stay at full rate
+    if ((state.halfRate || (state.cad3 && fgFrame && !cadSingle)) && endOk && copied && projectionHeader) {   // gameplay only: menus/cinema screen stay at full rate
         // E060 Quality: the same layers (poses unchanged, swapchain images not re-acquired = the images just released)
         // once more for the next display period. SteamVR reprojects them to the head pose of that period; the game's
         // next frame starts after this wait, so its new images land two periods after these. Not AFR: both eyes
@@ -820,6 +877,41 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             !state.halfRate?"n/a":!xrfg::Wanted()?"repeat":vrsettings::FrameGen()==2?"extrapolated (XrFrameGen=2)":"synthesized (XrFrameGen=1)",
             state.fgShown,state.fgExtrapShown,state.fgNativeFails);
         state.latSum=state.latMax=0; state.latN=0; state.fgShown=state.fgExtrapShown=state.fgNativeFails=0;
+        // E080 pace guard (owner's L4 log 2026-11-25, tester B002): at a fixed size the GPU needed 13-15 ms per frame, so new
+        // images came one and two display periods apart in turn (449/187, 529/161 per 10 s) - seen as blur on every head or
+        // stick movement. A new-image rate more than 20 % under the display rate in one 10 s gameplay window, or more than 12 % in two in a row,
+        // switch the session to the even half rate (with frame generation when it is on).
+        vrsettings::SetSynthPacing((state.halfRate || state.cad3) && xrfg::Wanted());   // E082: Quality sharpening follows the pacing in effect
+        if (state.paceSkip) { --state.paceSkip; state.paceN=0; state.paceWallMs=0; }
+        if (state.paceGuard && state.livePace && !state.halfRate && !state.autoHalf && state.paceN>=200 && state.paceWallMs>0) {
+            // wall-clock rate of new gameplay images against the display rate (the simulator's display times do not show misses)
+            const double newRate=state.paceN*1000.0/state.paceWallMs, displayHz=1000.0/state.pacePeriodMs, deficit=1.0-newRate/displayHz;
+            if (state.cad3) {
+                // E081: the two-thirds cadence needs two engine frames per three periods; under 90 % of that for two windows -> half rate
+                const double want=displayHz*2.0/3.0;
+                state.cad3Slow=newRate<want*0.9?state.cad3Slow+1:0;
+                if (state.cad3Slow>=2) {
+                    state.autoCad3=false; state.autoHalf=true;
+                    Log("xr-pace: pace guard: %.1f new images/s in the two-thirds cadence (wants %.1f) -> half rate for this session (E081)\n",newRate,want);
+                }
+            } else if (deficit>0.20 || (deficit>0.12 && state.paceSlow>=1)) {
+                // E081: a GPU that still makes 3/4 of the display rate gets 2 engine frames + 1 synthesized per 3 periods; below that
+                // (or without frame generation, or with the upscaler) the half rate.
+                // E082 (owner's L4 log): the full rate measured 63-64 fps (28-30 % short) every time and the 25 % limit always chose
+                // the half rate. Any rate above 2/3 of the display rate (61.2 fps at 90 Hz) tries the cadence; its own check below
+                // falls back when the GPU cannot hold it.
+                const bool twoThirds=state.pace3 && deficit<0.32 && xrfg::Wanted() && !state.upscale;
+                if (twoThirds) state.autoCad3=true; else state.autoHalf=true;
+                Log("xr-pace: pace guard: %.1f new images/s at %.1f Hz (%.0f %% short) at the full rate -> %s for this session (XrPaceGuard, E080/E081)\n",
+                    newRate,displayHz,deficit*100.0,twoThirds?"two-thirds cadence (60 + 30 at 90 Hz)":"half rate");
+            }
+            if (!state.cad3) state.paceSlow=deficit>0.12?state.paceSlow+1:0;
+        }
+        if (state.cad3) {
+            Log("xr-pace: two-thirds cadence: engine frames A=%u B=%u (S shown %u, fallback %u)\n",state.cad3Shown[0],state.cad3Shown[1]+state.cad3Shown[2],state.cad3Shown[1],state.cad3Shown[2]);
+            for (auto& c:state.cad3Shown) c=0;
+        }
+        state.paceN=0; state.paceWallMs=0;
         xrfg::Report();   // E073: also Performance (upscaler counters); empty windows log nothing
         for (auto& g:state.gapHist) g=0;
         for (auto& g:state.wallHist) g=0;
@@ -980,7 +1072,10 @@ void Present(IDXGISwapChain* chain)
                 key,static_cast<void*>(back.Get()),od.Width,od.Height,static_cast<int>(od.Format),od.BindFlags,
                 static_cast<void*>(shader.Get()),foreign?"OTHER than the compositor":"= compositor",GetTickCount64());
         }
-        if (!state.relearn || !state.compositor || foreign || !outputResource) { empty(1); return; }
+        // E082 (owner's L4 log): after a second anti-aliasing change in the game's options the last draw was another shader
+        // into that target and every frame was dropped here (black headset). A foreign shader now goes on to the eye-input
+        // checks and the 30-frame relearn below, like one that writes the back buffer.
+        if (!state.relearn || !state.compositor || !outputResource) { empty(1); return; }
     }
     ID3D11ShaderResourceView* raw[2]{}; context->PSGetShaderResources(0,2,raw);
     std::array<ComPtr<ID3D11ShaderResourceView>,2> inputs;
@@ -1122,7 +1217,7 @@ namespace xrdiag {
 void* DesktopCompositorToSkip() { return state.deskShader.load(std::memory_order_relaxed); }
 // E043: the GPU guard compares gameplay frames with the headset rate, not a fixed 90.
 double DisplayHz() { const XrTime p = state.period.load(); return p > 0 ? 1e9 / static_cast<double>(p) : 0.0; }
-double TargetHz() { return state.halfRate ? DisplayHz() / 2.0 : DisplayHz(); }
+double TargetHz() { return state.halfRate ? DisplayHz() / 2.0 : state.cad3 ? DisplayHz() * 2.0 / 3.0 : DisplayHz(); }
 }
 
 namespace xrdiag {

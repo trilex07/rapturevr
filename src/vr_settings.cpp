@@ -336,6 +336,9 @@ int VignetteMode() { return vignette.load(); }
 void SetVignetteMode(int mode) { vignette.store(ClampVignette(mode)); }
 int ColourBoost() { return colourBoost.load(); }
 void SetColourBoost(int mode) { colourBoost.store(ClampVignette(mode)); }
+std::atomic<bool> synthPacing{false};
+bool SynthPacing() { return synthPacing.load(); }
+void SetSynthPacing(bool on) { synthPacing.store(on); }
 int Seated() { return seatedMode.load(); }
 void SetSeated(int mode) { seatedMode.store(mode ? 1 : 0); }
 int SharpenPercent() { return sharpen.load(); }

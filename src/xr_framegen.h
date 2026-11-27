@@ -76,7 +76,9 @@ enum class Next {
 // Period k, images acquired: pushes N to txfg once per engine frame; in interpolation also synthesizes S(N-1, N) at
 // t = 0.5 into eye[]. Never leaves eye[] without a valid picture (on a synthesis error N is put back from txfg's
 // history; on a push error eye[] was not touched).
-Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out);
+// E081 two-thirds cadence (xr_screen, 60 + 30 at 90 Hz): cadence 1 = interpolate whatever XrFrameGen says (the frame of
+// the pair that is shown as S); cadence 2 = push N only, eye[] keeps N, returns Next::None (the frame after it).
+Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out, int cadence = 0);
 // Period k+1 after Next::Native, newly acquired images: N from txfg's history (txfg_copy_newest, E068; no private copy).
 bool CopyNative(ID3D11DeviceContext* context, ID3D11Texture2D* const eye[2]);
 // Period k+1 after Next::Extrapolate, newly acquired images: S extrapolated from (N-1, N) at t = 1.5 (out.synthesized,

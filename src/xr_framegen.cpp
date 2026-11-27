@@ -26,7 +26,7 @@ namespace xrfg {
 void Configure(const std::filesystem::path&) {}
 bool Compiled() { return false; }
 bool Wanted() { return false; }
-Next Synthesize(ID3D11DeviceContext*, const Input&, Output& out) { out = Output{}; return Next::None; }
+Next Synthesize(ID3D11DeviceContext*, const Input&, Output& out, int) { out = Output{}; return Next::None; }
 bool CopyNative(ID3D11DeviceContext*, ID3D11Texture2D* const*) { return false; }
 bool SynthesizeNext(ID3D11DeviceContext*, ID3D11Texture2D* const*, Output& out, XrTime) { out = Output{}; return false; }
 bool TakeGpu(double& sumMs, unsigned& frames) { sumMs = 0; frames = 0; return false; }
@@ -417,7 +417,7 @@ void NoteRepeat()
     s.ext.armed = false;
 }
 
-Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out)
+Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out, int cadence)
 {
     out = Output{};
     out.eyeWritten = !in.src[0];   // without the upscaler eye[] already holds N
@@ -425,7 +425,7 @@ Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out)
     s.ext.armed = false;
     if (!context || !in.eye[0] || !in.eye[1]) return Next::None;
     if (!Create(context, in)) { Disable("txfg context not created"); return Next::None; }
-    const bool extrap = vrsettings::FrameGen() == 2;
+    const bool extrap = vrsettings::FrameGen() == 2 && cadence == 0;   // E081: the two-thirds cadence interpolates
     const XrPosef prior = s.prevPose; const bool havePrior = s.havePrev;
     LARGE_INTEGER t0{}, t1{}, freq{};
     QueryPerformanceFrequency(&freq); QueryPerformanceCounter(&t0);
@@ -507,6 +507,12 @@ Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out)
     s.chain = true;
     s.prevPose = in.pose[0]; s.havePrev = true; s.prevDisplay = in.displayTime;
 
+    if (cadence == 2) {   // E081: pushed only; this pair (one period apart) is never synthesized
+        QueryPerformanceCounter(&t1);
+        const double cpuPush = (t1.QuadPart - t0.QuadPart) * 1000.0 / freq.QuadPart;
+        s.w.cpuSum += cpuPush; ++s.w.cpuN; if (cpuPush > s.w.cpuMax) s.w.cpuMax = cpuPush;
+        return Next::None;
+    }
     txfg_synth_desc sd{};
     sd.struct_size = sizeof sd;
     sd.t = extrap ? s.extrapT : 0.5f;

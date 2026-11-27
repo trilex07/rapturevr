@@ -2,6 +2,21 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 23:45 (2026-11-25) - E082 after the owner's L4 session play11: 60 + 30 threshold, sharpening under the guard, spec guard off, black screen after in-game AA changes; installed, uncommitted
+- Guard picks 60 + 30 from 61.2 fps up (was 67.5); skips the window after a pacing change. Quality sharpening whenever synthesized pacing runs. `VrMaxGraphicsSpec=0` in the profile. Off-back-buffer foreign shader no longer dropped early (B008, unverified).
+- Ask at the next headset run: start in Quality, pick 140 %: log should say `-> two-thirds cadence`, fpsVR about 60; is the blur gone? Do not change AA in the game's options (the mod holds it at 0); if tried, does the picture survive two changes?
+- Rule kept from now on: never read `Bin64/RaptureVR.log` while the game runs (done once in this turn by mistake).
+
+### Update 23:20 (2026-11-25) - E081: two-thirds cadence 60 + 30 (owner request), chosen by the pace guard; L2 passed, installed, uncommitted
+- `XrPaceTwoThirds=1`: guard trips -> 60 + 30 when the GPU makes >= 67.5 fps at 90 Hz, else half rate; `XrPaceForce=3` forces it (lab). Design and limits: ENGINE_NOTES E081.
+- Headset checklist adds: fixed 120-140 % in a heavy place: log line `xr-pace: pace guard: ... -> two-thirds cadence` or `-> half rate`; is head / stick movement even, any swimming, is the extra delay noticeable?
+- Tester package rebuilt with this build.
+
+### Update 23:00 (2026-11-25) - E080: B002 cause found (uneven cadence at a fixed size), pace guard built, L2 passed, installed, uncommitted
+- Owner's L4 log: Quality -> 140 % in the panel = full rate at the Quality eye size, GPU 13-15 ms, new images 1 and 2 periods apart in turn = the blur. `XrPaceGuard=1` now switches such a session to the half rate + frame generation. Details: ENGINE_NOTES E080.
+- Tester package rebuilt with this build: `test-output/packages/RaptureVR-preview-20261125.zip`.
+- Open idea from the owner: 60 + 30 cadence through txfg (new pacing path in `xr_screen.cpp`, needs L4).
+
 ### Update 22:40 (2026-11-25) - E079: Standing / Seated in the VR panel (recentres on change); tester package built; installed, uncommitted
 - `VrSeated` 0/1, panel buttons right of the colour row; a change = recentre (same path as L3 + R3). No separate camera path.
 - Tester package: `test-output/packages/RaptureVR-preview-20261125.zip` (Bin64 files + README-TESTER.txt), built from the working tree on top of 0ab7971; not published anywhere.
