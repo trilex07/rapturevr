@@ -2,6 +2,12 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 08:50 (2026-11-27) - E083: tester report on E082 worked through (docs/BUGS.md, ENGINE_NOTES E083); installed, tester package rebuilt, E083 uncommitted
+- E080-E082 committed as 11ea688 (owner agreed). B002/B005/F001 confirmed L4 by the tester.
+- Built: B003 cache flush (`prompt_draw.cpp`), B004 canvas 1.9x + HudWidthDeg 30, B007 Vivid highlight-safe vibrance. L1 ctest 24/24, L2 `e83-walk140v` (prompt still detected). Phone booth not reached in the lab.
+- Open: B001 pause drift (suspect Steam Frame stream reprojection), B006 chapter title / pad icon low (needs L4 capture while a heading shows).
+- Tester package: `test-output/packages/RaptureVR-preview-20261127.zip` (not published; installer catalog refresh not done).
+
 ### Update 23:45 (2026-11-25) - E082 after the owner's L4 session play11: 60 + 30 threshold, sharpening under the guard, spec guard off, black screen after in-game AA changes; installed, uncommitted
 - Guard picks 60 + 30 from 61.2 fps up (was 67.5); skips the window after a pacing change. Quality sharpening whenever synthesized pacing runs. `VrMaxGraphicsSpec=0` in the profile. Off-back-buffer foreign shader no longer dropped early (B008, unverified).
 - Ask at the next headset run: start in Quality, pick 140 %: log should say `-> two-thirds cadence`, fpsVR about 60; is the blur gone? Do not change AA in the game's options (the mod holds it at 0); if tried, does the picture survive two changes?

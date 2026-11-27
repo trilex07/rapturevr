@@ -1125,6 +1125,16 @@ void OnPresent(IDXGISwapChain*)
     if (options.signal || options.hudPlace || options.uiRects) CommitCompositorAtPresent();
     WideAtPresent();
     HudAtPresent();
+    // B003 (tester L4 2026-11-26, E083): every per-view / per-resource description cache above is keyed by a D3D pointer.
+    // The game frees and recreates views (level streaming, e.g. at the first red phone booth); a freed address reused for
+    // the prompt's fill texture or an eye target kept its old "no" verdict, so the prompt was never seen again for the rest
+    // of the session (log: promptFrames=0 for ~30 min from the booth on, no compositor or eye-size change). The caches are
+    // rebuilt every 90 presents (~1 s); the refill is a few hundred GetDesc calls.
+    static unsigned cacheAge{};
+    if (++cacheAge >= 90) {
+        cacheAge = 0;
+        fillTextures.clear(); eyeSized.clear(); eyeTargets.clear(); textAtlasOk.clear(); uiTargetOk.clear(); uiAtlasOk.clear();
+    }
     framePromptDraws = 0;
     frameAllDraws = 0;
     if (tracing) {

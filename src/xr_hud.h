@@ -34,7 +34,7 @@ Quad Place(const Geometry& g, double canvasAspectHW, double extend = 1.0);
 // aligned and centred on the stage (E077, read from the game's pak), scaled for a 16:9 view of the eye height. At the
 // near-square eye size a full line is about 1.3 eye widths, centred, and was cut at the canvas edges. The viewport does
 // not clip in D3D11 (the scissor does), so the canvas is this much wider than the mapped eye image, half on each side.
-constexpr double CanvasExtend = 1.6;
+constexpr double CanvasExtend = 1.9;   // E083: 1.6 still cut the ends of very long lines (tester L4 2026-11-26)
 }
 
 #ifdef RAPTURE_OPENXR

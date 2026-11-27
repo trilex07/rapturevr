@@ -83,7 +83,13 @@ float3 Grade(float3 c) {
     float3 g = Y > 1e-6 ? lin * (Yg / Y) : float3(0, 0, 0);
     float cmax = max(g.r, max(g.g, g.b)), cmin = min(g.r, min(g.g, g.b));
     float sat = cmax > 1e-5 ? (cmax - cmin) / cmax : 0;
-    g = saturate(lerp(float3(Yg, Yg, Yg), g, 1 + grade.z * (1 - sat)));
+    // E083 (tester L4 2026-11-26, Vivid: sunlit grass = colour mush, fine in shade): the vibrance pushed bright greens
+    // past 1 in one channel and saturate() flattened the leaf-to-leaf variation. Vibrance now fades out over the bright
+    // range and never pushes the largest channel past 1 (gamut-limited instead of clipped).
+    float k = 1 + grade.z * (1 - sat) * (1 - smoothstep(0.45, 0.85, vg));
+    float cm = max(g.r, max(g.g, g.b));
+    if (cm > Yg + 1e-5) k = min(k, max((1 - Yg) / (cm - Yg), 0));   // < 1 only when the contrast lift already left the gamut
+    g = saturate(lerp(float3(Yg, Yg, Yg), g, k));
     return (g <= 0.0031308) ? g * 12.92 : 1.055 * pow(max(g, 0), 1.0 / 2.4) - 0.055;
 }
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
