@@ -2,6 +2,10 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 13:40 (2026-11-27) - E084: tester report on E083b; B001 is now a whole-game comfort issue (top priority), VrIpdScale key added (L1), installed copy NOT updated, uncommitted
+- B003, B007, PSVR2 icon confirmed L4 by tester. B006 open (`layerImages=0` all session). Details and the B001 log analysis: docs/BUGS.md "Tester report 2026-11-27".
+- Code: `VrIpdScale` (vr_camera.cpp BuildEye, proxy.cpp, INI). Next: tester A/B XrFrameGen=0 / VrCameraCanted=0 / VrIpdScale=0.9; owner L4 comparison on own headset.
+
 ### Update 08:50 (2026-11-27) - E083: tester report on E082 worked through (docs/BUGS.md, ENGINE_NOTES E083); installed, tester package rebuilt, E083 uncommitted
 - E080-E082 committed as 11ea688 (owner agreed). B002/B005/F001 confirmed L4 by the tester.
 - Built: B003 cache flush (`prompt_draw.cpp`), B004 canvas 1.9x + HudWidthDeg 30, B007 Vivid highlight-safe vibrance. L1 ctest 24/24, L2 `e83-walk140v` (prompt still detected). Phone booth not reached in the lab.

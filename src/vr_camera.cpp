@@ -175,7 +175,9 @@ void BuildEye(int eye, std::uint8_t* camera, const std::uint8_t* centre, EyeBuil
         fovea::SetViewCant(eye, c, cp);   // E061: mask cull moves the visibility loop into this frame
     }
     const vrm::Q eyeXr = vrm::Normalize(vrm::Mul(vrm::Mul(originYawInv, ToQ(view.pose.orientation)), cant));
-    const vrm::V3 eyePos = ToV(view.pose.position);
+    const vrm::V3 eyeRaw = ToV(view.pose.position);   // E084: VrIpdScale moves the eye along its offset from the head centre
+    const vrm::V3 eyePos{head.x + (eyeRaw.x - head.x) * options.ipdScale, head.y + (eyeRaw.y - head.y) * options.ipdScale,
+                         head.z + (eyeRaw.z - head.z) * options.ipdScale};
     // Position of this eye relative to the anchor, in recentred XR axes.
     const vrm::V3 anchor = options.position ? originPos : head;
     const vrm::V3 rel = vrm::Rotate(originYawInv, {eyePos.x - anchor.x, eyePos.y - anchor.y, eyePos.z - anchor.z});
@@ -704,8 +706,8 @@ DWORD WINAPI Install(LPVOID)
         Log("vrcam: slot +0x178 not as expected; observer only\n"); return 0;
     }
     setCameraHooked.store(true);
-    Log("vrcam: armed rotation=%d runtimeFov=%d symmetricFov=%d position=%d worldScale=%.3f predictFrames=%d\n",
-        options.rotation, options.runtimeFov, options.symmetricFov, options.position, options.worldScale, options.predictFrames);
+    Log("vrcam: armed rotation=%d runtimeFov=%d symmetricFov=%d position=%d worldScale=%.3f ipdScale=%.3f predictFrames=%d\n",
+        options.rotation, options.runtimeFov, options.symmetricFov, options.position, options.worldScale, options.ipdScale, options.predictFrames);
     if (options.abHotkeys) Log("vrcam-ab: live A/B on (Ctrl+F1 fov mode, Ctrl+F2 6DoF, Ctrl+F3 culling follow, Ctrl+F4 cl_fov, Ctrl+F5 capture, Ctrl+F12 end)\n");
 #ifdef RAPTURE_OPENXR
     if (options.cullFollowHead) {

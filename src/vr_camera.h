@@ -27,6 +27,7 @@ struct Options {
                           // (outward on PSVR2); the submitted pose carries the same turn. Overrides symmetricFov.
     bool position{};      // VrCameraPosition: 6DoF head translation
     float worldScale{1};  // VrWorldScale: metres of game world per metre of head motion
+    float ipdScale{1};    // E084 VrIpdScale: eye separation x this (around the head centre), comfort experiments (B001)
     int predictFrames{1}; // VrPredictFrames: frames between the main-thread camera and the frame's display
     float cullFov{};      // VrCullFovDegrees: >0 sets cl_fov (centre camera, culling) through the console
     bool cullAnyCaller{};  // VrCullAnyCaller: rotate every SetViewCamera call, not only the view update's

@@ -702,6 +702,9 @@ void Diagnose()
                 GetPrivateProfileStringW(L"RaptureVR", L"VrWorldScale", L"1.0", number, 32, ini.c_str());
                 vr.worldScale = static_cast<float>(_wtof(number));
                 if (!(vr.worldScale > 0.1f && vr.worldScale < 10.f)) vr.worldScale = 1.f;
+                GetPrivateProfileStringW(L"RaptureVR", L"VrIpdScale", L"1.0", number, 32, ini.c_str());   // E084 (B001)
+                vr.ipdScale = static_cast<float>(_wtof(number));
+                if (!(vr.ipdScale >= 0.5f && vr.ipdScale <= 1.5f)) vr.ipdScale = 1.f;
                 vr.cullAnyCaller = GetPrivateProfileIntW(L"RaptureVR", L"VrCullAnyCaller", 0, ini.c_str()) != 0;
                 vr.cullFollowHead = GetPrivateProfileIntW(L"RaptureVR", L"VrCullFollowHead", 0, ini.c_str()) != 0;
                 vr.cullFov = static_cast<float>(GetPrivateProfileIntW(L"RaptureVR", L"VrCullFovDegrees", 0, ini.c_str()));
