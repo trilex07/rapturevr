@@ -2,6 +2,11 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 23:20 (2026-11-28) - E085: B001 fixed (tester L4: VrCameraCanted=0); canted off by default + VR panel toggle (Controls page); L1 only, NOT installed
+- Code: `VrCameraCanted` is a vrsettings value (INI default 0, user file, panel); `CantedStart()` feeds vr_camera/winsize. laser_smoke covers the row (24/24).
+- L2 `e85-walk-cant0` did not run: uninstall refused because the game's dinput8.dll was replaced 2026-11-28 11:15 by the TXRFG M7 worktree build (`D:/projekty/rapturevr-txrfg-m7-c83e`, sha 8472901366e6...). Nothing was changed in the game. Owner decides whether to reinstall E085 over it (`tools/uninstall.ps1 -Force`).
+- Tester package `test-output/packages/RaptureVR-preview-20261128.zip` (sha f87055d6...), built from build/Release. Installer publish waits for the owner (the catalog is 1.1.33 now, not 1.1.24).
+
 ### Update 13:40 (2026-11-27) - E084: tester report on E083b; B001 is now a whole-game comfort issue (top priority), VrIpdScale key added (L1), installed copy NOT updated, uncommitted
 - B003, B007, PSVR2 icon confirmed L4 by tester. B006 open (`layerImages=0` all session). Details and the B001 log analysis: docs/BUGS.md "Tester report 2026-11-27".
 - Code: `VrIpdScale` (vr_camera.cpp BuildEye, proxy.cpp, INI). Next: tester A/B XrFrameGen=0 / VrCameraCanted=0 / VrIpdScale=0.9; owner L4 comparison on own headset.

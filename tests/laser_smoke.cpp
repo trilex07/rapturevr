@@ -176,6 +176,12 @@ int main(int argc, char** argv)
     CHECK(lr.haptics == 0 && loco.haptics == 0);
     CHECK(vrpanel::Render(loco, rgba) && rgba[(size_t(843) * vrpanel::Width + 600) * 4 + 3] > 200 && rgba[(size_t(919) * vrpanel::Width + 1020) * 4 + 3] > 200);
     vrpanel::Click(loco, vrpanel::TrigOn); vrpanel::Click(loco, vrpanel::HapFirst + 1);
+    // E085 canted eye cameras row (Controls page): hit at the centres, one report per change, label switches to 'next start'.
+    CHECK(centreHits(loco, vrpanel::CantOff) && centreHits(loco, vrpanel::CantOn));
+    CHECK(vrpanel::Click(loco, vrpanel::CantOn).canted == 1 && loco.canted == 1 && vrpanel::Click(loco, vrpanel::CantOn).canted == -1);
+    CHECK(std::wcsstr(vrpanel::CantLabel(loco), L"next start") != nullptr);
+    CHECK(vrpanel::Click(loco, vrpanel::CantOff).canted == 0 && std::wcsstr(vrpanel::CantLabel(loco), L"next start") == nullptr);
+    loco.canted = 1;   // drawn with the 'next start' label in panel-controls.bmp
     CHECK(loco.triggers == 1 && loco.haptics == 1);
     CHECK(vrpanel::Render(loco, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-controls.bmp").c_str()));
     vrpanel::Click(loco, vrpanel::Controls);
@@ -201,6 +207,7 @@ int main(int argc, char** argv)
         CHECK(rgba[(size_t(381) * vrpanel::Width + 40) * 4 + 3] > 200);
         loco.controls = true;
         CHECK(vrpanel::Render(loco, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-skin-controls.bmp").c_str()));
+        CHECK(rgba[(size_t(1039) * vrpanel::Width + 700) * 4 + 3] > 200 && rgba[(size_t(1039) * vrpanel::Width + 1000) * 4 + 3] > 200);   // E085 row drawn
         loco.controls = false;
         std::vector<std::uint8_t> hint;
         CHECK(vrpanel::RenderHint(vrpanel::HintL2, L"L2 + right stick: tilt", hint) && hint.size() == size_t(vrpanel::HintWidth) * vrpanel::HintHeight * 4);

@@ -79,6 +79,11 @@ bool SynthPacing();
 void SetSynthPacing(bool on);
 int Seated();
 void SetSeated(int mode);                // clamped to 0..1
+// E085 canted eye cameras (B001): 0 off / 1 on; INI/file `VrCameraCanted`, default 0 (comfort: canted eyes gave double
+// vision / eye strain on PSVR2 via Steam, L4 tester). Read by vr_camera at the start: CantedStart() is the value in effect.
+int Canted();
+void SetCanted(int mode);                // clamped to 0..1, applies at the next start
+int CantedStart();
 // E049 tilt (resonance) input: 0 = L2 + right stick (the game's own), 1 = L2 + tilting the left controller. INI/file `VrTiltMode`.
 int TiltMode();
 void SetTiltMode(int mode);              // clamped to 0..1
@@ -146,13 +151,14 @@ struct Values {
     int upscale{0};                // E073 (0 / 67 / 50)
     int colour{0};                 // E078 (0 / 1 / 2)
     int seated{0};                 // E079 (0 / 1)
+    int canted{0};                 // E085 (0 / 1)
     // E056: settings profile of the file (INI VrSettingsProfile). A file from an older profile keeps every choice except
     // VrRenderScale, which falls back to the INI default (a new performance default reaches users with a saved file).
     // Not part of operator==.
     int profile{0};
     bool operator==(const Values& o) const
     {
-        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && upscale == o.upscale && colour == o.colour && seated == o.seated;
+        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && upscale == o.upscale && colour == o.colour && seated == o.seated && canted == o.canted;
     }
 };
 // Pure helpers (no files, no globals; tests/laser_smoke.cpp covers them at L1).

@@ -44,7 +44,9 @@ enum Element : int { None = 0, Header = 1, OptHead = 2, OptController = 3, OptGa
                      // E078 colour boost Off / Soft / Vivid (eye_aa grade; needs FXAA or TAA).
                      ColOff = 114, ColSoft = 115, ColVivid = 116,
                      // E079 posture Standing / Seated (F001): a change recentres the view (head height included).
-                     PosStand = 117, PosSeat = 118 };
+                     PosStand = 117, PosSeat = 118,
+                     // E085 Controls page: canted eye cameras Off / On (B001 comfort; next start).
+                     CantOff = 119, CantOn = 120 };
 
 struct Model {
     bool expanded{};
@@ -74,6 +76,8 @@ struct Model {
     bool framegenAvailable{};   // E066: txfg built in (row greyed otherwise)
     int colour{0};           // E078: 0 off / 1 soft / 2 vivid
     int seated{0};           // E079: 0 standing / 1 seated
+    int canted{0};           // E085: the choice (next start)
+    int cantedActive{0};     // E085: in effect this session
     int upscale{0};          // E073: 0 off / 67 / 50 (the choice; applies at the next start)
     int upscaleActive{0};    // E073: percent in effect this session (0 = native)
     bool recentred{};        // shows "Recentred" for a moment after the button
@@ -83,7 +87,7 @@ struct Model {
     {
         return expanded == o.expanded && hover == o.hover && aimMode == o.aimMode && active == o.active &&
                foveaMode == o.foveaMode && foveaAvailable == o.foveaAvailable && foveaStatus == o.foveaStatus &&
-               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg && sharpen == o.sharpen && vignette == o.vignette && colour == o.colour && seated == o.seated && controls == o.controls && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && framegenAvailable == o.framegenAvailable && upscale == o.upscale && upscaleActive == o.upscaleActive &&
+               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg && sharpen == o.sharpen && vignette == o.vignette && colour == o.colour && seated == o.seated && canted == o.canted && cantedActive == o.cantedActive && controls == o.controls && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && framegenAvailable == o.framegenAvailable && upscale == o.upscale && upscaleActive == o.upscaleActive &&
                recentred == o.recentred && saveStatus == o.saveStatus;
     }
 };
@@ -92,12 +96,18 @@ inline int Height(const Model& m) { return m.expanded ? ExpandedHeight : HeaderH
 int HitElement(const Model& m, float u, float v);
 // Applies a click; returns what to set (-1 each when unchanged) and the one-shot actions.
 struct ClickResult {
-    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1}; int sharpen{-1}; int vignette{-1}; int tilt{-1}; int scale{-1}; int aa{-1}; int triggers{-1}; int haptics{-1}; int framegen{-1}; int upscale{-1}; int colour{-1}; int seated{-1};
+    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1}; int sharpen{-1}; int vignette{-1}; int tilt{-1}; int scale{-1}; int aa{-1}; int triggers{-1}; int haptics{-1}; int framegen{-1}; int upscale{-1}; int colour{-1}; int seated{-1}; int canted{-1};
     bool recentre{}; bool reset{};
-    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0 || sharpen >= 0 || vignette >= 0 || tilt >= 0 || scale >= 0 || aa >= 0 || triggers >= 0 || haptics >= 0 || framegen >= 0 || upscale >= 0 || colour >= 0 || seated >= 0; }
+    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0 || sharpen >= 0 || vignette >= 0 || tilt >= 0 || scale >= 0 || aa >= 0 || triggers >= 0 || haptics >= 0 || framegen >= 0 || upscale >= 0 || colour >= 0 || seated >= 0 || canted >= 0; }
 };
 ClickResult Click(Model& m, int element);
 int AimModeOf(int element);   // -1 for non-option elements
+// E085: label of the canted-eye row (two lines: name + comfort hint; 'next start' when the choice differs).
+inline const wchar_t* CantLabel(const Model& m)
+{
+    return m.canted != m.cantedActive ? L"Canted eye cameras (next start)\nOff if you see double / eyes strain"
+                                      : L"Canted eye cameras\nOff if you see double / eyes strain";
+}
 int FoveaOf(int element);     // -1 for non-foveation elements
 int WalkSpeedOf(int element); // percent for a walk-speed slider cell, -1 otherwise
 int SnapOf(int element);      // 0/30/45/60 for the snap buttons, -1 otherwise

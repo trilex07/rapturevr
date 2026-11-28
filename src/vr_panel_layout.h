@@ -58,6 +58,9 @@ inline const Box kHap[4] = {{HapFirst, {584, 852, 713, 918}}, {HapFirst + 1, {72
 // E073 Controls page: txfg upscaler Off / 0.67 / 0.5 (applies at the next start).
 inline const RECT kUpsLabel{40, 934, 560, 982};
 inline const Box kUps[3] = {{UpsOff, {584, 926, 760, 992}}, {UpsQuality, {772, 926, 948, 992}}, {UpsPerf, {960, 926, 1136, 992}}};
+// E085 Controls page: canted eye cameras Off / On, under the upscaler row; two-line label with the comfort hint.
+inline const RECT kCantLabel{40, 998, 572, 1088};
+inline const Box kCant[2] = {{CantOff, {584, 1006, 852, 1072}}, {CantOn, {868, 1006, 1136, 1072}}};
 inline constexpr int kSliderCells = SpeedLast - SpeedFirst + 1;   // 50..200 % in 10 % cells (walk and turn)
 static_assert(TurnLast - TurnFirst + 1 == kSliderCells, "turn slider cells");
 inline RECT Cell(const RECT& bar, int i)

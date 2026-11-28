@@ -183,6 +183,8 @@ void RefreshModel()
     s.model.vignette = vrsettings::VignetteMode();
     s.model.colour = vrsettings::ColourBoost();
     s.model.seated = vrsettings::Seated();
+    s.model.canted = vrsettings::Canted();
+    s.model.cantedActive = vrsettings::CantedStart();
     s.model.tilt = vrsettings::TiltMode();
     s.model.scale = vrsettings::RenderScalePercent();
     s.model.aa = vrsettings::AntiAliasing();
@@ -257,6 +259,10 @@ void PanelClick(int element)
         vrsettings::SetUpscale(result.upscale);
         Log("vr-settings: XrUpscale -> %d (%s) from the VR panel; applies at the next start\n", vrsettings::Upscale(),
             vrsettings::Upscale() == 67 ? "render 0.67 per axis" : vrsettings::Upscale() == 50 ? "render 0.5 per axis" : "off");
+    }
+    if (result.canted >= 0) {   // E085 (B001)
+        vrsettings::SetCanted(result.canted);
+        Log("vr-settings: VrCameraCanted -> %d from the VR panel; applies at the next start (E085)\n", vrsettings::Canted());
     }
     if (result.haptics >= 0) {
         vrsettings::SetHapticsStrength(result.haptics);

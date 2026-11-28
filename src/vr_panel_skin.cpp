@@ -269,6 +269,9 @@ bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
                 Btn(g, kUps[0].r, L"Off", m.upscale == 0, m.hover == UpsOff, 28);
                 Btn(g, kUps[1].r, L"0.67", m.upscale == 67, m.hover == UpsQuality, 28);
                 Btn(g, kUps[2].r, L"0.5", m.upscale == 50, m.hover == UpsPerf, 28);
+                Txt(g, CantLabel(m), RF(kCantLabel), 25, true, kGold, StringAlignmentNear, true);   // E085
+                Btn(g, kCant[0].r, L"Off", m.canted == 0, m.hover == CantOff, 28);
+                Btn(g, kCant[1].r, L"On", m.canted == 1, m.hover == CantOn, 28);
             } else {
                 wchar_t value[96];
                 Label(g, kAimLabel, L"Walk direction (left stick):", IWalk, kTextC);

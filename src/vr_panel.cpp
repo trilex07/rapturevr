@@ -156,6 +156,7 @@ bool RectOf(int element, RECT& r)
     for (const Box& b : kTrig) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kHap) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kUps) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kCant) if (b.element == element) { r = b.r; return true; }
     if (element == Controls) { r = kControlsBox; return true; }
     if (element == Recentre) { r = kRecentreBox; return true; }
     if (element == Reset) { r = kResetBox; return true; }
@@ -186,6 +187,7 @@ int HitElement(const Model& m, float u, float v)
         for (const Box& b : kTrig) if (Inside(b.r, x, y)) return b.element;
         for (const Box& b : kHap) if (Inside(b.r, x, y)) return b.element;
         if (m.framegenAvailable) for (const Box& b : kUps) if (Inside(b.r, x, y)) return b.element;
+        for (const Box& b : kCant) if (Inside(b.r, x, y)) return b.element;   // E085
         return None;
     }
     for (const Box& b : kOptions) if (Inside(b.r, x, y)) return b.element;
@@ -223,6 +225,8 @@ ClickResult Click(Model& m, int element)
             const int u = element == UpsQuality ? 67 : element == UpsPerf ? 50 : 0;
             if (u != m.upscale) { m.upscale = u; r.upscale = u; }
         }
+        const int cant = element == CantOff ? 0 : element == CantOn ? 1 : -1;   // E085: applies at the next start
+        if (cant >= 0 && cant != m.canted) { m.canted = cant; r.canted = cant; }
         return r;
     }
     const int aim = AimModeOf(element);
@@ -300,6 +304,9 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         Button(dc, kUps[0].r, L"Off", m.upscale == 0, m.hover == UpsOff, 28);
         Button(dc, kUps[1].r, L"0.67", m.upscale == 67, m.hover == UpsQuality, 28);
         Button(dc, kUps[2].r, L"0.5", m.upscale == 50, m.hover == UpsPerf, 28);
+        Text(dc, CantLabel(m), kCantLabel, 22, false, kText, kLeft);   // E085
+        Button(dc, kCant[0].r, L"Off", m.canted == 0, m.hover == CantOff, 28);
+        Button(dc, kCant[1].r, L"On", m.canted == 1, m.hover == CantOn, 28);
     } else if (m.expanded) {
         FillRound(dc, kBody, kPanel, kEdge, 28);
         // ---- left column: locomotion ----

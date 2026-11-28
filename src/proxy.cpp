@@ -695,7 +695,7 @@ void Diagnose()
                 vr.rotation = true;
                 vr.runtimeFov = GetPrivateProfileIntW(L"RaptureVR", L"VrCameraFov", 0, ini.c_str()) != 0;
                 vr.symmetricFov = GetPrivateProfileIntW(L"RaptureVR", L"VrCameraSymmetricFov", 0, ini.c_str()) != 0;
-                vr.cantedFov = GetPrivateProfileIntW(L"RaptureVR", L"VrCameraCanted", 0, ini.c_str()) != 0;
+                vr.cantedFov = vrsettings::CantedStart() != 0;   // E085: INI or the user settings file (VR panel)
                 vr.position = GetPrivateProfileIntW(L"RaptureVR", L"VrCameraPosition", 0, ini.c_str()) != 0;
                 vr.predictFrames = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrPredictFrames", 1, ini.c_str()));
                 wchar_t number[32]{};
@@ -798,7 +798,7 @@ void Diagnose()
                     const double scale = rsize::ParseScale(scaleText);
                     // E050: RenderAspect=1 -> the rendered FOV aspect (square pixels); 0 / absent -> 16:9 (D019).
                     const bool fovAspect = GetPrivateProfileIntW(L"RaptureVR", L"RenderAspect", 0, ini.c_str()) == 1;
-                    const bool canted = GetPrivateProfileIntW(L"RaptureVR", L"VrCameraCanted", 0, ini.c_str()) != 0;
+                    const bool canted = vrsettings::CantedStart() != 0;   // E085
                     winsize::SetPaceQuery(&xrdiag::PaceTotals);   // E062
                     winsize::SetFrameGenGpuQuery(&xrfg::TakeGpu);   // E070
                     winsize::ArmFromRuntime(logPath, scale, &xrdiag::RecommendedEyeSize, fovAspect ? (canted ? &xrdiag::CantedAspect : &xrdiag::CoverAspect) : nullptr,
