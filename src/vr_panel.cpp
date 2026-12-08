@@ -149,6 +149,8 @@ bool RectOf(int element, RECT& r)
     for (const Box& b : kVig) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kCol) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kPos) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kDlss) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kJit) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kRes) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kAa) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kFg) if (b.element == element) { r = b.r; return true; }
@@ -200,8 +202,12 @@ int HitElement(const Model& m, float u, float v)
     for (const Box& b : kVig) if (Inside(b.r, x, y)) return b.element;
     for (const Box& b : kCol) if (Inside(b.r, x, y)) return b.element;
     for (const Box& b : kPos) if (Inside(b.r, x, y)) return b.element;
+    if (m.dlaaAvailable) {
+        for (const Box& b : kDlss) if (Inside(b.r, x, y)) return b.element;
+        for (const Box& b : kJit) if (Inside(b.r, x, y)) return b.element;
+    }
     for (const Box& b : kRes) if (Inside(b.r, x, y)) return b.element;
-    for (const Box& b : kAa) if (Inside(b.r, x, y)) return b.element;
+    for (const Box& b : kAa) if ((b.element != AaDlaa || m.dlaaAvailable) && Inside(b.r, x, y)) return b.element;
     if (m.framegenAvailable) for (const Box& b : kFg) if (Inside(b.r, x, y)) return b.element;
     if (Inside(kRecentreBox, x, y)) return Recentre;
     if (Inside(kResetBox, x, y)) return Reset;
@@ -247,9 +253,12 @@ ClickResult Click(Model& m, int element)
         const int sc = vrsettings::RenderScaleChoices[element - ResFirst];
         if (sc != m.scale) { m.scale = sc; r.scale = sc; }
     }
-    if (element == AaOff || element == AaFxaa || element == AaTaa) { const int a = element == AaTaa ? 2 : element == AaFxaa ? 1 : 0; if (a != m.aa) { m.aa = a; r.aa = a; } }
-    if ((element == FgRepeat || element == FgSynth || element == FgExtrap) && m.framegenAvailable) {
-        const int f = element == FgExtrap ? 2 : element == FgSynth ? 1 : 0;
+    if (element == AaOff || element == AaFxaa || element == AaTaa || (element == AaDlaa && m.dlaaAvailable)) {
+        const int a = element == AaDlaa ? 3 : element == AaTaa ? 2 : element == AaFxaa ? 1 : 0;
+        if (a != m.aa) { m.aa = a; r.aa = a; }
+    }
+    if ((element == FgRepeat || element == FgSynth || element == FgExtrap || element == FgAuto) && m.framegenAvailable) {
+        const int f = element == FgAuto ? 3 : element == FgExtrap ? 2 : element == FgSynth ? 1 : 0;
         if (f != m.framegen) { m.framegen = f; r.framegen = f; }
     }
     const int vig = VignetteOf(element);
@@ -258,6 +267,14 @@ ClickResult Click(Model& m, int element)
     if (col >= 0 && col != m.colour) { m.colour = col; r.colour = col; }
     const int pos = element == PosStand ? 0 : element == PosSeat ? 1 : -1;   // E079: a change also recentres (xr_laser)
     if (pos >= 0 && pos != m.seated) { m.seated = pos; r.seated = pos; }
+    if ((element == DlssLow || element == DlssHigh) && m.dlaaAvailable) {
+        const int p = element == DlssHigh ? 1 : 0;
+        if (p != m.dlssPreset) { m.dlssPreset = p; r.dlssPreset = p; }
+    }
+    if ((element == JitterOff || element == JitterOn) && m.dlaaAvailable) {
+        const int j = element == JitterOn ? 1 : 0;
+        if (j != m.dlssJitter) { m.dlssJitter = j; r.dlssJitter = j; }
+    }
     r.recentre = element == Recentre;
     r.reset = element == Reset;
     return r;
@@ -375,19 +392,27 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         Text(dc, L"Resolution (size next start):", kResLabel, 22, false, kText, kLeft);
         for (int i = 0; i < 6; ++i) { const int sc = vrsettings::RenderScaleChoices[i]; if (sc == 0) swprintf_s(value, L"Perform."); else if (sc == vrsettings::RenderScaleQuality) swprintf_s(value, L"Quality"); else swprintf_s(value, L"%d %%", sc); Button(dc, kRes[i].r, value, vrsettings::RenderScaleChoices[i] == m.scale, m.hover == kRes[i].element, 28); }
         Text(dc, L"Anti-aliasing:", kAaLabel, 32, false, kText, kLeft);
-        Button(dc, kAa[0].r, L"Off", m.aa == 0, m.hover == AaOff, 30);
-        Button(dc, kAa[1].r, L"FXAA", m.aa == 1, m.hover == AaFxaa, 30);
-        Button(dc, kAa[2].r, L"TAA", m.aa == 2, m.hover == AaTaa, 30);
-        Text(dc, L"Quality:", kFgLabel, 26, false, m.framegenAvailable ? kText : kDim, kLeft);
-        Button(dc, kFg[0].r, L"Repeat", m.framegen == 0 && m.framegenAvailable, m.hover == FgRepeat, 22);
-        Button(dc, kFg[1].r, L"Synth", m.framegen == 1 && m.framegenAvailable, m.hover == FgSynth, 22);
-        Button(dc, kFg[2].r, L"Extrap*", m.framegen == 2 && m.framegenAvailable, m.hover == FgExtrap, 22);
+        Button(dc, kAa[0].r, L"Off", m.aa == 0, m.hover == AaOff, 26);
+        Button(dc, kAa[1].r, L"FXAA", m.aa == 1, m.hover == AaFxaa, 26);
+        Button(dc, kAa[2].r, L"TAA", m.aa == 2, m.hover == AaTaa, 26);
+        Button(dc, kAa[3].r, L"DLAA", m.aa == 3 && m.dlaaAvailable, m.hover == AaDlaa, 26);
+        Text(dc, L"Frame gen:", kFgLabel, 22, false, m.framegenAvailable ? kText : kDim, kLeft);
+        Button(dc, kFg[0].r, L"Repeat", m.framegen == 0 && m.framegenAvailable, m.hover == FgRepeat, 18);
+        Button(dc, kFg[1].r, L"Synth", m.framegen == 1 && m.framegenAvailable, m.hover == FgSynth, 18);
+        Button(dc, kFg[2].r, L"Extrap", m.framegen == 2 && m.framegenAvailable, m.hover == FgExtrap, 18);
+        Button(dc, kFg[3].r, L"Auto", m.framegen == 3 && m.framegenAvailable, m.hover == FgAuto, 20);
         Text(dc, m.colour && !m.aa ? L"Colour (needs AA):" : L"Colour boost:", kColLabel, 30, false, kText, kLeft);   // E078
         Button(dc, kCol[0].r, L"Off", m.colour == 0, m.hover == ColOff, 30);
         Button(dc, kCol[1].r, L"Soft", m.colour == 1, m.hover == ColSoft, 30);
         Button(dc, kCol[2].r, L"Vivid", m.colour == 2, m.hover == ColVivid, 30);
         Button(dc, kPos[0].r, L"Standing", m.seated == 0, m.hover == PosStand, 28);   // E079
         Button(dc, kPos[1].r, L"Seated", m.seated == 1, m.hover == PosSeat, 28);
+        Text(dc, L"DLAA preset:", kDlssLabel, 30, false, m.dlaaAvailable ? kText : kDim, kLeft);   // E086
+        Button(dc, kDlss[0].r, L"Low", m.dlssPreset == 0 && m.dlaaAvailable, m.hover == DlssLow, 28);
+        Button(dc, kDlss[1].r, L"High", m.dlssPreset == 1 && m.dlaaAvailable, m.hover == DlssHigh, 28);
+        Text(dc, L"Jitter:", kJitLabel, 30, false, m.dlaaAvailable ? kText : kDim, kLeft);
+        Button(dc, kJit[0].r, L"Off", m.dlssJitter == 0 && m.dlaaAvailable, m.hover == JitterOff, 28);
+        Button(dc, kJit[1].r, L"On", m.dlssJitter == 1 && m.dlaaAvailable, m.hover == JitterOn, 28);
         AccentButton(dc, kControlsBox, L"Controls", m.hover == Controls);
     }
     GdiFlush();

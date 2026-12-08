@@ -71,6 +71,8 @@ if ($Action -eq 'deploy') {
         $loader = Join-Path $repo "build\$Config\openxr_loader.dll"
         if (-not (Test-Path $loader)) { throw 'OpenXR loader build output missing.' }
         $plan += , @($loader, (Join-Path $GameRoot 'Bin64\openxr_loader.dll'))
+        $ngx = Join-Path $repo "build\$Config\nvngx_dlss.dll"
+        if (Test-Path $ngx) { $plan += , @($ngx, (Join-Path $GameRoot 'Bin64\nvngx_dlss.dll')) }
     }
     # user.cfg in the game root is read by the engine before the renderer starts.
     if ($UserCfg) { $plan += , @((Resolve-Path $UserCfg).Path, (Join-Path $GameRoot 'user.cfg')) }

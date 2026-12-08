@@ -36,17 +36,23 @@ inline const RECT kResLabel{28, 838, 296, 912};
 inline const Box kRes[6] = {{ResFirst, {300, 842, 434, 908}}, {ResFirst + 1, {442, 842, 576, 908}}, {ResFirst + 2, {584, 842, 718, 908}},
                            {ResFirst + 3, {726, 842, 860, 908}}, {ResFirst + 4, {868, 842, 1002, 908}}, {ResLast, {1010, 842, 1136, 908}}};
 inline const RECT kAaLabel{28, 924, 296, 998};
-inline const Box kAa[3] = {{AaOff, {300, 928, 434, 994}}, {AaFxaa, {442, 928, 576, 994}}, {AaTaa, {584, 928, 718, 994}}};   // E066: narrower (Quality row)
+inline const Box kAa[4] = {{AaOff, {300, 928, 400, 994}}, {AaFxaa, {406, 928, 506, 994}}, {AaTaa, {512, 928, 612, 994}}, {AaDlaa, {618, 928, 718, 994}}};   // E086: + DLAA
 // E066 Quality mode second display period: Repeat (engine frame again) / Synth (txfg frame), right of the AA row.
 // E068: third button Extrap (extrapolated txfg frame); label and buttons narrower.
 inline const RECT kFgLabel{726, 924, 846, 998};
-inline const Box kFg[3] = {{FgRepeat, {848, 928, 942, 994}}, {FgSynth, {946, 928, 1040, 994}}, {FgExtrap, {1044, 928, 1136, 994}}};
+inline const Box kFg[4] = {{FgRepeat, {848, 928, 917, 994}}, {FgSynth, {921, 928, 990, 994}},
+                           {FgExtrap, {994, 928, 1063, 994}}, {FgAuto, {1067, 928, 1136, 994}}};
 // E078 colour boost row (under the anti-aliasing row).
 inline const RECT kColLabel{28, 1008, 296, 1082};
 inline const Box kCol[3] = {{ColOff, {300, 1012, 434, 1078}}, {ColSoft, {442, 1012, 576, 1078}}, {ColVivid, {584, 1012, 718, 1078}}};
 // E079 posture Standing / Seated, right of the colour row.
 inline const Box kPos[2] = {{PosStand, {734, 1012, 930, 1078}}, {PosSeat, {940, 1012, 1136, 1078}}};
-inline const RECT kControlsBox{16, 1094, 1136, 1168};
+// E086 DLAA preset (Low = F, High = K) and Halton Jitter (Off / On), under the colour row.
+inline const RECT kDlssLabel{28, 1090, 296, 1164};
+inline const Box kDlss[2] = {{DlssLow, {300, 1094, 434, 1160}}, {DlssHigh, {442, 1094, 576, 1160}}};
+inline const RECT kJitLabel{596, 1090, 726, 1164};
+inline const Box kJit[2] = {{JitterOff, {734, 1094, 930, 1160}}, {JitterOn, {940, 1094, 1136, 1160}}};
+inline const RECT kControlsBox{16, 1176, 1136, 1250};
 // E049 Controls page: tilt input row. E073: rows moved up 30 px (binding list packed tighter) for the upscaler row.
 inline const RECT kTiltLabel{40, 712, 560, 760};
 inline const Box kTilt[2] = {{TiltStick, {584, 704, 852, 770}}, {TiltHand, {868, 704, 1136, 770}}};

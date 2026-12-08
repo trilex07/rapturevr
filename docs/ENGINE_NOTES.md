@@ -1098,3 +1098,11 @@ Starting point: L4 `e35-hmd2`, 23:42:16. The user switched AA on and `sys_spec_t
 - Tester A/B: canted off = no double image, no strain. Default changed to 0 for everyone: the comfort risk (minutes of blurred vision after play) outweighs canting's ~29 % pixel saving. The cover frustum is wider, so at the same pixel count the image is slightly softer; users who are comfortable with canting can turn it on.
 - `VrCameraCanted` is now a `vrsettings` value (INI default, user file override, saved by the panel); `CantedStart()` is the start choice (frustum and eye aspect are fixed at the start). Panel: Controls page row "Canted eye cameras / Off if you see double / eyes strain", "(next start)" when the choice differs from the running one.
 - laser_smoke found that Controls-page clicks return early in `Click()`; the canted handler sits in that branch.
+
+### E087 — 2026-12-08, B009 left eye shows G-buffer normals in the Lizzie snow area; left-eye copy at the right-eye start (Phase 3 stereo; L2 `e87c-lizzie`, `e87d-lizzie`; L4 owner)
+
+- Repro: tester save (`default_rapture_20261206_175642`) walked to the Lizzie title; the autosave there (`test-output/e87-owner-l4/default_rapture_20261208_151543.*`) loads at the spot. L2 `e87c-lizzie` raw eye captures (taken at Present): left = normals in most frames.
+- Bind order per frame after the right eye starts (vr_camera match, `xrdiag::OnEyeStart`): `L0 R` in plain frames (left texture written once during the right eye, i.e. the scratch use, then the right texture); with a chapter title `L0 R L1 L* L* L* L* L* R` (L1+ = UI into both eye textures).
+- Mode 1 (default): `CopyResource` of the left texture into a private texture at the first right-eye start after the left eye; Present submits it. Owner L4: correct picture. Limits: title only in the right eye in that area; desktop mirror (reads `eyes[0]`) stays blue there.
+- Mode 2: copy back into the engine texture at the first left bind after a right bind (before the UI) or at Present. L2 `e87d-lizzie`: 18/18 pairs match, title in both. Owner L4: blue -> flicker -> black left eye. Difference to the lab: the decoupled high-priority presenter (separate device) is active at L4. Not analysed further; mode 2 is lab-only.
+- Diagnostic log: `xr-screen: E087 frame N binds[...]` for the first 200 presents and every 450th; summary every 5400 presents.

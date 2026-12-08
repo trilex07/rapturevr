@@ -3,6 +3,7 @@
 #define XR_USE_GRAPHICS_API_D3D11
 #include <Windows.h>
 #include <d3d11.h>
+#include <d3d11_4.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include "xr_screen.h"
@@ -21,6 +22,9 @@
 #include "foveation.h"
 #include "vr_settings.h"
 #include "xr_framegen.h"
+#include "xr_auto_wait.h"
+#include "xr_decoupled_device.h"
+#include "xr_dlss.h"
 #include "eye_depth.h"
 #include "game_cfg.h"
 #include <atomic>
@@ -75,10 +79,13 @@ struct State {
     float screenFovDeg{52.f};
     bool anchorScreen{};          // world-anchored (LOCAL) cinema screen instead of head-locked
     bool anchored{}; XrPosef anchor{}; unsigned projectedStreak{};   // vertical angular size of the head-locked screen (menus, videos, fallback)
-    unsigned projected{}, fallback{};
+    std::atomic<unsigned> projected{0}, fallback{0};
     std::array<XrSwapchain,2> chains{};
     std::array<std::vector<XrSwapchainImageD3D11KHR>,2> images;
     ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11Device> xrDevice;
+    ComPtr<ID3D11DeviceContext> xrContext;
+    xrdecoupled::Device decoupled;
     ComPtr<ID3D11PixelShader> compositor;
     // E038: why Present frames reached Submit without eyes ([0] other last pixel shader, [1] output is not the back
     // buffer, [2] missing/non-texture input, [3] input format/size, [4] aliased inputs), and the compositor follow-up.
@@ -101,7 +108,7 @@ struct State {
     // E060 Quality mode: every submitted frame is submitted again (same layers, same images) for the next display period,
     // so new eye images arrive exactly every second period. gapHist: display periods between frames with NEW images
     // (from predictedDisplayTime, projection frames only), [0] = 1, [1] = 2, [2] = 3, [3] = 4+; repeats = repeat submissions.
-    bool halfRate{}, livePace{true}; XrTime lastNewDisplay{};
+    bool halfRate{}, initialHalfRate{}, livePace{true}; XrTime lastNewDisplay{};
     // E080 pace guard (B002): a fixed render size that misses the full rate is paced like Quality (half rate + frame
     // generation) for the rest of the session or until the resolution choice changes.
     // E081 two-thirds cadence (60 engine frames + 30 synthesized at 90 Hz): engine frames alternate between two display
@@ -120,6 +127,10 @@ struct State {
     double latSum{}, latMax{}; unsigned latN{};
     unsigned fgShown{}, fgExtrapShown{}, fgNativeFails{};   // E068: fgExtrapShown = second periods with an extrapolated S
     bool gazeOk{}; float gaze[3]{};
+    // E086 DLAA shared per-eye depth/motion state (reused by xrfg::Synthesize so eye_depth runs once per frame).
+    eyedepth::Camera prevDlssCam[2]{};
+    bool havePrevDlssCam{};
+    XrTime prevDlssTime{};
     // E041: what each XR frame showed. 0 projection layer (head-tracked eyes), 1 cinema screen with an engine stereo
     // scene (no head-tracked eyes: cutscene, not tracking yet), 2 cinema screen without a 3D scene this frame (menu,
     // splash, loading card, video), 3 no eye textures.
@@ -152,6 +163,72 @@ std::atomic<bool> captureNow{false};
 std::atomic<unsigned> recommendedW{0}, recommendedH{0};
 State& state=*new State; // process-lifetime module; no GPU/XR destruction under the loader lock
 
+struct AutoLayers {
+    std::array<XrCompositionLayerProjectionView,2> views{};
+    std::array<XrCompositionLayerProjectionView,2> nativeViews{};
+    std::array<XrCompositionLayerQuad,8> quads{};
+    XrSpace space{};
+    unsigned quadCount{};
+    bool projection{};
+    bool valid{};
+};
+struct AutoPresentation {
+    xrauto::Wait waits;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<ID3D11DeviceContext1> context1;
+    ComPtr<ID3DDeviceContextState> ctxState;
+    ComPtr<ID3D11Multithread> protection;
+    AutoLayers layers;
+    bool active{}, priorProtection{}, unavailable{}, decoupledMode{};
+    HANDLE thread{};
+    std::atomic<bool> stop{false};
+    std::atomic<unsigned> native{0}, generated{0}, repeated{0}, errors{0};
+    unsigned prevNative{}, prevGenerated{}, prevRepeated{};
+    SRWLOCK timingLock = SRWLOCK_INIT;
+    double waitMsSum{}, beginMsSum{}, workMsSum{}, endMsSum{};
+    unsigned timingN{};
+    XrTime pLastNewDisplay{};
+    LARGE_INTEGER pLastNewWall{};
+    unsigned pGapHist[4]{}, pWallHist[4]{};
+    double pLatSum{}, pLatMax{};
+    unsigned pLatN{};
+    std::uint64_t lastNativeSerial{0};
+    XrTime lastNativeDisplay{0};
+    unsigned consecutiveGaps{0};
+};
+AutoPresentation& automatic=*new AutoPresentation;
+
+void StopAutoPresentation()
+{
+    if (!automatic.active) return;
+    if (automatic.decoupledMode) {
+        automatic.stop.store(true);
+        if (state.decoupled.presenterWake) SetEvent(state.decoupled.presenterWake);
+        if (automatic.thread) {
+            WaitForSingleObject(automatic.thread, INFINITE);
+            CloseHandle(automatic.thread);
+            automatic.thread = nullptr;
+        }
+        automatic.decoupledMode=false;
+        automatic.active=false;
+        automatic.layers={};
+        automatic.lastNativeSerial=0;
+        automatic.lastNativeDisplay=0;
+        automatic.consecutiveGaps=0;
+        xrfg::NoteRepeat();
+        return;
+    }
+    automatic.waits.Stop();
+    automatic.active=false;
+    automatic.layers={};
+    automatic.protection->SetMultithreadProtected(automatic.priorProtection);
+    automatic.protection.Reset();
+    automatic.ctxState.Reset();
+    automatic.context1.Reset();
+    automatic.context.Reset();
+    xrfg::NoteRepeat();
+}
+
 void Log(const char* format, ...)
 {
     FILE* file{};
@@ -171,6 +248,7 @@ bool Load(const char* name, PFN_xrVoidFunction* output, XrInstance instance)
 }
 bool Resize(UINT width,UINT height)
 {
+    StopAutoPresentation();
     std::array<XrSwapchain,2> chains{};
     std::array<std::vector<XrSwapchainImageD3D11KHR>,2> images;
     bool success=true;
@@ -188,6 +266,12 @@ bool Resize(UINT width,UINT height)
         }
     }
     if (!success) { for (auto chain:chains) if (chain) state.DestroySwapchain(chain); return false; }
+    if (state.decoupled.active && !state.decoupled.EnsureRing(width, height)) {
+        for (auto chain:chains) if (chain) state.DestroySwapchain(chain);
+        Log("xr-screen: decoupled shared ring resize %ux%u failed\n",width,height);
+        state.failed=true;
+        return false;
+    }
     for (auto chain:state.chains) if (chain) state.DestroySwapchain(chain);
     state.chains=chains; state.images=std::move(images); state.width=width; state.height=height;
     Log("xr-screen: eye images resized to %ux%u\n",width,height);
@@ -212,6 +296,7 @@ void Cleanup()
 {
     // Called on the Present owner, never from DllMain. At process termination
     // the runtime also observes the client disconnect; no loader-lock XR calls.
+    StopAutoPresentation();
     for (auto& chain : state.chains) {
         if (chain && state.DestroySwapchain) state.DestroySwapchain(chain);
         chain = XR_NULL_HANDLE;
@@ -224,6 +309,9 @@ void Cleanup()
     state.session = XR_NULL_HANDLE;
     if (state.instance && state.DestroyInstance) state.DestroyInstance(state.instance);
     state.instance = XR_NULL_HANDLE;
+    state.decoupled.Reset();
+    state.xrContext.Reset();
+    state.xrDevice.Reset();
     state.device.Reset();
     state.running = false;
 }
@@ -231,7 +319,7 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
 {
     state.thread = GetCurrentThreadId();
     // E060: Quality = half the headset rate for this session (the panel choice applies at the next start, like the size).
-    state.halfRate = vrsettings::RenderScalePercent()==vrsettings::RenderScaleQuality;
+    state.initialHalfRate = state.halfRate = vrsettings::RenderScalePercent()==vrsettings::RenderScaleQuality;
     if (state.halfRate) Log("xr-pace: Quality mode: each frame is shown for two display periods (half rate, E060)\n");
     {   // E069: XrPaceLive=0 restores the E060 rule (pacing fixed for the session)
         const auto ini=state.log.parent_path()/L"RaptureVR.ini";
@@ -311,10 +399,22 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
         device->GetFeatureLevel()<requirements.minFeatureLevel) {
         Log("xr-screen: game adapter/feature level does not match HMD; refused\n"); state.failed=true; return false;
     }
-    XrGraphicsBindingD3D11KHR binding{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR}; binding.device=device;
+    state.device=device;
+    const bool upscalePlanned=xrfg::UpscaleActive();
+    if (!upscalePlanned && state.decoupled.Init(device)) {
+        state.xrDevice=state.decoupled.xrDevice;
+        state.xrContext=state.decoupled.xrContext;
+        Log("xr-screen: decoupled high-priority presenter device active (gpuPriority=%d priorityHr=0x%08lX)\n",
+            state.decoupled.gpuPriority, static_cast<unsigned long>(state.decoupled.priorityHr));
+    } else {
+        state.xrDevice=device;
+        device->GetImmediateContext(&state.xrContext);
+        Log("xr-screen: decoupled presenter unavailable (%s); single-device mode\n",
+            upscalePlanned?"upscaler active":"D3D11.4 shared fence init failed");
+    }
+    XrGraphicsBindingD3D11KHR binding{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR}; binding.device=state.xrDevice.Get();
     XrSessionCreateInfo session{XR_TYPE_SESSION_CREATE_INFO}; session.next=&binding; session.systemId=system;
     if (!Ok(state.CreateSession(state.instance,&session,&state.session),"create session")) return false;
-    state.device=device;
     if (mask) {   // E061: the runtime's visibility mask (line loop per view) for the mask-shaped foveation cull
         PFN_xrGetVisibilityMaskKHR getMask{};
         Load("xrGetVisibilityMaskKHR",reinterpret_cast<PFN_xrVoidFunction*>(&getMask),state.instance);
@@ -354,15 +454,16 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     const bool padReady=state.pad && xrinput::Create(state.get, state.instance, state.session, state.log);
     // E031 menu laser + VR panel (XrLaser=1; refused without the anchored screen and the controller pad).
     xrlaser::Configure(state.log, state.anchorScreen, padReady);
-    if (xrlaser::Enabled()) xrlaser::Create(state.get, state.instance, state.session, device, state.format);
+    if (xrlaser::Enabled()) xrlaser::Create(state.get, state.instance, state.session, state.xrDevice.Get(), state.format);
     // E034 own interaction icon (InteractionIcon=1).
     xricon::Configure(state.log);
     eyeaa::Configure(state.log);
     xrvignette::Configure(state.log);
     xrfg::Configure(state.log);   // E066
     eyedepth::Configure(state.log);   // E074
-    xrvignette::Create(state.get, state.instance, state.session, device, state.format);
-    if (xricon::Enabled()) xricon::Create(state.get, state.instance, state.session, device, state.format);
+    xrdlss::Configure(state.log);   // E086
+    xrvignette::Create(state.get, state.instance, state.session, state.xrDevice.Get(), state.format);
+    if (xricon::Enabled()) xricon::Create(state.get, state.instance, state.session, state.xrDevice.Get(), state.format);
     xrhud::SetLog(state.log);
     videowide::SetLog(state.log);   // B005   // E069 text layer (HudPlace=3)
     if (xrhud::Wanted()) xrhud::Create(state.get, state.instance, state.session, state.format);
@@ -382,7 +483,7 @@ bool Events()
                 XrSessionBeginInfo begin{XR_TYPE_SESSION_BEGIN_INFO}; begin.primaryViewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
                 if (!Ok(state.BeginSession(state.session,&begin),"begin session")) return false;
                 state.running=true;
-                if (state.requestRate) {
+                if (state.requestRate && vrsettings::FrameGen()!=3) {
                     uint32_t count{};
                     if (XR_SUCCEEDED(state.enumerateRates(state.session,0,&count,nullptr))) {
                         std::vector<float> rates(count);
@@ -394,6 +495,7 @@ bool Events()
                     }
                 }
             } else if (changed.state==XR_SESSION_STATE_STOPPING) {
+                StopAutoPresentation();
                 if (state.running) state.EndSession(state.session);
                 state.running=false;
             } else if (changed.state==XR_SESSION_STATE_EXITING || changed.state==XR_SESSION_STATE_LOSS_PENDING) {
@@ -460,23 +562,638 @@ void NoteFrameClass(int cls)
     state.frameClass=cls; state.classStreak=1;
     frameClassNow.store(cls,std::memory_order_relaxed);
 }
+
+bool CopyAutoGap(const XrFrameState& frame, AutoLayers& layers, bool& generated)
+{
+    std::array<uint32_t,2> index{};
+    std::array<bool,2> waited{};
+    bool valid=true;
+    for (unsigned eye=0; eye<2 && valid; ++eye) {
+        XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        if (XR_FAILED(state.AcquireSwapchainImage(state.chains[eye], &acquire, &index[eye]))) { valid=false; break; }
+        XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+        wait.timeout=XR_INFINITE_DURATION;
+        waited[eye]=state.WaitSwapchainImage(state.chains[eye], &wait)==XR_SUCCESS;
+        valid=waited[eye] && index[eye]<state.images[eye].size();
+    }
+    xrfg::Output out;
+    if (valid) {
+        ID3D11Texture2D* eyes[2]{state.images[0][index[0]].texture, state.images[1][index[1]].texture};
+        automatic.protection->Enter();
+        ComPtr<ID3DDeviceContextState> prevState;
+        if (automatic.context1 && automatic.ctxState) automatic.context1->SwapDeviceContextState(automatic.ctxState.Get(), &prevState);
+        valid=xrfg::SynthesizeNext(automatic.context.Get(), eyes, out, frame.predictedDisplayTime);
+        if (prevState) automatic.context1->SwapDeviceContextState(prevState.Get(), nullptr);
+        automatic.protection->Leave();
+    }
+    for (unsigned eye=0; eye<2; ++eye) {
+        if (!waited[eye]) continue;
+        XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        if (XR_FAILED(state.ReleaseSwapchainImage(state.chains[eye], &release))) valid=false;
+    }
+    if (!valid) return false;
+    if (out.synthesized) {
+        for (unsigned eye=0; eye<2; ++eye) {
+            layers.views[eye].pose=out.pose[eye];
+            layers.views[eye].fov=out.fov[eye];
+        }
+    } else {
+        layers.views=layers.nativeViews;
+    }
+    generated=out.synthesized;
+    return true;
+}
+
+void RenderAutoGap(const XrFrameState& frame, bool stopping)
+{
+    XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};
+    if (XR_FAILED(state.BeginFrame(state.session, &begin))) { ++automatic.errors; return; }
+    state.period.store(frame.predictedDisplayPeriod);
+    state.lastDisplay.store(frame.predictedDisplayTime);
+    auto layers=automatic.layers;
+    const bool render=!stopping && frame.shouldRender!=XR_FALSE;
+    bool valid=render, generated=false;
+    if (render && layers.projection && vrsettings::FrameGen()==3 &&
+        xrfg::AutoGapReady(frame.predictedDisplayTime, frame.predictedDisplayPeriod)) {
+        valid=CopyAutoGap(frame, layers, generated);
+        if (valid) automatic.layers.views=layers.views;
+        else { ++automatic.errors; automatic.layers={}; }
+    }
+
+    XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    projection.space=layers.space; projection.viewCount=2; projection.views=layers.views.data();
+    std::array<const XrCompositionLayerBaseHeader*,9> headers{};
+    uint32_t count{};
+    if (valid) {
+        if (layers.projection) headers[count++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection);
+        for (unsigned i=0; i<layers.quadCount; ++i)
+            headers[count++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layers.quads[i]);
+    }
+    XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
+    end.displayTime=frame.predictedDisplayTime; end.environmentBlendMode=XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+    end.layerCount=count; end.layers=count ? headers.data() : nullptr;
+    automatic.protection->Enter();
+    ComPtr<ID3DDeviceContextState> prevState;
+    if (automatic.context1 && automatic.ctxState) automatic.context1->SwapDeviceContextState(automatic.ctxState.Get(), &prevState);
+    const auto ended=state.EndFrame(state.session, &end);
+    if (prevState) automatic.context1->SwapDeviceContextState(prevState.Get(), nullptr);
+    automatic.protection->Leave();
+    if (XR_FAILED(ended)) ++automatic.errors;
+    else if (valid && layers.projection) {
+        if (generated) ++automatic.generated;
+        else ++automatic.repeated;
+    }
+}
+
+DWORD WINAPI DecoupledPresenterThread(void*)
+{
+    LARGE_INTEGER freq{};
+    QueryPerformanceFrequency(&freq);
+    auto msBetween = [&](LARGE_INTEGER a, LARGE_INTEGER b) {
+        return static_cast<double>(b.QuadPart - a.QuadPart) * 1000.0 / freq.QuadPart;
+    };
+    ID3D11DeviceContext* xrCtx = state.decoupled.xrContext.Get();
+    while (!automatic.stop.load(std::memory_order_acquire)) {
+        LARGE_INTEGER t0{}, t1{}, t2{}, t3{}, t4{};
+        QueryPerformanceCounter(&t0);
+        XrFrameWaitInfo waitInfo{XR_TYPE_FRAME_WAIT_INFO};
+        XrFrameState frame{XR_TYPE_FRAME_STATE};
+        const XrResult wr = state.WaitFrame(state.session, &waitInfo, &frame);
+        QueryPerformanceCounter(&t1);
+        if (XR_FAILED(wr) || wr == XR_SESSION_LOSS_PENDING) {
+            automatic.errors.fetch_add(1, std::memory_order_relaxed);
+            Sleep(4);
+            continue;
+        }
+        if (automatic.stop.load(std::memory_order_acquire)) break;
+        state.period.store(frame.predictedDisplayPeriod);
+        state.lastDisplay.store(frame.predictedDisplayTime);
+        XrFrameBeginInfo beginInfo{XR_TYPE_FRAME_BEGIN_INFO};
+        const XrResult br = state.BeginFrame(state.session, &beginInfo);
+        QueryPerformanceCounter(&t2);
+        if (XR_FAILED(br)) {
+            automatic.errors.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
+
+        if (frame.shouldRender == XR_FALSE) {
+            XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
+            end.displayTime = frame.predictedDisplayTime;
+            end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+            QueryPerformanceCounter(&t3);
+            if (XR_FAILED(state.EndFrame(state.session, &end)))
+                automatic.errors.fetch_add(1, std::memory_order_relaxed);
+            QueryPerformanceCounter(&t4);
+            AcquireSRWLockExclusive(&automatic.timingLock);
+            automatic.waitMsSum += msBetween(t0, t1);
+            automatic.beginMsSum += msBetween(t1, t2);
+            automatic.workMsSum += msBetween(t2, t3);
+            automatic.endMsSum += msBetween(t3, t4);
+            ++automatic.timingN;
+            ReleaseSRWLockExclusive(&automatic.timingLock);
+            continue;
+        }
+
+        const XrDuration dueThresh = (std::max)(frame.predictedDisplayPeriod * 3 / 2, static_cast<XrDuration>(16000000LL));
+        const bool nativeDue = automatic.lastNativeSerial != 0 && automatic.lastNativeDisplay > 0 &&
+            (frame.predictedDisplayTime - automatic.lastNativeDisplay) >= dueThresh;
+        const DWORD waitMs = (automatic.lastNativeSerial == 0 || nativeDue) ? 4u : 0u;
+        const int slotIdx = state.decoupled.PromoteReadySlot(automatic.lastNativeSerial, waitMs);
+        if (slotIdx < 0) {
+            static bool faultLogged{};
+            if (!faultLogged) {
+                std::uint64_t gDone{}, xDone{};
+                HRESULT gHr{}, xHr{};
+                state.decoupled.Diagnose(gDone, xDone, gHr, xHr);
+                if (xDone == UINT64_MAX || FAILED(gHr) || FAILED(xHr)) {
+                    faultLogged = true;
+                    Log("xr-auto: decoupled presenter device/fence fault (gameFence=%llu xrFence=%llu nextFence=%llu gameRemoved=0x%08lX xrRemoved=0x%08lX)\n",
+                        static_cast<unsigned long long>(gDone), static_cast<unsigned long long>(xDone),
+                        static_cast<unsigned long long>(state.decoupled.nextFence),
+                        static_cast<unsigned long>(gHr), static_cast<unsigned long>(xHr));
+                }
+            }
+        }
+
+        if (slotIdx >= 0) {
+            const xrdecoupled::Slot& sl = state.decoupled.ring[slotIdx];
+            if (sl.recentredNow) state.anchored = false;
+            std::array<uint32_t, 2> index{};
+            std::array<bool, 2> acquired{}, waited{};
+            bool copied = sl.copyOk;
+            for (unsigned eye = 0; eye < 2 && copied; ++eye) {
+                XrSwapchainImageAcquireInfo acq{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+                acquired[eye] = XR_SUCCEEDED(state.AcquireSwapchainImage(state.chains[eye], &acq, &index[eye]));
+                if (!acquired[eye]) { copied = false; break; }
+                XrSwapchainImageWaitInfo iw{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; iw.timeout = 5000000;
+                waited[eye] = state.WaitSwapchainImage(state.chains[eye], &iw) == XR_SUCCESS;
+                copied = waited[eye] && index[eye] < state.images[eye].size();
+            }
+            if (copied) {
+                for (unsigned eye = 0; eye < 2; ++eye) {
+                    xrCtx->CopyResource(state.images[eye][index[eye]].texture, sl.xrTex[eye].Get());
+                }
+                if (sl.cls == 0 && sl.renderedOk[0] && sl.renderedOk[1] && xrfg::Wanted()) {
+                    xrfg::Input in{};
+                    in.eye[0] = state.images[0][index[0]].texture;
+                    in.eye[1] = state.images[1][index[1]].texture;
+                    in.format = state.format;
+                    for (unsigned eye = 0; eye < 2; ++eye) { in.pose[eye] = sl.pose[eye]; in.fov[eye] = sl.fov[eye]; }
+                    in.displayTime = frame.predictedDisplayTime;
+                    in.engineTime = sl.entryTime;
+                    in.period = frame.predictedDisplayPeriod;
+                    in.reset = sl.recentredNow || sl.sceneStreakReset ||
+                        (automatic.lastNativeSerial != 0 && sl.serial != automatic.lastNativeSerial + 1);
+                    in.gazeValid = sl.gazeOk; std::memcpy(in.gaze, sl.gaze, sizeof in.gaze);
+                    in.foveaMode = sl.foveaMode;
+                    in.haveWorldRot = sl.haveWorldRot;
+                    if (sl.haveWorldRot) std::memcpy(in.worldRot, sl.worldRot, sizeof in.worldRot);
+                    in.haveWorldPos = sl.haveWorldPos;
+                    if (sl.haveWorldPos) std::memcpy(in.worldPos, sl.worldPos, sizeof in.worldPos);
+                    in.haveCams = sl.haveCams;
+                    if (sl.haveCams) {
+                        std::memcpy(in.camRot, sl.camRot, sizeof in.camRot);
+                        std::memcpy(in.camPos, sl.camPos, sizeof in.camPos);
+                        in.camFar = sl.camFar;
+                    }
+                    // Decoupled presenter runs on xrDevice/xrContext; eye_depth owns gameDevice state and queries.
+                    in.preBuiltTried = true;
+                    if (sl.motionTried && sl.motionOk && sl.xrMv[0] && sl.xrMv[1] && sl.xrNr[0] && sl.xrNr[1]) {
+                        in.preBuiltMotion[0] = sl.xrMv[0].Get();
+                        in.preBuiltMotion[1] = sl.xrMv[1].Get();
+                        in.preBuiltDepth[0] = sl.xrNr[0].Get();
+                        in.preBuiltDepth[1] = sl.xrNr[1].Get();
+                    }
+                    xrfg::Output fgOut{};
+                    (void)xrfg::Synthesize(xrCtx, in, fgOut);
+                } else {
+                    xrfg::NoteRepeat();
+                }
+            } else {
+                xrfg::NoteRepeat();
+            }
+            for (unsigned eye = 0; eye < 2; ++eye) {
+                if (acquired[eye] && waited[eye]) {
+                    XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                    if (XR_FAILED(state.ReleaseSwapchainImage(state.chains[eye], &rel))) copied = false;
+                }
+            }
+
+            std::array<XrCompositionLayerQuad, 2> quadLayers{};
+            std::array<const XrCompositionLayerBaseHeader*, 2> quadHeaders{};
+            for (unsigned eye = 0; eye < 2; ++eye) {
+                auto& layer = quadLayers[eye];
+                layer.type = XR_TYPE_COMPOSITION_LAYER_QUAD;
+                layer.space = state.viewSpace;
+                layer.eyeVisibility = eye ? XR_EYE_VISIBILITY_RIGHT : XR_EYE_VISIBILITY_LEFT;
+                layer.subImage.swapchain = state.chains[eye];
+                layer.subImage.imageRect.extent = {static_cast<int32_t>(state.width), static_cast<int32_t>(state.height)};
+                layer.pose.orientation.w = 1;
+                layer.pose.position.z = -2;
+                layer.size.height = 4.f * std::tan(static_cast<float>(vrsettings::ScreenFovDeg()) * 0.5f * 3.14159265f / 180.f);
+                layer.size.width = sl.wideScreen ? layer.size.height * 16.f / 9.f : layer.size.height * state.width / state.height;
+                quadHeaders[eye] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer);
+            }
+            XrCompositionLayerProjection projectionLayer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+            std::array<XrCompositionLayerProjectionView, 2> views{{{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}}};
+            const XrCompositionLayerBaseHeader* projectionHeader = nullptr;
+            if (state.projection) {
+                if (copied && sl.projection && sl.renderedOk[0] && sl.renderedOk[1]) {
+                    for (unsigned eye = 0; eye < 2; ++eye) {
+                        views[eye].pose = sl.pose[eye];
+                        views[eye].fov = sl.fov[eye];
+                        views[eye].subImage.swapchain = state.chains[eye];
+                        views[eye].subImage.imageRect.extent = {static_cast<int32_t>(state.width), static_cast<int32_t>(state.height)};
+                    }
+                    projectionLayer.space = state.localSpace;
+                    projectionLayer.viewCount = 2;
+                    projectionLayer.views = views.data();
+                    projectionHeader = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projectionLayer);
+                    ++state.projected;
+                    projectedTotal.fetch_add(1, std::memory_order_relaxed);
+                } else if (copied) ++state.fallback;
+            }
+            if (projectionHeader) ++state.projectedStreak;
+            else if (copied && state.anchorScreen) {
+                if (!state.anchored || state.projectedStreak > 45) {
+                    XrView v[2]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+                    if (LocateAhead(0, v)) {
+                        const XrQuaternionf q = v[0].pose.orientation;
+                        const float fx = -(2.f * (q.x * q.z + q.w * q.y)), fz = -(1.f - 2.f * (q.x * q.x + q.y * q.y));
+                        const float len = std::sqrt(fx * fx + fz * fz);
+                        if (len > 1e-3f) {
+                            const float yaw = std::atan2(-fx / len, -fz / len);
+                            state.anchor.orientation = {0.f, std::sin(yaw * 0.5f), 0.f, std::cos(yaw * 0.5f)};
+                            state.anchor.position = {
+                                (v[0].pose.position.x + v[1].pose.position.x) * 0.5f + fx / len * 2.f,
+                                (v[0].pose.position.y + v[1].pose.position.y) * 0.5f,
+                                (v[0].pose.position.z + v[1].pose.position.z) * 0.5f + fz / len * 2.f};
+                            state.anchored = true;
+                            Log("xr-screen: cinema screen anchored at yaw %.1f deg\n", yaw * 57.2958f);
+                        }
+                    }
+                }
+                state.projectedStreak = 0;
+                if (state.anchored) for (auto& ql : quadLayers) { ql.space = state.localSpace; ql.pose = state.anchor; }
+            }
+
+            XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
+            end.displayTime = frame.predictedDisplayTime;
+            end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+            end.layerCount = copied ? 2u : 0u;
+            end.layers = copied ? quadHeaders.data() : nullptr;
+            if (projectionHeader) { end.layerCount = 1; end.layers = &projectionHeader; }
+
+            std::array<XrCompositionLayerQuad, 3> extra{};
+            std::array<const XrCompositionLayerBaseHeader*, 8> all{};
+            if (xrlaser::Enabled()) {
+                const bool screenShown = copied && !projectionHeader && state.anchored;
+                const int room = static_cast<int>(state.maxLayers > end.layerCount ? state.maxLayers - end.layerCount : 0);
+                const int n = xrlaser::Frame(xrCtx, state.localSpace, frame.predictedDisplayTime, screenShown, state.anchor,
+                    quadLayers[0].size.width, quadLayers[0].size.height, extra.data(), room < 3 ? room : 3);
+                if (n > 0) {
+                    for (uint32_t i = 0; i < end.layerCount; ++i) all[i] = end.layers[i];
+                    for (int i = 0; i < n; ++i) all[end.layerCount + i] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&extra[i]);
+                    end.layerCount += static_cast<uint32_t>(n); end.layers = all.data();
+                }
+            }
+            XrCompositionLayerQuad vignetteLayer{XR_TYPE_COMPOSITION_LAYER_QUAD};
+            if (end.layerCount < state.maxLayers && end.layerCount < all.size() &&
+                xrvignette::Frame(xrCtx, state.viewSpace, projectionHeader != nullptr, &vignetteLayer)) {
+                if (end.layers != all.data()) { for (uint32_t i = 0; i < end.layerCount; ++i) all[i] = end.layers[i]; end.layers = all.data(); }
+                all[end.layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&vignetteLayer);
+            }
+            XrCompositionLayerQuad hudLayer{XR_TYPE_COMPOSITION_LAYER_QUAD};
+            if (xrhud::Ready() && end.layerCount < state.maxLayers && end.layerCount < all.size() &&
+                xrhud::Frame(xrCtx, state.viewSpace, projectionHeader != nullptr, &hudLayer)) {
+                if (end.layers != all.data()) { for (uint32_t i = 0; i < end.layerCount; ++i) all[i] = end.layers[i]; end.layers = all.data(); }
+                all[end.layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&hudLayer);
+            }
+            XrCompositionLayerQuad iconLayer{XR_TYPE_COMPOSITION_LAYER_QUAD};
+            if (xricon::Enabled() && end.layerCount < state.maxLayers && end.layerCount < all.size() &&
+                xricon::Frame(xrCtx, state.viewSpace, projectionHeader != nullptr, &iconLayer)) {
+                if (end.layers != all.data()) { for (uint32_t i = 0; i < end.layerCount; ++i) all[i] = end.layers[i]; end.layers = all.data(); }
+                all[end.layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&iconLayer);
+            }
+
+            if (copied) xrCtx->Flush();
+            QueryPerformanceCounter(&t3);
+            const XrResult ended = state.EndFrame(state.session, &end);
+            QueryPerformanceCounter(&t4);
+            const bool endOk = XR_SUCCEEDED(ended);
+            if (!endOk) automatic.errors.fetch_add(1, std::memory_order_relaxed);
+            automatic.layers = {};
+            if (endOk && copied) {
+                automatic.layers.valid = true;
+                automatic.layers.projection = projectionHeader != nullptr;
+                if (automatic.layers.projection) automatic.native.fetch_add(1, std::memory_order_relaxed);
+                automatic.layers.space = projectionLayer.space;
+                automatic.layers.views = views;
+                automatic.layers.nativeViews = views;
+                for (uint32_t i = 0; i < end.layerCount && automatic.layers.quadCount < automatic.layers.quads.size(); ++i) {
+                    const auto* layer = end.layers[i];
+                    if (layer->type == XR_TYPE_COMPOSITION_LAYER_QUAD)
+                        automatic.layers.quads[automatic.layers.quadCount++] = *reinterpret_cast<const XrCompositionLayerQuad*>(layer);
+                }
+            }
+            automatic.lastNativeSerial = sl.serial;
+            automatic.lastNativeDisplay = frame.predictedDisplayTime;
+            automatic.consecutiveGaps = 0;
+
+            AcquireSRWLockExclusive(&automatic.timingLock);
+            automatic.waitMsSum += msBetween(t0, t1);
+            automatic.beginMsSum += msBetween(t1, t2);
+            automatic.workMsSum += msBetween(t2, t3);
+            automatic.endMsSum += msBetween(t3, t4);
+            ++automatic.timingN;
+            if (endOk && copied && projectionHeader) {
+                if (sl.entryTime && frame.predictedDisplayTime > sl.entryTime) {
+                    const double ms = (frame.predictedDisplayTime - sl.entryTime) / 1e6;
+                    automatic.pLatSum += ms; ++automatic.pLatN;
+                    if (ms > automatic.pLatMax) automatic.pLatMax = ms;
+                }
+                const XrTime p = frame.predictedDisplayPeriod;
+                if (automatic.pLastNewDisplay && p > 0 && frame.predictedDisplayTime - automatic.pLastNewDisplay < p * 30) {
+                    const long long gap = (frame.predictedDisplayTime - automatic.pLastNewDisplay + p / 2) / p;
+                    ++automatic.pGapHist[gap <= 1 ? 0 : gap == 2 ? 1 : gap == 3 ? 2 : 3];
+                }
+                automatic.pLastNewDisplay = frame.predictedDisplayTime;
+                LARGE_INTEGER nowWall{}; QueryPerformanceCounter(&nowWall);
+                if (automatic.pLastNewWall.QuadPart) {
+                    const double ms = (nowWall.QuadPart - automatic.pLastNewWall.QuadPart) * 1000.0 / freq.QuadPart;
+                    if (ms < 1000.0) ++automatic.pWallHist[ms < 16.7 ? 0 : ms < 27.8 ? 1 : ms < 38.9 ? 2 : 3];
+                }
+                automatic.pLastNewWall = nowWall;
+            }
+            ReleaseSRWLockExclusive(&automatic.timingLock);
+            state.decoupled.FinishReadingSlot(slotIdx);
+        } else {
+            auto layers = automatic.layers;
+            bool generated = false;
+            bool flushedGpu = false;
+            if (layers.valid && layers.projection && automatic.consecutiveGaps < 2 &&
+                xrfg::AutoGapReady(frame.predictedDisplayTime, frame.predictedDisplayPeriod)) {
+                std::array<uint32_t, 2> index{};
+                std::array<bool, 2> waited{};
+                bool ok = true;
+                for (unsigned eye = 0; eye < 2 && ok; ++eye) {
+                    XrSwapchainImageAcquireInfo acq{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+                    if (XR_FAILED(state.AcquireSwapchainImage(state.chains[eye], &acq, &index[eye]))) { ok = false; break; }
+                    XrSwapchainImageWaitInfo iw{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; iw.timeout = 5000000;
+                    waited[eye] = state.WaitSwapchainImage(state.chains[eye], &iw) == XR_SUCCESS;
+                    ok = waited[eye] && index[eye] < state.images[eye].size();
+                }
+                xrfg::Output out{};
+                if (ok) {
+                    ID3D11Texture2D* eyes[2]{state.images[0][index[0]].texture, state.images[1][index[1]].texture};
+                    ok = xrfg::SynthesizeNext(xrCtx, eyes, out, frame.predictedDisplayTime);
+                    flushedGpu = ok;
+                }
+                for (unsigned eye = 0; eye < 2; ++eye) {
+                    if (!waited[eye]) continue;
+                    XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                    if (XR_FAILED(state.ReleaseSwapchainImage(state.chains[eye], &rel))) ok = false;
+                }
+                if (ok) {
+                    if (out.synthesized) {
+                        for (unsigned eye = 0; eye < 2; ++eye) {
+                            layers.views[eye].pose = out.pose[eye];
+                            layers.views[eye].fov = out.fov[eye];
+                        }
+                        generated = true;
+                    } else {
+                        layers.views = layers.nativeViews;
+                    }
+                    automatic.layers.views = layers.views;
+                } else {
+                    layers.views = layers.nativeViews;
+                }
+            }
+            XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+            projection.space = layers.space; projection.viewCount = 2; projection.views = layers.views.data();
+            std::array<const XrCompositionLayerBaseHeader*, 9> headers{};
+            uint32_t count{};
+            if (layers.valid) {
+                if (layers.projection) headers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection);
+                for (unsigned i = 0; i < layers.quadCount; ++i)
+                    headers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layers.quads[i]);
+            }
+            if (flushedGpu) xrCtx->Flush();
+            XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
+            end.displayTime = frame.predictedDisplayTime;
+            end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+            end.layerCount = count;
+            end.layers = count ? headers.data() : nullptr;
+            QueryPerformanceCounter(&t3);
+            const XrResult ended = state.EndFrame(state.session, &end);
+            QueryPerformanceCounter(&t4);
+            if (XR_FAILED(ended)) {
+                automatic.errors.fetch_add(1, std::memory_order_relaxed);
+                automatic.layers = {};
+            } else if (layers.valid && layers.projection) {
+                if (generated) automatic.generated.fetch_add(1, std::memory_order_relaxed);
+                else automatic.repeated.fetch_add(1, std::memory_order_relaxed);
+                ++automatic.consecutiveGaps;
+            }
+            AcquireSRWLockExclusive(&automatic.timingLock);
+            automatic.waitMsSum += msBetween(t0, t1);
+            automatic.beginMsSum += msBetween(t1, t2);
+            automatic.workMsSum += msBetween(t2, t3);
+            automatic.endMsSum += msBetween(t3, t4);
+            ++automatic.timingN;
+            ReleaseSRWLockExclusive(&automatic.timingLock);
+        }
+    }
+    return 0;
+}
+
+bool StartAutoPresentation(ID3D11DeviceContext* context)
+{
+    if (automatic.active) return true;
+    if (automatic.unavailable || !context || !state.qpcToTime || !xrfg::Compiled()) return false;
+    if (state.decoupled.active && !state.upscale && state.decoupled.EnsureRing(state.width, state.height)) {
+        if (eyedepth::MotionForFrameGen()) (void)state.decoupled.EnsureMotionRing(state.width, state.height);
+        automatic.stop.store(false, std::memory_order_release);
+        automatic.layers = {};
+        automatic.lastNativeSerial = 0;
+        automatic.lastNativeDisplay = 0;
+        automatic.consecutiveGaps = 0;
+        automatic.thread = CreateThread(nullptr, 0, &DecoupledPresenterThread, nullptr, 0, nullptr);
+        if (automatic.thread) {
+            SetThreadPriority(automatic.thread, THREAD_PRIORITY_HIGHEST);
+            automatic.decoupledMode = true;
+            automatic.active = true;
+            Log("xr-auto: decoupled 90 Hz high-priority presenter enabled (gpuPriority=%d)\n", state.decoupled.gpuPriority);
+            return true;
+        }
+    }
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    context->GetDevice(device.GetAddressOf());
+    if (!device || (device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED)) {
+        automatic.unavailable=true;
+        return false;
+    }
+    if ((state.device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) ||
+        FAILED(context->QueryInterface(IID_PPV_ARGS(&automatic.protection)))) {
+        automatic.unavailable=true;
+        Log("xr-auto: the D3D11 context cannot be shared; using native frames\n");
+        return false;
+    }
+    automatic.decoupledMode=false;
+    automatic.context=context;
+    context->QueryInterface(IID_PPV_ARGS(&automatic.context1));
+    ComPtr<ID3D11Device1> dev1;
+    if (automatic.context1 && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dev1))) && dev1) {
+        const D3D_FEATURE_LEVEL fl = device->GetFeatureLevel();
+        dev1->CreateDeviceContextState(0, &fl, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device), nullptr, &automatic.ctxState);
+    }
+    automatic.priorProtection=automatic.protection->SetMultithreadProtected(TRUE)!=FALSE;
+    automatic.active=automatic.waits.Start(state.session, state.WaitFrame, state.instance, state.qpcToTime, &RenderAutoGap);
+    if (!automatic.active) {
+        automatic.protection->SetMultithreadProtected(automatic.priorProtection);
+        automatic.protection.Reset();
+        automatic.context.Reset();
+        automatic.unavailable=true;
+        Log("xr-auto: display worker creation failed; using native frames\n");
+    } else Log("xr-auto: native-first display slots enabled\n");
+    return automatic.active;
+}
+
+void ReportPeriodic(bool autoActive, bool autoMode)
+{
+    const DWORD now=GetTickCount();
+    if (!state.lastReport) state.lastReport=now;
+    if (now-state.lastReport<10000) return;
+    float hz{}; if (state.getRate) state.getRate(state.session,&hz);
+    Log("xr-screen: submitted=%u skipped=%u inMs=%lu applicationSubmitFps=%.2f displayHz=%.1f endTick=%llu\n",
+        state.submitted,state.skipped,now-state.lastReport,state.submitted*1000.0/(now-state.lastReport),hz,GetTickCount64());
+    Log("xr-screen: noEyes otherShader=%u notBackBuffer=%u noInput=%u inputLayout=%u aliased=%u compositor=%p relearned=%u offBackAccepted=%u\n",
+        state.emptyWhy[0],state.emptyWhy[1],state.emptyWhy[2],state.emptyWhy[3],state.emptyWhy[4],
+        static_cast<void*>(state.compositor.Get()),state.relearned,state.offBackAccepted);
+    state.offBackAccepted=0;
+    for (auto& n:state.emptyWhy) n=0;
+    const double n=state.stepFrames?state.stepFrames:1;
+    Log("xr-timing: frames=%u meanMs/maxMs waitFrame=%.2f/%.2f beginFrame=%.2f/%.2f acquireWaitImages=%.2f/%.2f copyRelease=%.2f/%.2f endFrame=%.2f/%.2f gameBetweenSubmits=%.2f/%.2f intervals>12.5ms=%u >20ms=%u\n",
+        state.stepFrames,state.stepSum[0]/n,state.stepMax[0],state.stepSum[1]/n,state.stepMax[1],state.stepSum[2]/n,state.stepMax[2],
+        state.stepSum[3]/n,state.stepMax[3],state.stepSum[4]/n,state.stepMax[4],state.stepSum[5]/n,state.stepMax[5],state.late12,state.late20);
+    state.late12=state.late20=0;
+    if (state.projection) { Log("xr-projection: projected=%u fallbackHeadLocked=%u\n",state.projected.exchange(0),state.fallback.exchange(0)); }
+    Log("xr-frame: projection=%u screenStereoScene=%u screenFlat2d=%u noEyes=%u monoFlat=%u cutscene=%d\n",state.classFrames[0],state.classFrames[1],
+        state.classFrames[2],state.classFrames[3],state.monoFrames,vrcam::CutsceneActive()?1:0);
+    for (auto& count:state.classFrames) count=0;
+    state.monoFrames=0;
+    unsigned gapHist[4]{}, wallHist[4]{};
+    double latSum{}, latMax{}; unsigned latN{};
+    if (automatic.decoupledMode) {
+        AcquireSRWLockExclusive(&automatic.timingLock);
+        for (int i=0;i<4;++i) { gapHist[i]=automatic.pGapHist[i]; automatic.pGapHist[i]=0; wallHist[i]=automatic.pWallHist[i]; automatic.pWallHist[i]=0; }
+        latSum=automatic.pLatSum; latMax=automatic.pLatMax; latN=automatic.pLatN;
+        automatic.pLatSum=automatic.pLatMax=0; automatic.pLatN=0;
+        ReleaseSRWLockExclusive(&automatic.timingLock);
+    } else {
+        for (int i=0;i<4;++i) { gapHist[i]=state.gapHist[i]; state.gapHist[i]=0; wallHist[i]=state.wallHist[i]; state.wallHist[i]=0; }
+        latSum=state.latSum; latMax=state.latMax; latN=state.latN;
+        state.latSum=state.latMax=0; state.latN=0;
+    }
+    Log("xr-pace: %s new-image display gaps 1=%u 2=%u 3=%u 4+=%u periods, wall ~11/22/33/44+ ms %u/%u/%u/%u; repeats=%u repeatFails=%u\n",
+        state.halfRate?"Quality (half rate)":"Performance (full rate)",gapHist[0],gapHist[1],gapHist[2],gapHist[3],
+        wallHist[0],wallHist[1],wallHist[2],wallHist[3],state.repeats,state.repeatFails);
+    Log("xr-pace: new image present->display mean/max %.1f/%.1f ms (n=%u)%s; Quality second period: %s, synthesized-first frames=%u extrapolated-second frames=%u nativeFails=%u\n",
+        latN?latSum/latN:0.0,latMax,latN,state.qpcToTime?"":" (no XR_KHR_win32_convert_performance_counter_time)",
+        !state.halfRate?"n/a":!xrfg::Wanted()?"repeat":vrsettings::FrameGen()==2?"extrapolated (XrFrameGen=2)":"synthesized (XrFrameGen=1)",
+        state.fgShown,state.fgExtrapShown,state.fgNativeFails);
+    state.fgShown=state.fgExtrapShown=state.fgNativeFails=0;
+    vrsettings::SetSynthPacing((state.halfRate || state.cad3) && xrfg::Wanted());
+    if (state.paceSkip) { --state.paceSkip; state.paceN=0; state.paceWallMs=0; }
+    if (!autoMode && state.paceGuard && state.livePace && !state.halfRate && !state.autoHalf && state.paceN>=200 && state.paceWallMs>0) {
+        const double newRate=state.paceN*1000.0/state.paceWallMs, displayHz=1000.0/state.pacePeriodMs, deficit=1.0-newRate/displayHz;
+        if (state.cad3) {
+            const double want=displayHz*2.0/3.0;
+            state.cad3Slow=newRate<want*0.9?state.cad3Slow+1:0;
+            if (state.cad3Slow>=2) {
+                state.autoCad3=false; state.autoHalf=true;
+                Log("xr-pace: pace guard: %.1f new images/s in the two-thirds cadence (wants %.1f) -> half rate for this session (E081)\n",newRate,want);
+            }
+        } else if (deficit>0.20 || (deficit>0.12 && state.paceSlow>=1)) {
+            const bool twoThirds=state.pace3 && deficit<0.32 && xrfg::Wanted() && !state.upscale;
+            if (twoThirds) state.autoCad3=true; else state.autoHalf=true;
+            Log("xr-pace: pace guard: %.1f new images/s at %.1f Hz (%.0f %% short) at the full rate -> %s for this session (XrPaceGuard, E080/E081)\n",
+                newRate,displayHz,deficit*100.0,twoThirds?"two-thirds cadence (60 + 30 at 90 Hz)":"half rate");
+        }
+        if (!state.cad3) state.paceSlow=deficit>0.12?state.paceSlow+1:0;
+    }
+    if (state.cad3) {
+        Log("xr-pace: two-thirds cadence: engine frames A=%u B=%u (S shown %u, fallback %u)\n",state.cad3Shown[0],state.cad3Shown[1]+state.cad3Shown[2],state.cad3Shown[1],state.cad3Shown[2]);
+        for (auto& c:state.cad3Shown) c=0;
+    }
+    state.paceN=0; state.paceWallMs=0;
+    if (autoActive) {
+        const unsigned curNative = automatic.native.load(std::memory_order_relaxed);
+        const unsigned curGenerated = automatic.generated.load(std::memory_order_relaxed);
+        const unsigned curRepeated = automatic.repeated.load(std::memory_order_relaxed);
+        const unsigned curErrors = automatic.errors.load(std::memory_order_relaxed);
+        const unsigned dn = curNative - automatic.prevNative;
+        const unsigned dg = curGenerated - automatic.prevGenerated;
+        const unsigned dr = curRepeated - automatic.prevRepeated;
+        automatic.prevNative = curNative;
+        automatic.prevGenerated = curGenerated;
+        automatic.prevRepeated = curRepeated;
+        double wMs{}, bMs{}, wkMs{}, eMs{}; unsigned tN{};
+        if (automatic.decoupledMode) {
+            AcquireSRWLockExclusive(&automatic.timingLock);
+            tN = automatic.timingN;
+            if (tN) {
+                wMs = automatic.waitMsSum / tN; bMs = automatic.beginMsSum / tN;
+                wkMs = automatic.workMsSum / tN; eMs = automatic.endMsSum / tN;
+            }
+            automatic.waitMsSum = automatic.beginMsSum = automatic.workMsSum = automatic.endMsSum = 0;
+            automatic.timingN = 0;
+            ReleaseSRWLockExclusive(&automatic.timingLock);
+        }
+        const double sec = (now - state.lastReport) > 0 ? (now - state.lastReport) / 1000.0 : 10.0;
+        Log("xr-auto: 10s native=%u generated=%u repeated=%u (total=%.1f/s) | session native=%u generated=%u repeated=%u errors=%u | decoupled=%d gpuPriority=%d | presenterMs wait=%.2f begin=%.2f work=%.2f end=%.2f\n",
+            dn, dg, dr, static_cast<double>(dn + dg + dr) / sec,
+            curNative, curGenerated, curRepeated, curErrors,
+            automatic.decoupledMode ? 1 : 0, state.decoupled.active ? state.decoupled.gpuPriority : 0,
+            wMs, bMs, wkMs, eMs);
+    }
+    xrfg::Report();
+    xrdlss::Report();
+    eyedepth::Report();
+    state.repeats=state.repeatFails=0;
+    if (state.captureAsync) { unsigned st{}, wr{}, dr{}; gfx::StereoCaptureCounts(st,wr,dr); Log("xr-capture: async pairs started=%u read=%u dropped=%u (max %u, every %lu ms)\n",st,wr,dr,state.captureMax,state.captureMs); }
+    if (state.captureMs) {
+        Log("xr-eyecompare: same/differ/uniform projection=%u/%u/%u screenStereoScene=%u/%u/%u screenFlat2d=%u/%u/%u\n",
+            state.cmpSame[0],state.cmpDiff[0],state.cmpUniform[0],state.cmpSame[1],state.cmpDiff[1],state.cmpUniform[1],
+            state.cmpSame[2],state.cmpDiff[2],state.cmpUniform[2]);
+        for (int k=0;k<4;++k) state.cmpSame[k]=state.cmpDiff[k]=state.cmpUniform[k]=0;
+    }
+    for (int i=0;i<6;++i) state.stepSum[i]=state.stepMax[i]=0;
+    state.stepFrames=0;
+    state.submitted=state.skipped=0; state.lastReport=now;
+}
+
 void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& sources)
 {
     if (!Events() || !state.running) return;
+    const bool autoMode=vrsettings::FrameGen()==3;
+    if (!autoMode) StopAutoPresentation();
+    const bool autoActive=autoMode && StartAutoPresentation(context);
+    const bool autoDecoupled=autoActive && automatic.decoupledMode;
     {   // E069 (L4 play7): the panel's Quality choice switches the pacing at once. The session had started at a fixed 140 %
         // (full rate) and the user chose Quality in the panel; the pacing waited for a restart that never came, so the
         // whole session ran 3744x3824 at 90 Hz (GPU 17 ms, new images 69 % one / 30 % two periods = the uneven fps in
         // fpsVR) and frame generation never ran. The eye size still changes only at the next start (E059).
         const int scale=vrsettings::RenderScalePercent();
         if (scale!=state.paceScale) { state.paceScale=scale; state.autoHalf=false; state.autoCad3=false; state.paceSlow=0; state.cad3Slow=0; }   // E080: a new choice starts over
-        const bool want=state.livePace ? (scale==vrsettings::RenderScaleQuality || state.autoHalf) : state.halfRate;
+        const bool want=!autoMode && (state.livePace ? (scale==vrsettings::RenderScaleQuality || state.autoHalf) : state.initialHalfRate);
         if (want!=state.halfRate) {
             state.halfRate=want; state.paceSkip=1; state.paceN=0; state.paceWallMs=0;   // E082: the window of a change mixes two cadences
             Log("xr-pace: pacing switched live to %s (%s; eye size %ux%u stays until the next start)\n",
                 want?"Quality (half rate)":"Performance (full rate)",state.autoHalf?"pace guard, E080":"VR panel",state.width,state.height);
         }
         // E081: two-thirds cadence while the guard chose it (never together with the half rate or the upscaler).
-        const bool want3=state.livePace && (state.autoCad3 || state.forceCad3) && !state.halfRate && !state.upscale && xrfg::Wanted();
+        const bool want3=!autoMode && state.livePace && (state.autoCad3 || state.forceCad3) && !state.halfRate && !state.upscale && xrfg::Wanted();
         if (want3!=state.cad3) {
             state.cad3=want3; state.cadPhase=0; state.heldValid=false; state.paceSkip=1; state.paceN=0; state.paceWallMs=0;
             Log("xr-pace: two-thirds cadence %s (2 engine frames + 1 synthesized per 3 display periods, E081)\n",want3?"on":"off");
@@ -504,15 +1221,29 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
     XrTime entryTime{};   // E066: XrTime of this Present (latency to the display of the new image)
     if (state.qpcToTime && XR_FAILED(state.qpcToTime(state.instance,&mark,&entryTime))) entryTime=0;
     XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO}; XrFrameState frame{XR_TYPE_FRAME_STATE};
-    if (!Ok(state.WaitFrame(state.session,&wait,&frame),"wait frame")) return;
-    state.period.store(frame.predictedDisplayPeriod);
-    state.lastDisplay.store(frame.predictedDisplayTime);
+    if (!autoDecoupled) {
+        if (autoActive && !automatic.waits.Take(frame)) {
+            StopAutoPresentation();
+            automatic.unavailable=true;
+            return;
+        }
+    } else {
+        frame.predictedDisplayPeriod = state.period.load();
+        frame.predictedDisplayTime = state.lastDisplay.load();
+        frame.shouldRender = XR_TRUE;
+    }
+    struct NativeTicket { bool owned; ~NativeTicket() { if (owned) automatic.waits.Complete(); } } nativeTicket{autoActive && !autoDecoupled};
+    if (!autoActive && !Ok(state.WaitFrame(state.session,&wait,&frame),"wait frame")) return;
+    if (!autoDecoupled) {
+        state.period.store(frame.predictedDisplayPeriod);
+        state.lastDisplay.store(frame.predictedDisplayTime);
+    }
     if (state.pad) xrinput::Sync();
     if (state.pad && fovea::GazeWanted()) {   // D027: gaze for eye-tracked foveation (VIEW space, this frame's display time)
         float gazeDir[3]{};
         bool gazeOk = false;
         if (!fovea::SimGaze(gazeDir, gazeOk))   // E073 lab: FoveationSimGaze=1 replaces the tracker
-            gazeOk = xrinput::LocateGaze(state.viewSpace, frame.predictedDisplayTime, gazeDir);
+            gazeOk = frame.predictedDisplayTime ? xrinput::LocateGaze(state.viewSpace, frame.predictedDisplayTime, gazeDir) : false;
         fovea::SetGaze(gazeDir, gazeOk);
         state.gazeOk=gazeOk; std::memcpy(state.gaze,gazeDir,sizeof state.gaze);   // E066 frame-generation foveation
     } else state.gazeOk=false;
@@ -521,12 +1252,14 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         recentredNow=true;
         // E031: L3+R3 recentres the head-tracked view (vr_camera, like F8) and re-anchors the cinema screen ahead.
         if (state.projection) vrcam::RequestRecentre();
-        state.anchored=false;
+        if (!autoDecoupled) state.anchored=false;
         Log("xr-screen: recentre (L3+R3): view origin reset, cinema screen re-anchors when next shown\n");
     }
     step(0);
-    XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};
-    if (!Ok(state.BeginFrame(state.session,&begin),"begin frame")) return;
+    if (!autoDecoupled) {
+        XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};
+        if (!Ok(state.BeginFrame(state.session,&begin),"begin frame")) return;
+    }
     step(1);
     gpuprof::Stamp(context,gpuprof::AfterWait);
     // Phase 3: the pose/FOV each eye was rendered with (vr_camera matched them); E041 frame class.
@@ -541,18 +1274,36 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
     std::array<uint32_t,2> index{};
     std::array<bool,2> acquired{}, waited{};
     bool copied=frame.shouldRender!=XR_FALSE && sources[0] && sources[1];
-    for (unsigned eye=0;eye<2 && copied;++eye) {
-        XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-        acquired[eye]=Ok(state.AcquireSwapchainImage(state.chains[eye],&acquire,&index[eye]),"acquire image");
-        if (!acquired[eye]) { copied=false; break; }
-        XrSwapchainImageWaitInfo imageWait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; imageWait.timeout=XR_INFINITE_DURATION;
-        waited[eye]=Ok(state.WaitSwapchainImage(state.chains[eye],&imageWait),"wait image");
-        copied=waited[eye];
+    int decoupledSlot = -1;
+    if (autoDecoupled) {
+        if (copied) {
+            decoupledSlot = state.decoupled.AcquireWriteSlot();
+            if (decoupledSlot < 0) copied = false;
+        }
+    } else {
+        for (unsigned eye=0;eye<2 && copied;++eye) {
+            XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+            acquired[eye]=Ok(state.AcquireSwapchainImage(state.chains[eye],&acquire,&index[eye]),"acquire image");
+            if (!acquired[eye]) { copied=false; break; }
+            XrSwapchainImageWaitInfo imageWait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; imageWait.timeout=XR_INFINITE_DURATION;
+            waited[eye]=Ok(state.WaitSwapchainImage(state.chains[eye],&imageWait),"wait image");
+            copied=waited[eye];
+        }
     }
     step(2);
     // E073: with the upscaler the copy/AA pass writes render-size images; txfg upscales them into the swapchain below.
     ID3D11Texture2D* dst[2]{};
-    for (unsigned eye=0;eye<2 && copied;++eye) dst[eye]=state.upscale?state.ups[eye].Get():state.images[eye][index[eye]].texture;
+    for (unsigned eye=0;eye<2 && copied;++eye) {
+        if (autoDecoupled) dst[eye]=state.decoupled.ring[decoupledSlot].gameTex[eye].Get();
+        else if (state.decoupled.active && !state.upscale) dst[eye]=state.decoupled.ring[0].gameTex[eye].Get();
+        else dst[eye]=state.upscale?state.ups[eye].Get():state.images[eye][index[eye]].texture;
+    }
+    // E086: DLAA consumer flag for eye_depth (live-switchable via VR panel).
+    const bool dlaaSelected = vrsettings::AntiAliasing() == 3 && xrdlss::Available();
+    eyedepth::SetDlssConsumer(dlaaSelected);
+    bool sharedMotionTried = false, sharedMotionOk = false;
+    ID3D11Texture2D* sharedMv[2]{};
+    ID3D11Texture2D* sharedNr[2]{};
     if (copied) {
         fovea::DrawGazeMarker(context,sources[0],sources[1]);   // D027 check aid (FoveationGazeMarker=1)
         // E057: with FXAA on, the pair copy was overwritten by the FXAA pass (0.085 ms GPU at 2672x2728, L2 e57-base2):
@@ -565,26 +1316,88 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
         // class 1 outside a cutscene (transition frames). A cutscene keeps the engine's own stereo pair (E041).
         const bool monoScreen=state.flatMono && (cls==2 || (cls==1 && !vrcam::CutsceneActive()));
         if (!copied) Log("xr-screen: pair copy rejected; submitting no layers\n");
-        else if (vrsettings::AntiAliasing() >= 1) {   // E052: FXAA over the copied eyes (falls back to the plain copy)
-            // E063: VrAntiAliasing=2 adds temporal accumulation on projection frames (both eyes rendered with known views);
-            // any other frame (menu, cinema screen, unmatched eye) restarts the histories.
+        else if (vrsettings::AntiAliasing() >= 1) {   // E052/E063/E086: FXAA / TAA / NVIDIA NGX DLAA
             float rot[2][9]{}, pos[2][3]{}; bool rotOk[2]{};
-            const bool temporal=vrsettings::AntiAliasing()==2 && cls==0 && vrcam::RenderedWorldRotation(rot,rotOk,pos);
-            if (!temporal) eyeaa::ResetTemporal();
-            for (unsigned eye=0;eye<2;++eye) {
-                // B001: the mono rule below never ran with anti-aliasing on (this branch comes first); same rule here.
-                if (eye==1 && monoScreen) { context->CopyResource(dst[1],dst[0]); ++state.monoFrames; break; }
-                bool done=false;
-                if (temporal) {
-                    eyeaa::TemporalView v;
-                    v.tan[0]=std::tan(renderedFov[eye].angleLeft); v.tan[1]=std::tan(renderedFov[eye].angleRight);
-                    v.tan[2]=std::tan(renderedFov[eye].angleUp); v.tan[3]=std::tan(renderedFov[eye].angleDown);
-                    std::memcpy(v.rot,rot[eye],sizeof v.rot);
-                    std::memcpy(v.pos,pos[eye],sizeof v.pos); v.havePos=true;
-                    done=eyeaa::ApplyTemporal(context,sources[eye],dst[eye],static_cast<int>(eye),v);
+            const bool haveRot = cls == 0 && !monoScreen && vrcam::RenderedWorldRotation(rot, rotOk, pos);
+            bool dlaaDone = false;
+            if (dlaaSelected && haveRot && renderedOk[0] && renderedOk[1]) {
+                // E086: build per-eye depth + camera motion vectors ONCE and share with both DLAA and txfg.
+                float clipNear{}, clipFar{};
+                if (vrcam::RenderedClip(clipNear, clipFar)) {
+                    D3D11_TEXTURE2D_DESC sd{}; sources[0]->GetDesc(&sd);
+                    sharedMotionTried = true;
+                    if (eyedepth::TakeFrame(context, sd.Width, sd.Height)) {
+                        eyedepth::Camera curCam[2]{};
+                        for (int e = 0; e < 2; ++e) {
+                            std::memcpy(curCam[e].rot, rot[e], sizeof curCam[e].rot);
+                            std::memcpy(curCam[e].pos, pos[e], sizeof curCam[e].pos);
+                            curCam[e].tan[0] = std::tan(renderedFov[e].angleLeft); curCam[e].tan[1] = std::tan(renderedFov[e].angleRight);
+                            curCam[e].tan[2] = std::tan(renderedFov[e].angleUp);   curCam[e].tan[3] = std::tan(renderedFov[e].angleDown);
+                        }
+                        bool dlssReset = recentredNow || state.noSceneStreak > 0 || !state.havePrevDlssCam;
+                        if (!dlssReset) {
+                            const float dx = curCam[0].pos[0] - state.prevDlssCam[0].pos[0];
+                            const float dy = curCam[0].pos[1] - state.prevDlssCam[0].pos[1];
+                            const float dz = curCam[0].pos[2] - state.prevDlssCam[0].pos[2];
+                            float tr = 0.0f;
+                            for (int i = 0; i < 9; ++i) tr += state.prevDlssCam[0].rot[i] * curCam[0].rot[i];
+                            const float c = (tr - 1.0f) * 0.5f;
+                            const float deg = std::acos(c > 1.0f ? 1.0f : c < -1.0f ? -1.0f : c) * 57.29578f;
+                            if (dx * dx + dy * dy + dz * dz > 0.25f || deg > 25.0f) dlssReset = true;
+                        }
+                        ID3D11Texture2D* dep[2]{eyedepth::Depth(0), eyedepth::Depth(1)};
+                        sharedMotionOk = eyedepth::Build(context, dep, clipFar, curCam,
+                                                         dlssReset ? curCam : state.prevDlssCam, sharedMv, sharedNr);
+                        std::memcpy(state.prevDlssCam, curCam, sizeof curCam);
+                        state.havePrevDlssCam = true;
+                        if (sharedMotionOk) {
+                            xrdlss::EvalInput di{};
+                            di.color[0] = sources[0]; di.color[1] = sources[1];
+                            di.depth[0] = sharedNr[0]; di.depth[1] = sharedNr[1];
+                            di.motion[0] = sharedMv[0]; di.motion[1] = sharedMv[1];
+                            vrcam::RenderedJitter(di.jitterX, di.jitterY);
+                            const float dtMs = state.prevDlssTime > 0 && frame.predictedDisplayTime > state.prevDlssTime
+                                                   ? static_cast<float>(frame.predictedDisplayTime - state.prevDlssTime) * 1e-6f
+                                                   : (frame.predictedDisplayPeriod > 0 ? static_cast<float>(frame.predictedDisplayPeriod) * 1e-6f : 11.111f);
+                            di.deltaMs = dtMs;
+                            di.reset = dlssReset;
+                            const xrdlss::EvalOutput dout = xrdlss::Evaluate(context, di);
+                            if (dout.ok && dout.color[0] && dout.color[1]) {
+                                for (unsigned eye = 0; eye < 2; ++eye) {
+                                    if (!eyeaa::ApplyPostGrade(context, dout.color[eye], dst[eye]))
+                                        context->CopyResource(dst[eye], dout.color[eye]);
+                                }
+                                eyeaa::ResetTemporal();
+                                dlaaDone = true;
+                                state.prevDlssTime = frame.predictedDisplayTime;
+                            }
+                        }
+                    }
                 }
-                if (!done) done=eyeaa::Apply(context,sources[eye],dst[eye]);
-                if (!done && aaWrites) context->CopyResource(dst[eye],sources[eye]);
+            } else {
+                xrdlss::NoteReset();
+                state.havePrevDlssCam = false;
+            }
+            if (!dlaaDone) {
+                // E063: VrAntiAliasing=2 (or DLAA fallback when depth/NGX unavailable) adds temporal accumulation on projection frames;
+                // any other frame (menu, cinema screen, unmatched eye) restarts the histories.
+                const bool temporal = (vrsettings::AntiAliasing() == 2 || vrsettings::AntiAliasing() == 3) && haveRot;
+                if (!temporal) eyeaa::ResetTemporal();
+                for (unsigned eye=0;eye<2;++eye) {
+                    // B001: the mono rule below never ran with anti-aliasing on (this branch comes first); same rule here.
+                    if (eye==1 && monoScreen) { context->CopyResource(dst[1],dst[0]); ++state.monoFrames; break; }
+                    bool done=false;
+                    if (temporal) {
+                        eyeaa::TemporalView v;
+                        v.tan[0]=std::tan(renderedFov[eye].angleLeft); v.tan[1]=std::tan(renderedFov[eye].angleRight);
+                        v.tan[2]=std::tan(renderedFov[eye].angleUp); v.tan[3]=std::tan(renderedFov[eye].angleDown);
+                        std::memcpy(v.rot,rot[eye],sizeof v.rot);
+                        std::memcpy(v.pos,pos[eye],sizeof v.pos); v.havePos=true;
+                        done=eyeaa::ApplyTemporal(context,sources[eye],dst[eye],static_cast<int>(eye),v);
+                    }
+                    if (!done) done=eyeaa::Apply(context,sources[eye],dst[eye]);
+                    if (!done && aaWrites) context->CopyResource(dst[eye],sources[eye]);
+                }
             }
             gpuprof::Stamp(context,gpuprof::AfterAa);
         }
@@ -593,6 +1406,124 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             // left image; it can only fuse at the screen distance, also when the eye textures hold different frames.
             context->CopyResource(dst[1],sources[0]);
             ++state.monoFrames;
+        }
+        if (autoDecoupled && !sharedMotionTried && cls == 0 && !monoScreen && renderedOk[0] && renderedOk[1] &&
+            eyedepth::MotionForFrameGen() && xrfg::Wanted()) {
+            float rot[2][9]{}, pos[2][3]{}; bool rotOk[2]{};
+            float clipNear{}, clipFar{};
+            if (vrcam::RenderedWorldRotation(rot, rotOk, pos) && rotOk[0] && rotOk[1] &&
+                vrcam::RenderedClip(clipNear, clipFar)) {
+                D3D11_TEXTURE2D_DESC sd{}; sources[0]->GetDesc(&sd);
+                sharedMotionTried = true;
+                if (eyedepth::TakeFrame(context, sd.Width, sd.Height)) {
+                    eyedepth::Camera curCam[2]{};
+                    for (int e = 0; e < 2; ++e) {
+                        std::memcpy(curCam[e].rot, rot[e], sizeof curCam[e].rot);
+                        std::memcpy(curCam[e].pos, pos[e], sizeof curCam[e].pos);
+                        curCam[e].tan[0] = std::tan(renderedFov[e].angleLeft); curCam[e].tan[1] = std::tan(renderedFov[e].angleRight);
+                        curCam[e].tan[2] = std::tan(renderedFov[e].angleUp);   curCam[e].tan[3] = std::tan(renderedFov[e].angleDown);
+                    }
+                    bool mvReset = recentredNow || state.noSceneStreak > 0 || !state.havePrevDlssCam;
+                    if (!mvReset) {
+                        const float dx = curCam[0].pos[0] - state.prevDlssCam[0].pos[0];
+                        const float dy = curCam[0].pos[1] - state.prevDlssCam[0].pos[1];
+                        const float dz = curCam[0].pos[2] - state.prevDlssCam[0].pos[2];
+                        float tr = 0.0f;
+                        for (int i = 0; i < 9; ++i) tr += state.prevDlssCam[0].rot[i] * curCam[0].rot[i];
+                        const float c = (tr - 1.0f) * 0.5f;
+                        const float deg = std::acos(c > 1.0f ? 1.0f : c < -1.0f ? -1.0f : c) * 57.29578f;
+                        if (dx * dx + dy * dy + dz * dz > 0.25f || deg > 25.0f) mvReset = true;
+                    }
+                    ID3D11Texture2D* dep[2]{eyedepth::Depth(0), eyedepth::Depth(1)};
+                    sharedMotionOk = eyedepth::Build(context, dep, clipFar, curCam,
+                                                     mvReset ? curCam : state.prevDlssCam, sharedMv, sharedNr);
+                    std::memcpy(state.prevDlssCam, curCam, sizeof curCam);
+                    state.havePrevDlssCam = true;
+                }
+            }
+        }
+    }
+    if (autoDecoupled) {
+        {
+            const bool wideEyes=vrcam::CutsceneWideFrame(), wide2d=promptdraw::TakeWideFrame();
+            if (wideEyes || wide2d) state.wideHold=6; else if (state.wideHold) --state.wideHold;
+        }
+        int slotIdx = decoupledSlot;
+        if (slotIdx < 0) slotIdx = state.decoupled.AcquireWriteSlot();
+        if (slotIdx >= 0) {
+            xrdecoupled::Slot& sl = state.decoupled.ring[slotIdx];
+            sl.cls = cls;
+            sl.projection = state.projection && copied && cls == 0 && renderedOk[0] && renderedOk[1];
+            sl.wideScreen = (cls == 1 || cls == 2) && state.wideHold > 0;
+            sl.recentredNow = recentredNow;
+            sl.sceneStreakReset = state.noSceneStreak > 0;
+            sl.copyOk = copied;
+            sl.entryTime = entryTime;
+            for (unsigned eye = 0; eye < 2; ++eye) {
+                sl.pose[eye] = renderedPose[eye];
+                sl.fov[eye] = renderedFov[eye];
+                sl.renderedOk[eye] = renderedOk[eye];
+            }
+            sl.gazeOk = state.gazeOk;
+            std::memcpy(sl.gaze, state.gaze, sizeof sl.gaze);
+            sl.foveaMode = vrsettings::FoveationMode();
+            sl.haveWorldRot = sl.haveWorldPos = sl.haveCams = false;
+            if (sl.projection) {
+                float wr[2][9]{}; bool wok[2]{}; float wp[2][3]{};
+                if (vrcam::RenderedWorldRotation(wr, wok, wp) && wok[0]) {
+                    sl.haveWorldRot = true; std::memcpy(sl.worldRot, wr[0], sizeof sl.worldRot);
+                    sl.haveWorldPos = true; std::memcpy(sl.worldPos, wp[0], sizeof sl.worldPos);
+                }
+                float clipNear{}, clipFar{};
+                if (wok[0] && wok[1] && vrcam::RenderedClip(clipNear, clipFar)) {
+                    sl.haveCams = true;
+                    std::memcpy(sl.camRot, wr, sizeof sl.camRot);
+                    std::memcpy(sl.camPos, wp, sizeof sl.camPos);
+                    sl.camFar = clipFar;
+                }
+            }
+            sl.motionOk = false;
+            if (copied && sl.projection && sharedMotionOk && sharedMv[0] && sharedMv[1] && sharedNr[0] && sharedNr[1] &&
+                state.decoupled.EnsureMotionRing(state.width, state.height)) {
+                bool ringOk = true;
+                for (unsigned eye = 0; eye < 2; ++eye) {
+                    if (!sl.gameMv[eye] || !sl.gameNr[eye]) { ringOk = false; break; }
+                    context->CopyResource(sl.gameMv[eye].Get(), sharedMv[eye]);
+                    context->CopyResource(sl.gameNr[eye].Get(), sharedNr[eye]);
+                }
+                sl.motionOk = ringOk;
+            }
+            sl.motionTried = sharedMotionTried;
+            const std::uint64_t fval = copied ? state.decoupled.SignalGameAndFlush() : 0;
+            if (copied && !fval) sl.copyOk = false;
+            state.decoupled.PublishSlot(slotIdx, fval);
+            if (sl.copyOk) ++state.submitted; else ++state.skipped;
+        } else {
+            ++state.skipped;
+        }
+        step(4);
+        gpuprof::Stamp(context, gpuprof::AfterSubmit);
+        state.lastSubmitEnd = mark;
+        ReportPeriodic(autoActive, autoMode);
+        return;
+    }
+    ID3D11DeviceContext* xrCtx = (state.decoupled.active && !state.upscale) ? state.decoupled.xrContext.Get() : context;
+    if (copied && state.decoupled.active && !state.upscale) {
+        const std::uint64_t fval = state.decoupled.SignalGameAndFlush();
+        if (fval && state.decoupled.xrCtx4 && state.decoupled.xrFence) {
+            state.decoupled.xrCtx4->Wait(state.decoupled.xrFence.Get(), fval);
+            for (unsigned eye = 0; eye < 2; ++eye) {
+                xrCtx->CopyResource(state.images[eye][index[eye]].texture, state.decoupled.ring[0].xrTex[eye].Get());
+            }
+            if (sharedMotionOk) {
+                for (unsigned eye = 0; eye < 2; ++eye) {
+                    sharedMv[eye] = state.decoupled.OpenSharedOnXr(sharedMv[eye]);
+                    sharedNr[eye] = state.decoupled.OpenSharedOnXr(sharedNr[eye]);
+                    if (!sharedMv[eye] || !sharedNr[eye]) sharedMotionOk = false;
+                }
+            }
+        } else {
+            copied = false;
         }
     }
     // E066 Quality frame generation: period k shows S(N-1, N) with interpolated poses, period k+1 shows N (below).
@@ -623,16 +1554,20 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             if (wok[0] && wok[1] && vrcam::RenderedClip(clipNear,clipFar)) {   // E074: camera motion vectors
                 in.haveCams=true; std::memcpy(in.camRot,wr,sizeof in.camRot); std::memcpy(in.camPos,wp,sizeof in.camPos); in.camFar=clipFar;
             }
+            if (sharedMotionTried) {   // E086: reuse eye_depth motion + depth already built for DLAA
+                in.preBuiltTried=true;
+                if (sharedMotionOk) {
+                    in.preBuiltMotion[0]=sharedMv[0]; in.preBuiltMotion[1]=sharedMv[1];
+                    in.preBuiltDepth[0]=sharedNr[0];  in.preBuiltDepth[1]=sharedNr[1];
+                }
+            }
         }
-        if (state.halfRate && xrfg::Wanted()) fgNext=xrfg::Synthesize(context,in,fgOut);
+        if (autoActive && xrfg::Wanted()) (void)xrfg::Synthesize(xrCtx,in,fgOut);
+        else if (state.halfRate && xrfg::Wanted()) fgNext=xrfg::Synthesize(xrCtx,in,fgOut);
         else if (state.cad3) {
-            // E081: engine frames come alternately two and one display periods apart (A, B, A', B' at 0, 2, 3, 5 ...), because
-            // A takes two periods here and B one. Shown with one constant delay: A | S(A, B) | B | A' | S(A', B') | B' ...
-            //   B (phase 1): this period shows S(A, B) (t = 0.5 of a two-period pair, as in Quality); B itself is kept.
-            //   A (phase 0): this period shows the kept B, the next one A itself (txfg's newest, as in Quality).
             ID3D11Texture2D* cur[2]{in.eye[0],in.eye[1]};
             if (!state.held[0] || !state.held[1]) {
-                Microsoft::WRL::ComPtr<ID3D11Device> dev; context->GetDevice(&dev);
+                Microsoft::WRL::ComPtr<ID3D11Device> dev; xrCtx->GetDevice(&dev);
                 for (unsigned eye=0;eye<2;++eye) {
                     D3D11_TEXTURE2D_DESC d{}; cur[eye]->GetDesc(&d);
                     d.BindFlags=D3D11_BIND_SHADER_RESOURCE; d.MiscFlags=0; d.Usage=D3D11_USAGE_DEFAULT; d.CPUAccessFlags=0;
@@ -641,26 +1576,25 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             }
             const bool haveHeldTex=state.held[0] && state.held[1];
             if (state.cadPhase==1 && haveHeldTex) {
-                for (unsigned eye=0;eye<2;++eye) { context->CopyResource(state.held[eye].Get(),cur[eye]); state.heldPose[eye]=renderedPose[eye]; state.heldFov[eye]=renderedFov[eye]; }
+                for (unsigned eye=0;eye<2;++eye) { xrCtx->CopyResource(state.held[eye].Get(),cur[eye]); state.heldPose[eye]=renderedPose[eye]; state.heldFov[eye]=renderedFov[eye]; }
                 state.heldValid=true;
-                const xrfg::Next n=xrfg::Synthesize(context,in,fgOut,1);
-                // Native = S is in the image (shown with its own poses); None = fallback, the image holds B itself.
+                const xrfg::Next n=xrfg::Synthesize(xrCtx,in,fgOut,1);
                 fgNext=n==xrfg::Next::Native?xrfg::Next::Native:xrfg::Next::None;
                 ++state.cad3Shown[fgNext==xrfg::Next::Native?1:2];
                 cadSingle=true; state.cadPhase=0;
             } else {
-                xrfg::Synthesize(context,in,fgOut,2);   // push A (no synthesis); the image still holds A
+                xrfg::Synthesize(xrCtx,in,fgOut,2);
                 fgOut=xrfg::Output{}; fgOut.eyeWritten=true;
                 if (state.heldValid && haveHeldTex) {
-                    for (unsigned eye=0;eye<2;++eye) { context->CopyResource(cur[eye],state.held[eye].Get()); fgOut.pose[eye]=state.heldPose[eye]; fgOut.fov[eye]=state.heldFov[eye]; }
+                    for (unsigned eye=0;eye<2;++eye) { xrCtx->CopyResource(cur[eye],state.held[eye].Get()); fgOut.pose[eye]=state.heldPose[eye]; fgOut.fov[eye]=state.heldFov[eye]; }
                     fgOut.synthesized=true;
-                    fgNext=xrfg::Next::Native;   // second period: A from txfg's history, with A's poses
-                } else fgNext=xrfg::Next::None;   // nothing kept (first frame, after a menu): A for both periods
+                    fgNext=xrfg::Next::Native;
+                } else fgNext=xrfg::Next::None;
                 state.heldValid=false; ++state.cad3Shown[0];
                 state.cadPhase=haveHeldTex?1:0;
             }
         }
-        else if (!state.upscale) xrfg::TruthStep(context,in);   // E073 lab (XrFrameGenTruth), no-op otherwise
+        else if (!state.upscale) xrfg::TruthStep(xrCtx,in);
         if (state.halfRate && !xrfg::Wanted()) xrfg::NoteRepeat();
     } else if (state.halfRate) xrfg::NoteRepeat();
     if (copied && state.upscale && !fgOut.eyeWritten) {
@@ -751,7 +1685,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
     if (xrlaser::Enabled()) {
         const bool screenShown=copied && !projectionHeader && state.anchored;
         const int room=static_cast<int>(state.maxLayers>end.layerCount?state.maxLayers-end.layerCount:0);
-        const int n=xrlaser::Frame(context,state.localSpace,frame.predictedDisplayTime,screenShown,state.anchor,
+        const int n=xrlaser::Frame(xrCtx,state.localSpace,frame.predictedDisplayTime,screenShown,state.anchor,
                                    layers[0].size.width,layers[0].size.height,extra.data(),room<3?room:3);
         if (n>0) {
             for (uint32_t i=0;i<end.layerCount;++i) all[i]=end.layers[i];
@@ -762,25 +1696,44 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
     // E044: comfort vignette (head-locked, tracked gameplay frames only), under the icon.
     XrCompositionLayerQuad vignetteLayer{XR_TYPE_COMPOSITION_LAYER_QUAD};
     if (end.layerCount<state.maxLayers && end.layerCount<all.size() &&
-        xrvignette::Frame(context,state.viewSpace,projectionHeader!=nullptr,&vignetteLayer)) {
+        xrvignette::Frame(xrCtx,state.viewSpace,projectionHeader!=nullptr,&vignetteLayer)) {
         if (end.layers!=all.data()) { for (uint32_t i=0;i<end.layerCount;++i) all[i]=end.layers[i]; end.layers=all.data(); }
         all[end.layerCount++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&vignetteLayer);
     }
     // E069: the game's text (subtitles) as one head-locked quad, under the icon.
     XrCompositionLayerQuad hudLayer{XR_TYPE_COMPOSITION_LAYER_QUAD};
     if (xrhud::Ready() && end.layerCount<state.maxLayers && end.layerCount<all.size() &&
-        xrhud::Frame(context,state.viewSpace,projectionHeader!=nullptr,&hudLayer)) {
+        xrhud::Frame(xrCtx,state.viewSpace,projectionHeader!=nullptr,&hudLayer)) {
         if (end.layers!=all.data()) { for (uint32_t i=0;i<end.layerCount;++i) all[i]=end.layers[i]; end.layers=all.data(); }
         all[end.layerCount++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&hudLayer);
     }
     // E034: own interaction icon, head-locked, only in tracked gameplay frames.
     XrCompositionLayerQuad iconLayer{XR_TYPE_COMPOSITION_LAYER_QUAD};
     if (xricon::Enabled() && end.layerCount<state.maxLayers && end.layerCount<all.size() &&
-        xricon::Frame(context,state.viewSpace,projectionHeader!=nullptr,&iconLayer)) {
+        xricon::Frame(xrCtx,state.viewSpace,projectionHeader!=nullptr,&iconLayer)) {
         if (end.layers!=all.data()) { for (uint32_t i=0;i<end.layerCount;++i) all[i]=end.layers[i]; end.layers=all.data(); }
         all[end.layerCount++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&iconLayer);
     }
+    if (xrCtx != context && copied) xrCtx->Flush();
     const bool endOk=Ok(state.EndFrame(state.session,&end),"end frame");
+    if (autoActive) {
+        automatic.layers={};
+        if (endOk && copied) {
+            automatic.layers.valid=true;
+            automatic.layers.projection=projectionHeader!=nullptr;
+            if (automatic.layers.projection) automatic.native.fetch_add(1,std::memory_order_relaxed);
+            automatic.layers.space=projectionLayer.space;
+            automatic.layers.views=views;
+            automatic.layers.nativeViews=views;
+            for (uint32_t i=0; i<end.layerCount && automatic.layers.quadCount<automatic.layers.quads.size(); ++i) {
+                const auto* layer=end.layers[i];
+                if (layer->type==XR_TYPE_COMPOSITION_LAYER_QUAD)
+                    automatic.layers.quads[automatic.layers.quadCount++]=*reinterpret_cast<const XrCompositionLayerQuad*>(layer);
+            }
+            if (!projectionHeader) xrfg::NoteRepeat();
+        } else xrfg::NoteRepeat();
+        automatic.waits.SetGapAllowed(endOk && copied && projectionHeader!=nullptr);
+    }
     if (endOk && copied) ++state.submitted; else ++state.skipped;
     if (endOk && copied && projectionHeader && fgNext!=xrfg::Next::Native && entryTime && frame.predictedDisplayTime>entryTime) {   // E066 latency (new image now)
         const double ms=(frame.predictedDisplayTime-entryTime)/1e6; state.latSum+=ms; ++state.latN; if (ms>state.latMax) state.latMax=ms;
@@ -831,7 +1784,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
                 }
                 ID3D11Texture2D* nativeImg[2]{ok2?state.images[0][index2[0]].texture:nullptr,ok2?state.images[1][index2[1]].texture:nullptr};
                 xrfg::Output ext;
-                ok2=ok2 && (native?xrfg::CopyNative(context,nativeImg):xrfg::SynthesizeNext(context,nativeImg,ext,frame2.predictedDisplayTime));
+                ok2=ok2 && (native?xrfg::CopyNative(xrCtx,nativeImg):xrfg::SynthesizeNext(xrCtx,nativeImg,ext,frame2.predictedDisplayTime));
                 for (unsigned eye=0;eye<2;++eye) if (got[eye]) { XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO}; if (!Ok(state.ReleaseSwapchainImage(state.chains[eye],&rel),"release image (native)")) ok2=false; }
                 if (ok2) for (unsigned eye=0;eye<2;++eye) {
                     views[eye].pose=ext.synthesized?ext.pose[eye]:renderedPose[eye]; views[eye].fov=ext.synthesized?ext.fov[eye]:renderedFov[eye];
@@ -842,91 +1795,14 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
                     const double ms=(frame2.predictedDisplayTime-entryTime)/1e6; state.latSum+=ms; ++state.latN; if (ms>state.latMax) state.latMax=ms;
                 }
             }
+            if (xrCtx != context) xrCtx->Flush();
             if (Ok(state.EndFrame(state.session,&end),"end frame (repeat)")) ++state.repeats; else ++state.repeatFails;
         } else ++state.repeatFails;
     }
     step(4);
     gpuprof::Stamp(context,gpuprof::AfterSubmit);
     state.lastSubmitEnd=mark;
-    const DWORD now=GetTickCount();
-    if (!state.lastReport) state.lastReport=now;
-    if (now-state.lastReport>=10000) {
-        float hz{}; if (state.getRate) state.getRate(state.session,&hz);
-        Log("xr-screen: submitted=%u skipped=%u inMs=%lu applicationSubmitFps=%.2f displayHz=%.1f endTick=%llu\n",
-            state.submitted,state.skipped,now-state.lastReport,state.submitted*1000.0/(now-state.lastReport),hz,GetTickCount64());
-        Log("xr-screen: noEyes otherShader=%u notBackBuffer=%u noInput=%u inputLayout=%u aliased=%u compositor=%p relearned=%u offBackAccepted=%u\n",
-            state.emptyWhy[0],state.emptyWhy[1],state.emptyWhy[2],state.emptyWhy[3],state.emptyWhy[4],
-            static_cast<void*>(state.compositor.Get()),state.relearned,state.offBackAccepted);
-        state.offBackAccepted=0;
-        for (auto& n:state.emptyWhy) n=0;
-        const double n=state.stepFrames?state.stepFrames:1;
-        Log("xr-timing: frames=%u meanMs/maxMs waitFrame=%.2f/%.2f beginFrame=%.2f/%.2f acquireWaitImages=%.2f/%.2f copyRelease=%.2f/%.2f endFrame=%.2f/%.2f gameBetweenSubmits=%.2f/%.2f intervals>12.5ms=%u >20ms=%u\n",
-            state.stepFrames,state.stepSum[0]/n,state.stepMax[0],state.stepSum[1]/n,state.stepMax[1],state.stepSum[2]/n,state.stepMax[2],
-            state.stepSum[3]/n,state.stepMax[3],state.stepSum[4]/n,state.stepMax[4],state.stepSum[5]/n,state.stepMax[5],state.late12,state.late20);
-        state.late12=state.late20=0;
-        if (state.projection) { Log("xr-projection: projected=%u fallbackHeadLocked=%u\n",state.projected,state.fallback); state.projected=state.fallback=0; }
-        Log("xr-frame: projection=%u screenStereoScene=%u screenFlat2d=%u noEyes=%u monoFlat=%u cutscene=%d\n",state.classFrames[0],state.classFrames[1],
-            state.classFrames[2],state.classFrames[3],state.monoFrames,vrcam::CutsceneActive()?1:0);
-        for (auto& count:state.classFrames) count=0;
-        state.monoFrames=0;
-        Log("xr-pace: %s new-image display gaps 1=%u 2=%u 3=%u 4+=%u periods, wall ~11/22/33/44+ ms %u/%u/%u/%u; repeats=%u repeatFails=%u\n",
-            state.halfRate?"Quality (half rate)":"Performance (full rate)",state.gapHist[0],state.gapHist[1],state.gapHist[2],state.gapHist[3],
-            state.wallHist[0],state.wallHist[1],state.wallHist[2],state.wallHist[3],state.repeats,state.repeatFails);
-        Log("xr-pace: new image present->display mean/max %.1f/%.1f ms (n=%u)%s; Quality second period: %s, synthesized-first frames=%u extrapolated-second frames=%u nativeFails=%u\n",
-            state.latN?state.latSum/state.latN:0.0,state.latMax,state.latN,state.qpcToTime?"":" (no XR_KHR_win32_convert_performance_counter_time)",
-            !state.halfRate?"n/a":!xrfg::Wanted()?"repeat":vrsettings::FrameGen()==2?"extrapolated (XrFrameGen=2)":"synthesized (XrFrameGen=1)",
-            state.fgShown,state.fgExtrapShown,state.fgNativeFails);
-        state.latSum=state.latMax=0; state.latN=0; state.fgShown=state.fgExtrapShown=state.fgNativeFails=0;
-        // E080 pace guard (owner's L4 log 2026-11-25, tester B002): at a fixed size the GPU needed 13-15 ms per frame, so new
-        // images came one and two display periods apart in turn (449/187, 529/161 per 10 s) - seen as blur on every head or
-        // stick movement. A new-image rate more than 20 % under the display rate in one 10 s gameplay window, or more than 12 % in two in a row,
-        // switch the session to the even half rate (with frame generation when it is on).
-        vrsettings::SetSynthPacing((state.halfRate || state.cad3) && xrfg::Wanted());   // E082: Quality sharpening follows the pacing in effect
-        if (state.paceSkip) { --state.paceSkip; state.paceN=0; state.paceWallMs=0; }
-        if (state.paceGuard && state.livePace && !state.halfRate && !state.autoHalf && state.paceN>=200 && state.paceWallMs>0) {
-            // wall-clock rate of new gameplay images against the display rate (the simulator's display times do not show misses)
-            const double newRate=state.paceN*1000.0/state.paceWallMs, displayHz=1000.0/state.pacePeriodMs, deficit=1.0-newRate/displayHz;
-            if (state.cad3) {
-                // E081: the two-thirds cadence needs two engine frames per three periods; under 90 % of that for two windows -> half rate
-                const double want=displayHz*2.0/3.0;
-                state.cad3Slow=newRate<want*0.9?state.cad3Slow+1:0;
-                if (state.cad3Slow>=2) {
-                    state.autoCad3=false; state.autoHalf=true;
-                    Log("xr-pace: pace guard: %.1f new images/s in the two-thirds cadence (wants %.1f) -> half rate for this session (E081)\n",newRate,want);
-                }
-            } else if (deficit>0.20 || (deficit>0.12 && state.paceSlow>=1)) {
-                // E081: a GPU that still makes 3/4 of the display rate gets 2 engine frames + 1 synthesized per 3 periods; below that
-                // (or without frame generation, or with the upscaler) the half rate.
-                // E082 (owner's L4 log): the full rate measured 63-64 fps (28-30 % short) every time and the 25 % limit always chose
-                // the half rate. Any rate above 2/3 of the display rate (61.2 fps at 90 Hz) tries the cadence; its own check below
-                // falls back when the GPU cannot hold it.
-                const bool twoThirds=state.pace3 && deficit<0.32 && xrfg::Wanted() && !state.upscale;
-                if (twoThirds) state.autoCad3=true; else state.autoHalf=true;
-                Log("xr-pace: pace guard: %.1f new images/s at %.1f Hz (%.0f %% short) at the full rate -> %s for this session (XrPaceGuard, E080/E081)\n",
-                    newRate,displayHz,deficit*100.0,twoThirds?"two-thirds cadence (60 + 30 at 90 Hz)":"half rate");
-            }
-            if (!state.cad3) state.paceSlow=deficit>0.12?state.paceSlow+1:0;
-        }
-        if (state.cad3) {
-            Log("xr-pace: two-thirds cadence: engine frames A=%u B=%u (S shown %u, fallback %u)\n",state.cad3Shown[0],state.cad3Shown[1]+state.cad3Shown[2],state.cad3Shown[1],state.cad3Shown[2]);
-            for (auto& c:state.cad3Shown) c=0;
-        }
-        state.paceN=0; state.paceWallMs=0;
-        xrfg::Report();   // E073: also Performance (upscaler counters); empty windows log nothing
-        for (auto& g:state.gapHist) g=0;
-        for (auto& g:state.wallHist) g=0;
-        state.repeats=state.repeatFails=0;
-        if (state.captureAsync) { unsigned st{}, wr{}, dr{}; gfx::StereoCaptureCounts(st,wr,dr); Log("xr-capture: async pairs started=%u read=%u dropped=%u (max %u, every %lu ms)\n",st,wr,dr,state.captureMax,state.captureMs); }
-        if (state.captureMs) {
-            Log("xr-eyecompare: same/differ/uniform projection=%u/%u/%u screenStereoScene=%u/%u/%u screenFlat2d=%u/%u/%u\n",
-                state.cmpSame[0],state.cmpDiff[0],state.cmpUniform[0],state.cmpSame[1],state.cmpDiff[1],state.cmpUniform[1],
-                state.cmpSame[2],state.cmpDiff[2],state.cmpUniform[2]);
-            for (int k=0;k<4;++k) state.cmpSame[k]=state.cmpDiff[k]=state.cmpUniform[k]=0;
-        }
-        for (int i=0;i<6;++i) state.stepSum[i]=state.stepMax[i]=0;
-        state.stepFrames=0;
-        state.submitted=state.skipped=0; state.lastReport=now;
-    }
+    ReportPeriodic(autoActive, autoMode);
 }
 }
 bool LocateAhead(int frames, XrView out[2])
@@ -968,12 +1844,45 @@ bool RecommendedEyeSize(unsigned& width, unsigned& height)
 void EnableProjection(bool on) { state.projection=on; }
 void EnablePad(bool on) { state.pad=on; }
 void RequestCapture() { captureNow=true; }
+namespace { struct LeftSave { bool on{true}; int mode{1}; int lastEye{-1}; ComPtr<ID3D11Texture2D> src, copy, rsrc; bool fresh{}, rSeen{}, restored{}; unsigned diag{}; unsigned long long presents{}; std::string trace; unsigned long long saved{}, used{}, failed{}, restores{}; } leftSave; }
+void OnEyeStart(int eye) {
+    const int prev=leftSave.lastEye; leftSave.lastEye=eye;
+    if (!leftSave.on || eye!=1 || prev!=0 || !leftSave.src) return;
+    ComPtr<ID3D11Device> dev; leftSave.src->GetDevice(&dev); if (!dev) return;
+    D3D11_TEXTURE2D_DESC d{}; leftSave.src->GetDesc(&d);
+    if (leftSave.copy) { D3D11_TEXTURE2D_DESC c{}; leftSave.copy->GetDesc(&c); if (c.Width!=d.Width||c.Height!=d.Height||c.Format!=d.Format) leftSave.copy.Reset(); }
+    if (!leftSave.copy) { D3D11_TEXTURE2D_DESC n=d; n.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET; n.Usage=D3D11_USAGE_DEFAULT; n.CPUAccessFlags=0; n.MiscFlags=0;
+        if (FAILED(dev->CreateTexture2D(&n,nullptr,&leftSave.copy))) { ++leftSave.failed; leftSave.copy.Reset(); return; } }
+    ComPtr<ID3D11DeviceContext> ctx; dev->GetImmediateContext(&ctx);
+    ctx->CopyResource(leftSave.copy.Get(),leftSave.src.Get()); leftSave.fresh=true; leftSave.rSeen=false; leftSave.restored=false; ++leftSave.saved;
+}
+// E087b: the chapter title (UI) is drawn into both engine eye textures after both scenes. Once the right eye's texture was
+// bound after the right eye started, the next bind of the left texture is the UI: put the saved scene back first.
+void OnTargets(ID3D11DeviceContext* context, unsigned count, ID3D11RenderTargetView* const* views) {
+    if (leftSave.mode!=2 || !leftSave.fresh || !views || !leftSave.src) return;
+    for (unsigned i=0;i<count && i<D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT;++i) {
+        if (!views[i]) continue;
+        ComPtr<ID3D11Resource> r; views[i]->GetResource(&r);
+        const bool isL=r.Get()==static_cast<ID3D11Resource*>(leftSave.src.Get()), isR=leftSave.rsrc && r.Get()==static_cast<ID3D11Resource*>(leftSave.rsrc.Get());
+        if (!isL && !isR) continue;
+        const bool traceFrame=leftSave.presents<200 || (leftSave.presents%450)==0;
+        if (traceFrame && leftSave.trace.size()<200) leftSave.trace+=isL?(leftSave.restored?" L*":(leftSave.rSeen?" L1":" L0")):" R";
+        if (leftSave.restored) continue;
+        if (isR) { leftSave.rSeen=true; continue; }
+        if (leftSave.rSeen) { context->CopyResource(leftSave.src.Get(),leftSave.copy.Get()); leftSave.restored=true; ++leftSave.restores; }
+    }
+}
 void Enable(const std::filesystem::path& log) {
     state.log=log; state.enabled=true;
     const auto ini=log.parent_path()/L"RaptureVR.ini";
     const UINT seconds=GetPrivateProfileIntW(L"RaptureVR",L"XrCaptureEverySeconds",0,ini.c_str());
     state.captureMs=seconds?1000u*(seconds<5?5:seconds>60?60:seconds):0;
     state.captureAsync=GetPrivateProfileIntW(L"RaptureVR",L"XrCaptureAsync",0,ini.c_str())!=0;
+    // E087: 1 = submit the saved copy (L4-confirmed, default); 2 = put it back into the engine texture before the UI / at
+    // Present (title in both eyes, mirror fixed; L2 only, black left eye at L4 with the decoupled presenter); 0 = off.
+    leftSave.mode=static_cast<int>(GetPrivateProfileIntW(L"RaptureVR",L"XrSaveLeftEye",1,ini.c_str())); if (leftSave.mode<0||leftSave.mode>2) leftSave.mode=1;
+    leftSave.on=leftSave.mode!=0;
+    Log("xr-screen: E087 left-eye save at right-eye start mode %d\n",leftSave.mode);
     {   const UINT most=GetPrivateProfileIntW(L"RaptureVR",L"XrCaptureMax",12,ini.c_str()); state.captureMax=most<1?1:most>1000?1000:most; }
     state.lastCapture=GetTickCount();
     const UINT fov=GetPrivateProfileIntW(L"RaptureVR",L"XrScreenFovDegrees",52,ini.c_str());
@@ -1131,6 +2040,9 @@ void Present(IDXGISwapChain* chain)
     state.upscale=upscaleNow && EnsureUpscaleImages(desc[0].Width,desc[0].Height);
     if (upscaleNow && !state.upscale && !state.upsFails++) Log("xr-screen: E073 upscaler images not created; frames skipped\n");
     eyeImageW.store(outW,std::memory_order_relaxed); eyeImageH.store(outH,std::memory_order_relaxed);   // E059 (E073: the eye/output size)
+    // E087c (L2 e87c-lizzie): frames without UI never bind the left texture again, so the saved scene goes back into the
+    // engine texture here, before Submit and the desktop mirror (which reads eyes[0]).
+    if (leftSave.mode==2 && leftSave.fresh && !leftSave.restored && leftSave.src.Get()==eyes[0].Get() && leftSave.copy) { context->CopyResource(eyes[0].Get(),leftSave.copy.Get()); leftSave.restored=true; ++leftSave.used; }
     if (state.captureAsync) {
         // E059: periodic same-frame eye pairs without a stall, gameplay (projection) frames only; no start-up/class captures.
         gfx::PollStereoCapture(context.Get());
@@ -1159,7 +2071,16 @@ void Present(IDXGISwapChain* chain)
             gfx::CaptureStereoPair(context.Get(),eyes[0].Get(),eyes[1].Get(),back.Get());
         }
     }
-    Submit(context.Get(),{eyes[0].Get(),eyes[1].Get()});
+    // E087: submit the left eye as it was when the right eye started (a later pass may reuse the engine's texture).
+    ID3D11Texture2D* leftEye=eyes[0].Get();
+    if (leftSave.mode==1 && leftSave.fresh && leftSave.src.Get()==eyes[0].Get() && leftSave.copy) { leftEye=leftSave.copy.Get(); ++leftSave.used; }
+    if (leftSave.presents<200 || (leftSave.presents%450)==0)
+        Log("xr-screen: E087 frame %llu binds[%s ] saved=%d restored=%d submit=%s srcSame=%d tick=%llu\n",leftSave.presents,leftSave.trace.c_str(),
+            leftSave.fresh?1:0,leftSave.restored?1:0,leftEye==eyes[0].Get()?"engine":"copy",leftSave.src.Get()==eyes[0].Get()?1:0,GetTickCount64());
+    ++leftSave.presents; leftSave.trace.clear();
+    leftSave.fresh=false; leftSave.restored=false; leftSave.src=eyes[0]; leftSave.rsrc=eyes[1];
+    if ((leftSave.presents%5400)==0) Log("xr-screen: E087 left-eye save saved=%llu restoredBeforeUi=%llu restoredAtPresent=%llu failed=%llu\n",leftSave.saved,leftSave.restores,leftSave.used,leftSave.failed);
+    Submit(context.Get(),{leftEye,eyes[1].Get()});
     // E056 (HANDOFF item 5): the desktop window gets a 1:1 copy of the left eye over the engine's side-by-side frame.
     // The back buffer has the eye's size (r_Width/r_Height = eye size), so the copy fills the window with square pixels.
     if (state.mirrorLeft && !state.mirrorRefused) {

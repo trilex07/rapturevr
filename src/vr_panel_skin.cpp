@@ -327,19 +327,27 @@ bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
                 Label(g, kResLabel, L"Resolution\n(from next start)", IScreen, kTextC, 22);   // E060: the engine keeps the start size
                 for (int i = 0; i < 6; ++i) { const int sc = vrsettings::RenderScaleChoices[i]; if (sc == 0) swprintf_s(value, L"Perform."); else if (sc == vrsettings::RenderScaleQuality) swprintf_s(value, L"Quality"); else swprintf_s(value, L"%d %%", sc); Btn(g, kRes[i].r, value, vrsettings::RenderScaleChoices[i] == m.scale, m.hover == kRes[i].element, 28); }
                 Label(g, kAaLabel, L"Anti-aliasing:", ISharpen, kTextC);
-                Btn(g, kAa[0].r, L"Off", m.aa == 0, m.hover == AaOff, 30);
-                Btn(g, kAa[1].r, L"FXAA", m.aa == 1, m.hover == AaFxaa, 30);
-                Btn(g, kAa[2].r, L"TAA", m.aa == 2, m.hover == AaTaa, 30);
-                Txt(g, L"Quality:", RF(kFgLabel), 26, false, m.framegenAvailable ? kTextC : kDimC, StringAlignmentNear, true);
-                Btn(g, kFg[0].r, L"Repeat", m.framegen == 0 && m.framegenAvailable, m.hover == FgRepeat, 22);
-                Btn(g, kFg[1].r, L"Synth", m.framegen == 1 && m.framegenAvailable, m.hover == FgSynth, 22);
-                Btn(g, kFg[2].r, L"Extrap*", m.framegen == 2 && m.framegenAvailable, m.hover == FgExtrap, 22);
+                Btn(g, kAa[0].r, L"Off", m.aa == 0, m.hover == AaOff, 26);
+                Btn(g, kAa[1].r, L"FXAA", m.aa == 1, m.hover == AaFxaa, 26);
+                Btn(g, kAa[2].r, L"TAA", m.aa == 2, m.hover == AaTaa, 26);
+                Btn(g, kAa[3].r, L"DLAA", m.aa == 3 && m.dlaaAvailable, m.hover == AaDlaa, 26);
+                Txt(g, L"Frame gen", RF(kFgLabel), 22, false, m.framegenAvailable ? kTextC : kDimC, StringAlignmentNear, true);
+                Btn(g, kFg[0].r, L"Repeat", m.framegen == 0 && m.framegenAvailable, m.hover == FgRepeat, 18);
+                Btn(g, kFg[1].r, L"Synth", m.framegen == 1 && m.framegenAvailable, m.hover == FgSynth, 18);
+                Btn(g, kFg[2].r, L"Extrap", m.framegen == 2 && m.framegenAvailable, m.hover == FgExtrap, 18);
+                Btn(g, kFg[3].r, L"Auto", m.framegen == 3 && m.framegenAvailable, m.hover == FgAuto, 20);
                 Label(g, kColLabel, L"Colour boost:", IEye, kTextC);   // E078
                 Btn(g, kCol[0].r, L"Off", m.colour == 0, m.hover == ColOff);
                 Btn(g, kCol[1].r, L"Soft", m.colour == 1, m.hover == ColSoft);
                 Btn(g, kCol[2].r, L"Vivid", m.colour == 2, m.hover == ColVivid);
                 Btn(g, kPos[0].r, L"Standing", m.seated == 0, m.hover == PosStand, 26);   // E079
                 Btn(g, kPos[1].r, L"Seated", m.seated == 1, m.hover == PosSeat, 26);
+                Label(g, kDlssLabel, L"DLAA preset:", ISharpen, m.dlaaAvailable ? kTextC : kDimC);   // E086
+                Btn(g, kDlss[0].r, L"Low", m.dlssPreset == 0 && m.dlaaAvailable, m.hover == DlssLow, 28);
+                Btn(g, kDlss[1].r, L"High", m.dlssPreset == 1 && m.dlaaAvailable, m.hover == DlssHigh, 28);
+                Txt(g, L"Jitter:", RF(kJitLabel), 28, false, m.dlaaAvailable ? kTextC : kDimC, StringAlignmentNear, true);
+                Btn(g, kJit[0].r, L"Off", m.dlssJitter == 0 && m.dlaaAvailable, m.hover == JitterOff, 28);
+                Btn(g, kJit[1].r, L"On", m.dlssJitter == 1 && m.dlaaAvailable, m.hover == JitterOn, 28);
                 Accent(g, kControlsBox, L"Controls", m.hover == Controls);
                 if (skin.icon[IControls]) IconAt(g, IControls, kControlsBox.left + 360.f, kControlsBox.top + 13.f, 48);
             }

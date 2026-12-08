@@ -74,6 +74,8 @@ $targets = [ordered]@{
     loader = Join-Path $bin 'openxr_loader.dll'
     ini    = Join-Path $bin 'RaptureVR.ini'
 }
+$ngxDll = Join-Path $BuildDir 'nvngx_dlss.dll'
+if (Test-Path -LiteralPath $ngxDll) { $targets['ngx'] = Join-Path $bin 'nvngx_dlss.dll' }
 $log = Join-Path $bin 'RaptureVR.log'
 # E045: VR panel art (optional; the panel keeps its plain look without it).
 $uiDir = Join-Path $bin 'RaptureVR-ui'
@@ -100,6 +102,7 @@ $sources = [ordered]@{
     loader = Join-Path $BuildDir 'openxr_loader.dll'
     ini    = (Resolve-Path -LiteralPath $Profile).Path
 }
+if (Test-Path -LiteralPath $ngxDll) { $sources['ngx'] = $ngxDll }
 foreach ($f in $uiArt) { $sources["ui:$($f.Name)"] = $f.FullName }
 if ($uiArt.Count -and (Test-Path -LiteralPath $uiDir)) { throw "Refusing to use existing $uiDir (not created by this installer)." }
 foreach ($k in $sources.Keys) { if (-not (Test-Path -LiteralPath $sources[$k])) { throw "Missing $k source: $($sources[$k])" } }

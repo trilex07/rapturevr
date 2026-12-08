@@ -25,7 +25,9 @@ struct ID3D11Texture2D;
 
 namespace eyedepth {
 void Configure(const std::filesystem::path& log);
-bool Enabled();           // XrFrameGenMotion=1 and not disabled for this session
+bool Enabled();           // XrFrameGenMotion=1 or DLAA active, and not disabled for this session
+bool MotionForFrameGen(); // XrFrameGenMotion=1 and not disabled (used by xr_framegen)
+void SetDlssConsumer(bool on);   // E086: DLAA needs per-eye depth/motion even when XrFrameGenMotion=0
 
 // Render thread hooks.
 void OnEye(int eye);      // the renderer starts drawing this eye (vr_camera match)

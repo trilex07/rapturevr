@@ -62,7 +62,7 @@ struct Out { ComPtr<ID3D11Texture2D> mv, nearTex, viz; ComPtr<ID3D11UnorderedAcc
 
 struct State {
     std::filesystem::path log;
-    bool configured{}, enabled{}, disabled{};
+    bool configured{}, enabled{}, dlssConsumer{}, disabled{};
     unsigned targetIndex{};
     float depthScale{1.f};
     unsigned dumpMax{}, dumpSeconds{4}, dumps{}; ULONGLONG lastDump{};
@@ -89,6 +89,7 @@ struct State {
     struct Timer { ComPtr<ID3D11Query> dis, t0, t1; bool pending{}; };
     Timer timers[4]; unsigned timerNext{}; int open{-1};
     double gpuSum{}, gpuMax{}; unsigned gpuN{};
+    bool foreignLogged{};
 } s;
 
 void Log(const char* format, ...)
@@ -98,14 +99,55 @@ void Log(const char* format, ...)
     va_list args; va_start(args, format); vfprintf(file, format, args); va_end(args); fclose(file);
 }
 
+bool SameDevice(ID3D11DeviceContext* a, ID3D11DeviceContext* b)
+{
+    if (!a || !b) return false;
+    if (a == b) return true;
+    ComPtr<ID3D11Device> da, db;
+    a->GetDevice(&da);
+    b->GetDevice(&db);
+    return da && db && da.Get() == db.Get();
+}
+
+bool CheckOwnerDevice(ID3D11DeviceContext* context)
+{
+    if (!context) return false;
+    if (s.context && !SameDevice(s.context, context)) {
+        if (!s.foreignLogged) {
+            s.foreignLogged = true;
+            Log("eye-depth: ignored foreign-device context call\n");
+        }
+        return false;
+    }
+    if (s.device) {
+        ComPtr<ID3D11Device> d;
+        context->GetDevice(&d);
+        if (!d || d.Get() != s.device.Get()) {
+            if (!s.foreignLogged) {
+                s.foreignLogged = true;
+                Log("eye-depth: ignored foreign-device context call\n");
+            }
+            return false;
+        }
+    }
+    if (!s.context) s.context = context;
+    return true;
+}
+
 void TimePoll(ID3D11DeviceContext* context)
 {
     for (auto& t : s.timers) {
         if (!t.pending) continue;
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{}; UINT64 a{}, b{};
-        if (context->GetData(t.dis.Get(), &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
-        if (context->GetData(t.t0.Get(), &a, sizeof a, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
-            context->GetData(t.t1.Get(), &b, sizeof b, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+        HRESULT hr = context->GetData(t.dis.Get(), &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        if (hr == S_FALSE) continue;
+        if (FAILED(hr)) { t.pending = false; continue; }
+        hr = context->GetData(t.t0.Get(), &a, sizeof a, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        if (hr == S_FALSE) continue;
+        if (FAILED(hr)) { t.pending = false; continue; }
+        hr = context->GetData(t.t1.Get(), &b, sizeof b, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        if (hr == S_FALSE) continue;
+        if (FAILED(hr)) { t.pending = false; continue; }
         t.pending = false;
         if (dj.Disjoint || !dj.Frequency || b < a) continue;
         const double ms = static_cast<double>(b - a) * 1000.0 / static_cast<double>(dj.Frequency);
@@ -194,10 +236,21 @@ bool EnsureOut(ID3D11Device* device, UINT w, UINT h)
         D3D11_TEXTURE2D_DESC d{};
         d.Width = w; d.Height = h; d.MipLevels = 1; d.ArraySize = 1; d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DEFAULT;
         d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        d.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
         d.Format = DXGI_FORMAT_R16G16_FLOAT;
-        if (FAILED(device->CreateTexture2D(&d, nullptr, &o.mv)) || FAILED(device->CreateUnorderedAccessView(o.mv.Get(), nullptr, &o.mvU))) return false;
+        if (FAILED(device->CreateTexture2D(&d, nullptr, &o.mv))) {
+            d.MiscFlags = 0;
+            if (FAILED(device->CreateTexture2D(&d, nullptr, &o.mv))) return false;
+        }
+        if (FAILED(device->CreateUnorderedAccessView(o.mv.Get(), nullptr, &o.mvU))) return false;
         d.Format = DXGI_FORMAT_R32_FLOAT;
-        if (FAILED(device->CreateTexture2D(&d, nullptr, &o.nearTex)) || FAILED(device->CreateUnorderedAccessView(o.nearTex.Get(), nullptr, &o.nearU))) return false;
+        d.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+        if (FAILED(device->CreateTexture2D(&d, nullptr, &o.nearTex))) {
+            d.MiscFlags = 0;
+            if (FAILED(device->CreateTexture2D(&d, nullptr, &o.nearTex))) return false;
+        }
+        if (FAILED(device->CreateUnorderedAccessView(o.nearTex.Get(), nullptr, &o.nearU))) return false;
+        d.MiscFlags = 0;
         if (s.dumpMax) {
             d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
             if (FAILED(device->CreateTexture2D(&d, nullptr, &o.viz)) || FAILED(device->CreateUnorderedAccessView(o.viz.Get(), nullptr, &o.vizU))) return false;
@@ -247,7 +300,9 @@ void Configure(const std::filesystem::path& log)
         s.enabled ? 1 : 0, s.targetIndex, s.depthScale, s.dumpMax, s.dumpSeconds);
 }
 
-bool Enabled() { return s.configured && s.enabled && !s.disabled; }
+bool Enabled() { return s.configured && (s.enabled || s.dlssConsumer) && !s.disabled; }
+bool MotionForFrameGen() { return s.configured && s.enabled && !s.disabled; }
+void SetDlssConsumer(bool on) { s.dlssConsumer = on; }
 
 void OnEye(int eye)
 {
@@ -288,9 +343,9 @@ void OnTargets(ID3D11DeviceContext* context, unsigned count, ID3D11RenderTargetV
 
 bool TakeFrame(ID3D11DeviceContext* context, unsigned width, unsigned height)
 {
+    if (!CheckOwnerDevice(context)) return false;
     s.held = false;
     if (!Enabled()) return false;
-    if (!s.context) s.context = context;
     ++s.frames;
     TimeBegin(context);
     bool ok = false;
@@ -320,7 +375,7 @@ bool TakeFrame(ID3D11DeviceContext* context, unsigned width, unsigned height)
 
 void DiscardTiming(ID3D11DeviceContext* context)
 {
-    if (s.open < 0 || !context) return;
+    if (s.open < 0 || !CheckOwnerDevice(context)) return;
     auto& t = s.timers[s.open];
     context->End(t.t1.Get()); context->End(t.dis.Get()); s.open = -1;
 }
@@ -330,7 +385,7 @@ ID3D11Texture2D* Depth(int eye) { return s.held && eye >= 0 && eye < 2 ? s.copy[
 bool Build(ID3D11DeviceContext* context, ID3D11Texture2D* const depth[2], float zFar, const Camera cur[2], const Camera prev[2],
            ID3D11Texture2D* motion[2], ID3D11Texture2D* nearness[2])
 {
-    if (!context || !depth[0] || !depth[1] || !(zFar > 0)) return false;
+    if (!CheckOwnerDevice(context) || !depth[0] || !depth[1] || !(zFar > 0)) return false;
     ComPtr<ID3D11Device> device; context->GetDevice(&device);
     if (!device || !EnsureShader(device.Get())) return false;
     D3D11_TEXTURE2D_DESC d{}; depth[0]->GetDesc(&d);
@@ -397,7 +452,7 @@ void MaybeDump(ID3D11DeviceContext* context, const char* tag)
 
 void Report()
 {
-    if (!s.configured || !s.enabled) return;
+    if (!s.configured || (!s.enabled && !s.dlssConsumer && !s.frames)) return;
     if (!s.frames && !s.disabled) return;
     Log("eye-depth: frames=%u depth held=%u (no left copy %u, no right target %u, size mismatch %u) builds=%u target %ux%u fmt %d; "
         "GPU right-eye depth copy + 2 motion passes mean/max %.3f/%.3f ms (n=%u; the left-eye copy is one more such copy)%s\n", s.frames, s.takenOk,

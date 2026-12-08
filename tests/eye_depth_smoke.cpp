@@ -108,6 +108,21 @@ int main()
         eyedepth::ReferenceMotion(1.0f, zFar, Cam(3, 0, 0, 0), Cam(0, 0, 0, 0), W, H, 31.5f, 23.5f, rx, ry, rn);
         CHECK(std::fabs(rx + std::tan(3.f * 3.14159265f / 180.f) / 2.f * W) < 1e-3f);
     }
+    {   // foreign-device calls must be ignored cleanly without breaking the owner device
+        ID3D11Device* otherDevice{}; ID3D11DeviceContext* otherContext{};
+        D3D_FEATURE_LEVEL otherLevel{};
+        if (SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &otherDevice, &otherLevel, &otherContext))) {
+            ID3D11Texture2D* mv[2]{}; ID3D11Texture2D* nr[2]{};
+            const eyedepth::Camera cur[2]{Cam(0, 0.1f, 0, 0), Cam(0, 0.1f, 0, 0)};
+            const eyedepth::Camera prev[2]{Cam(0, 0, 0, 0), Cam(0, 0, 0, 0)};
+            CHECK(!eyedepth::TakeFrame(otherContext, W, H));
+            CHECK(!eyedepth::Build(otherContext, deps, zFar, cur, prev, mv, nr));
+            CHECK(eyedepth::Build(context, deps, zFar, cur, prev, mv, nr));
+            CHECK(mv[0] != nullptr && nr[0] != nullptr);
+            otherContext->Release();
+            otherDevice->Release();
+        }
+    }
     ID3D11Buffer* after{}; context->CSGetConstantBuffers(0, 1, &after);
     CHECK(after == callerCb);
     if (after) after->Release();

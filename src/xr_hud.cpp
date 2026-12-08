@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdarg>
 #include <unordered_map>
+#include <dxgi.h>
 #include <wrl/client.h>
 
 namespace xrhud {
@@ -16,7 +17,8 @@ struct Canvas {
     ComPtr<ID3D11Texture2D> tex;
     ComPtr<ID3D11RenderTargetView> rtv;
     unsigned w{}, h{}, srcW{}, srcH{};
-    long frameSerial{}, copiedSerial{};   // text frames drawn / copied into the layer
+    std::atomic<long> frameSerial{0};
+    long copiedSerial{};   // text frames drawn / copied into the layer
     std::unordered_map<ID3D11BlendState*, ComPtr<ID3D11BlendState>> blends;
     std::atomic<bool> ready{false};
     long binds{}, failed{};
@@ -58,8 +60,14 @@ bool BindCanvas(ID3D11DeviceContext* context, unsigned eyeW, unsigned eyeH, cons
         D3D11_TEXTURE2D_DESC d{};
         d.Width = w; d.Height = h; d.MipLevels = d.ArraySize = 1; d.Format = DXGI_FORMAT_R8G8B8A8_UNORM; d.SampleDesc.Count = 1;
         d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        d.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
         c.tex.Reset(); c.rtv.Reset();
-        if (!device || FAILED(device->CreateTexture2D(&d, nullptr, &c.tex)) || FAILED(device->CreateRenderTargetView(c.tex.Get(), nullptr, &c.rtv))) {
+        if (!device) { c.tex.Reset(); c.rtv.Reset(); ++c.failed; return false; }
+        if (FAILED(device->CreateTexture2D(&d, nullptr, &c.tex))) {
+            d.MiscFlags = 0;
+            if (FAILED(device->CreateTexture2D(&d, nullptr, &c.tex))) { c.tex.Reset(); c.rtv.Reset(); ++c.failed; return false; }
+        }
+        if (FAILED(device->CreateRenderTargetView(c.tex.Get(), nullptr, &c.rtv))) {
             c.tex.Reset(); c.rtv.Reset(); ++c.failed; return false;
         }
         c.w = w; c.h = h;
@@ -102,7 +110,7 @@ ID3D11BlendState* CanvasBlend(ID3D11Device* device, ID3D11BlendState* game)
     return mine.Get();
 }
 
-void NoteFrameText() { ++c.frameSerial; }
+void NoteFrameText() { c.frameSerial.fetch_add(1, std::memory_order_release); }
 }
 
 #ifdef RAPTURE_OPENXR
@@ -123,6 +131,8 @@ struct Layer {
     int64_t format{};
     XrSwapchain chain{};
     std::vector<XrSwapchainImageD3D11KHR> images;
+    ComPtr<ID3D11Texture2D> sharedTex;
+    ID3D11Texture2D* sharedSrcPtr{};
     unsigned w{}, h{};
     bool chainFailed{};
     long shown{}, copies{}, tracked{};
@@ -187,19 +197,39 @@ int Frame(ID3D11DeviceContext* context, XrSpace view, bool tracked, XrCompositio
         Log("xr-hud: shownFrames=%ld copies=%ld trackedFrames=%ld canvasBinds=%ld canvasFailed=%ld\n", L.shown, L.copies, L.tracked, c.binds, c.failed);
         L.shown = L.copies = L.tracked = 0; c.binds = 0; L.lastReport = now;
     }
-    const bool fresh = c.frameSerial != c.copiedSerial;
+    const long serial = c.frameSerial.load(std::memory_order_acquire);
+    const bool fresh = serial != c.copiedSerial;
     if (!tracked || !fresh || !c.tex) return 0;
     if (!EnsureChain()) return 0;
     uint32_t index{};
     XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
     if (XR_FAILED(L.Acquire(L.chain, &acquire, &index))) return 0;
     XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; wait.timeout = XR_INFINITE_DURATION;
-    const bool waited = XR_SUCCEEDED(L.Wait(L.chain, &wait));
-    if (waited) context->CopyResource(L.images[index].texture, c.tex.Get());
+    bool waited = XR_SUCCEEDED(L.Wait(L.chain, &wait));
+    if (waited) {
+        ID3D11Texture2D* src = c.tex.Get();
+        ComPtr<ID3D11Device> srcDev, dstDev;
+        src->GetDevice(&srcDev);
+        context->GetDevice(&dstDev);
+        if (srcDev && dstDev && srcDev.Get() != dstDev.Get()) {
+            if (L.sharedSrcPtr != src) {
+                L.sharedTex.Reset();
+                L.sharedSrcPtr = src;
+                ComPtr<IDXGIResource> dxgi;
+                HANDLE h{};
+                if (SUCCEEDED(src->QueryInterface(IID_PPV_ARGS(&dxgi))) && SUCCEEDED(dxgi->GetSharedHandle(&h)) && h) {
+                    (void)dstDev->OpenSharedResource(h, IID_PPV_ARGS(&L.sharedTex));
+                }
+            }
+            src = L.sharedTex.Get();
+        }
+        if (src) context->CopyResource(L.images[index].texture, src);
+        else waited = false;
+    }
     XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
     L.Release(L.chain, &release);
     if (!waited) return 0;
-    c.copiedSerial = c.frameSerial;
+    c.copiedSerial = serial;
     ++L.copies; ++L.shown;
     const Quad q = Place(c.g, static_cast<double>(c.h) / 2048.0, c.w / 2048.0);
     *out = {XR_TYPE_COMPOSITION_LAYER_QUAD};

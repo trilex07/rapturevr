@@ -8,6 +8,7 @@
 #ifdef RAPTURE_OPENXR
 #include "xr_screen.h"
 #include "xr_input.h"
+#include "xr_dlss.h"
 #endif
 #include "vr_aim.h"
 #include "vr_settings.h"
@@ -78,6 +79,7 @@ struct EyeBuilt {
     float rot[9]{};      // Cry rotation columns (right, forward, up) as rows of a 3x3: rot[3*c + r]
     float pos[3]{};      // eye position in the game world
     float clip[2]{};     // E074: near / far plane the eye camera was built with (linear depth scale)
+    float jitter[2]{};   // E086: Halton sub-pixel projection jitter applied to this eye (pixels, [-0.5, +0.5])
 #ifdef RAPTURE_OPENXR
     XrPosef pose{};      // LOCAL-space pose submitted for this eye
     XrFovf fov{};        // the FOV the eye was rendered with
@@ -214,7 +216,21 @@ void BuildEye(int eye, std::uint8_t* camera, const std::uint8_t* centre, EyeBuil
     if (width < 1 || height < 1) { width = 1; height = 1; }
     const float aspect = halfW / halfH;
     setFrustum(camera, width, height, 2.0f * std::atan(halfH), nearPlane, farPlane, (static_cast<float>(width) / height) / aspect);
-    const float shiftH = (tr + tl) * 0.5f * nearPlane, shiftV = (tu + td) * 0.5f * nearPlane;
+    float shiftH = (tr + tl) * 0.5f * nearPlane, shiftV = (tu + td) * 0.5f * nearPlane;
+    // E086: Halton(2,3) 16-phase sub-pixel jitter for DLAA (same phase for both eyes, advanced on eye 0).
+    static std::uint64_t jitterFrame{};
+    static float frameJx{}, frameJy{};
+    if (eye == 0) {
+        if (xrdlss::JitterWanted()) xrdlss::JitterForFrame(jitterFrame++, 16u, frameJx, frameJy);
+        else { frameJx = 0.0f; frameJy = 0.0f; }
+    }
+    if (frameJx != 0.0f || frameJy != 0.0f) {
+        const float frustumW = (tr - tl) * nearPlane;
+        const float frustumH = (tu - td) * nearPlane;
+        shiftH -= frameJx * frustumW / static_cast<float>(width);
+        shiftV += frameJy * frustumH / static_cast<float>(height);
+    }
+    out.jitter[0] = frameJx; out.jitter[1] = frameJy;
     SetF(camera, camAsymL, shiftH); SetF(camera, camAsymR, shiftH);
     SetF(camera, camAsymB, shiftV); SetF(camera, camAsymT, shiftV);
     updateFrustum(camera);
@@ -584,6 +600,7 @@ void __fastcall HookRtMatrices(void* renderer, const float* projection, const fl
                 const XrFovf& r = bestEntry->fov; const XrFovf& l = bestEntry->lensFov;
                 fovea::SetEye(bestEye, std::tan(r.angleLeft), std::tan(r.angleRight), std::tan(r.angleUp), std::tan(r.angleDown),
                               std::tan(l.angleLeft), std::tan(l.angleRight), std::tan(l.angleUp), std::tan(l.angleDown));
+                xrdiag::OnEyeStart(bestEye);   // E087: save the finished left eye at the right eye's start
                 eyedepth::OnEye(bestEye);   // E074: the left eye's depth target is copied when the right eye starts
             }
             if (projection) { std::memcpy(matchedProj[bestEye], projection, sizeof(float) * 16); haveProj[bestEye] = true; }
@@ -781,12 +798,19 @@ bool TakeSceneFrame()
 float takenRot[2][9]{};
 float takenPos[2][3]{};
 float takenClip[2]{};
+float takenJitter[2][2]{};
 bool takenRotOk[2]{};
 
 bool RenderedClip(float& nearPlane, float& farPlane)
 {
     nearPlane = takenClip[0]; farPlane = takenClip[1];
     return takenRotOk[0] && farPlane > nearPlane && nearPlane > 0;
+}
+
+bool RenderedJitter(float jitterX[2], float jitterY[2])
+{
+    for (int e = 0; e < 2; ++e) { jitterX[e] = takenJitter[e][0]; jitterY[e] = takenJitter[e][1]; }
+    return takenRotOk[0] && takenRotOk[1];
 }
 
 bool RenderedWorldRotation(float rot[2][9], bool ok[2], float pos[2][3])
@@ -810,6 +834,7 @@ bool TakeRenderedViews(XrPosef pose[2], XrFovf fov[2], bool ok[2])
             const float* r = matched[eye].rot;
             for (int i = 0; i < 3; ++i) { takenRot[eye][i] = r[i]; takenRot[eye][3 + i] = r[6 + i]; takenRot[eye][6 + i] = -r[3 + i]; }
             std::memcpy(takenPos[eye], matched[eye].pos, sizeof takenPos[eye]);
+            takenJitter[eye][0] = matched[eye].jitter[0]; takenJitter[eye][1] = matched[eye].jitter[1];
             if (eye == 0) std::memcpy(takenClip, matched[eye].clip, sizeof takenClip);
         }
         matchedThisFrame[eye] = false;

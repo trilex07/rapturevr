@@ -2,6 +2,11 @@
 
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
+### Update 17:20 (2026-12-08) - E087: B009 (Lizzie snow, left eye = normals) fixed L4 by owner with XrSaveLeftEye=1; tester package 20261208; uncommitted (on top of uncommitted E086 DLAA)
+- Details: docs/BUGS.md B009, ENGINE_NOTES E087. Open: chapter title only in the right eye in that area, desktop mirror blue there; mode 2 black at L4 (decoupled presenter).
+- Installed dinput8 ccc57bbd...; package `test-output/packages/RaptureVR-preview-20261208.zip` (sha 9947f877..., no nvngx_dlss.dll). Lab helpers `test-output/matrix/e87*-wait.ps1`; Lizzie save in `test-output/e87-owner-l4`.
+
+
 ### Update 23:20 (2026-11-28) - E085: B001 fixed (tester L4: VrCameraCanted=0); canted off by default + VR panel toggle (Controls page); L1 only, NOT installed
 - Code: `VrCameraCanted` is a vrsettings value (INI default 0, user file, panel); `CantedStart()` feeds vr_camera/winsize. laser_smoke covers the row (24/24).
 - L2 `e85-walk-cant0` did not run: uninstall refused because the game's dinput8.dll was replaced 2026-11-28 11:15 by the TXRFG M7 worktree build (`D:/projekty/rapturevr-txrfg-m7-c83e`, sha 8472901366e6...). Nothing was changed in the game. Owner decides whether to reinstall E085 over it (`tools/uninstall.ps1 -Force`).

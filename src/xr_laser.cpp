@@ -25,6 +25,7 @@
 #include "game_cfg.h"
 #include "xr_screen.h"
 #include "xr_framegen.h"
+#include "xr_dlss.h"
 
 namespace xrlaser {
 using Microsoft::WRL::ComPtr;
@@ -188,6 +189,9 @@ void RefreshModel()
     s.model.tilt = vrsettings::TiltMode();
     s.model.scale = vrsettings::RenderScalePercent();
     s.model.aa = vrsettings::AntiAliasing();
+    s.model.dlaaAvailable = xrdlss::Available();
+    s.model.dlssPreset = vrsettings::DlssPreset();
+    s.model.dlssJitter = vrsettings::DlssJitter();
     s.model.triggers = vrsettings::AdaptiveTriggers();
     s.model.haptics = vrsettings::HapticsStrength();
     s.model.framegen = vrsettings::FrameGen();
@@ -238,6 +242,14 @@ void PanelClick(int element)
     if (result.aa >= 0) {
         vrsettings::SetAntiAliasing(result.aa);
         Log("vr-settings: VrAntiAliasing -> %d from the VR panel\n", vrsettings::AntiAliasing());
+    }
+    if (result.dlssPreset >= 0) {
+        vrsettings::SetDlssPreset(result.dlssPreset);
+        Log("vr-settings: VrDlssPreset -> %d (%s) from the VR panel (E086)\n", vrsettings::DlssPreset(), vrsettings::DlssPreset() ? "High/K" : "Low/F");
+    }
+    if (result.dlssJitter >= 0) {
+        vrsettings::SetDlssJitter(result.dlssJitter);
+        Log("vr-settings: XrDlssJitter -> %d from the VR panel (E086)\n", vrsettings::DlssJitter());
     }
     if (result.scale >= 0) {
         vrsettings::SetRenderScalePercent(result.scale);

@@ -37,6 +37,8 @@ XrAction aGaze{};
 XrSpace gazeSpace{XR_NULL_HANDLE};
 bool gazeSuggested{};
 long gazeLocates{}, gazeTracked{};
+struct ActionCs { CRITICAL_SECTION cs; ActionCs() { InitializeCriticalSection(&cs); } ~ActionCs() { DeleteCriticalSection(&cs); } } actionCs;
+struct ActionLock { ActionLock() { EnterCriticalSection(&actionCs.cs); } ~ActionLock() { LeaveCriticalSection(&actionCs.cs); } };
 std::atomic<bool> pointerMode{false}, pointerTrigger{false};
 XrPath handLeft{}, handRight{};
 bool ready{};
@@ -233,6 +235,7 @@ void OnProfileChanged() { profileDirty.store(true); }
 bool LocateLeftAim(XrSpace base, XrTime time, XrPosef& pose)
 {
     if (!ready || !aimLSpace || sessionState.load() != XR_SESSION_STATE_FOCUSED) return false;
+    ActionLock lk;
     XrActionStatePose state{XR_TYPE_ACTION_STATE_POSE};
     XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
     info.action = aAimL;
@@ -246,6 +249,7 @@ bool LocateLeftAim(XrSpace base, XrTime time, XrPosef& pose)
 bool LocateRightAim(XrSpace base, XrTime time, XrPosef& pose)
 {
     if (!ready || !aimSpace || sessionState.load() != XR_SESSION_STATE_FOCUSED) return false;
+    ActionLock lk;
     XrActionStatePose state{XR_TYPE_ACTION_STATE_POSE};
     XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
     info.action = aAim;
@@ -261,6 +265,7 @@ void EnableGaze(bool on) { gazeEnabled = on; }
 bool LocateGaze(XrSpace base, XrTime time, float direction[3])
 {
     if (!ready || !gazeSpace || sessionState.load() != XR_SESSION_STATE_FOCUSED) return false;
+    ActionLock lk;
     ++gazeLocates;
     XrActionStatePose state{XR_TYPE_ACTION_STATE_POSE};
     XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
@@ -434,6 +439,7 @@ void Sync()
     pad::External out{};
     bool active = false;
     if (sessionState.load() == XR_SESSION_STATE_FOCUSED) {
+        ActionLock lk;
         if (profileDirty.exchange(false)) LogProfiles();
         XrActiveActionSet activeSet{set, XR_NULL_PATH};
         XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};

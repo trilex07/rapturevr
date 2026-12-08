@@ -287,9 +287,26 @@ int main(int argc, char** argv)
         CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)) == all);
         CHECK(vrsettings::Valid("VrHaptics", 0) && vrsettings::Valid("VrHaptics", 3) && !vrsettings::Valid("VrHaptics", 4) && !vrsettings::Valid("VrAdaptiveTriggers", 2));
         CHECK(vrsettings::ParseOver(base, "VrHaptics=9\nVrAdaptiveTriggers=0").haptics == 1 && vrsettings::ParseOver(base, "VrAdaptiveTriggers=0").triggers == 0);
-        all.framegen = 1;   // E066
-        CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)) == all && vrsettings::ParseOver(base, "XrFrameGen=2").framegen == 2 && vrsettings::ParseOver(base, "XrFrameGen=3").framegen == 0);
-        CHECK(vrsettings::Valid("XrFrameGen", 1) && vrsettings::Valid("XrFrameGen", 2) && !vrsettings::Valid("XrFrameGen", 3));
+        all.framegen = 3;   // E066 / E086: 3 = native-first Auto
+        CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)) == all && vrsettings::ParseOver(base, "XrFrameGen=2").framegen == 2 && vrsettings::ParseOver(base, "XrFrameGen=3").framegen == 3 && vrsettings::ParseOver(base, "XrFrameGen=4").framegen == 0);
+        CHECK(vrsettings::Valid("XrFrameGen", 1) && vrsettings::Valid("XrFrameGen", 2) && vrsettings::Valid("XrFrameGen", 3) && !vrsettings::Valid("XrFrameGen", 4));
+        CHECK(vrsettings::Valid("VrAntiAliasing", 3) && !vrsettings::Valid("VrAntiAliasing", 4));
+        {   // E086 panel buttons: DLAA + Auto Frame Gen
+            vrpanel::Model pm; pm.expanded = true; pm.dlaaAvailable = true; pm.framegenAvailable = true;
+            float pu{}, pv{};
+            CHECK(vrpanel::CentreOf(pm, vrpanel::AaDlaa, pu, pv) && vrpanel::HitElement(pm, pu, pv) == vrpanel::AaDlaa);
+            CHECK(vrpanel::Click(pm, vrpanel::AaDlaa).aa == 3 && pm.aa == 3);
+            CHECK(vrpanel::CentreOf(pm, vrpanel::FgAuto, pu, pv) && vrpanel::HitElement(pm, pu, pv) == vrpanel::FgAuto);
+            CHECK(vrpanel::Click(pm, vrpanel::FgAuto).framegen == 3 && pm.framegen == 3);
+            CHECK(vrpanel::CentreOf(pm, vrpanel::DlssLow, pu, pv) && vrpanel::HitElement(pm, pu, pv) == vrpanel::DlssLow);
+            CHECK(vrpanel::Click(pm, vrpanel::DlssLow).dlssPreset == 0 && pm.dlssPreset == 0);
+            CHECK(vrpanel::CentreOf(pm, vrpanel::DlssHigh, pu, pv) && vrpanel::HitElement(pm, pu, pv) == vrpanel::DlssHigh);
+            CHECK(vrpanel::Click(pm, vrpanel::DlssHigh).dlssPreset == 1 && pm.dlssPreset == 1);
+            CHECK(vrpanel::CentreOf(pm, vrpanel::JitterOff, pu, pv) && vrpanel::HitElement(pm, pu, pv) == vrpanel::JitterOff);
+            CHECK(vrpanel::Click(pm, vrpanel::JitterOff).dlssJitter == 0 && pm.dlssJitter == 0);
+            CHECK(vrpanel::CentreOf(pm, vrpanel::JitterOn, pu, pv) && vrpanel::HitElement(pm, pu, pv) == vrpanel::JitterOn);
+            CHECK(vrpanel::Click(pm, vrpanel::JitterOn).dlssJitter == 1 && pm.dlssJitter == 1);
+        }
         all.upscale = 67;   // E073 upscaler: 0 / 67 / 50 only
         CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)) == all && vrsettings::ParseOver(base, "XrUpscale=50").upscale == 50 && vrsettings::ParseOver(base, "XrUpscale=60").upscale == 0);
         {   // E073 panel row: Controls page hit + click -> upscale choice

@@ -43,4 +43,7 @@ void ConfigureTemporal(const TemporalOptions& options);
 bool ApplyTemporal(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Texture2D* dst, int eye, const TemporalView& view);
 // Render thread. Next ApplyTemporal starts each eye's history fresh (menus, cinema screen, frames without rendered views).
 void ResetTemporal();
+// E086: post-DLAA colour boost (VrColourBoost) and optional panel sharpening into dst (swapchain image).
+// Returns false if neither colour boost nor sharpening is active (caller copies src -> dst directly).
+bool ApplyPostGrade(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Texture2D* dst);
 }

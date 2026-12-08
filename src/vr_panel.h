@@ -14,7 +14,7 @@
 #include <vector>
 
 namespace vrpanel {
-constexpr int Width = 1152, HeaderHeight = 80, ExpandedHeight = 1180;   // E043/E044/E050: + sharpening / vignette row, resolution row, Controls button
+constexpr int Width = 1152, HeaderHeight = 80, ExpandedHeight = 1262;   // E086: + DLAA preset (Low/High) & Jitter row
 enum Element : int { None = 0, Header = 1, OptHead = 2, OptController = 3, OptGame = 4, FovOff = 5, FovFixed = 6, FovEye = 7,
                      SnapOff = 8, Snap30 = 9, Snap45 = 10, Snap60 = 11,
                      // D028 walk-speed slider: one cell per 10 % from 50 % (SpeedFirst) to 200 % (SpeedLast).
@@ -46,7 +46,9 @@ enum Element : int { None = 0, Header = 1, OptHead = 2, OptController = 3, OptGa
                      // E079 posture Standing / Seated (F001): a change recentres the view (head height included).
                      PosStand = 117, PosSeat = 118,
                      // E085 Controls page: canted eye cameras Off / On (B001 comfort; next start).
-                     CantOff = 119, CantOn = 120 };
+                     CantOff = 119, CantOn = 120,
+                     // E086 NVIDIA NGX DLAA (native resolution temporal AA) + native-first Auto Frame Gen + DLAA Low/High & Jitter.
+                     AaDlaa = 121, FgAuto = 122, DlssLow = 123, DlssHigh = 124, JitterOff = 125, JitterOn = 126 };
 
 struct Model {
     bool expanded{};
@@ -69,7 +71,10 @@ struct Model {
     bool controls{};         // E044: the body shows the controller layout instead of the settings
     int tilt{0};             // E049: 0 right stick, 1 left hand
     int scale{100};          // E050: resolution in % (RenderScale x 100)
-    int aa{0};               // E052: 0 off, 1 FXAA
+    int aa{0};               // E052: 0 off, 1 FXAA, 2 TAA, 3 DLAA
+    bool dlaaAvailable{};    // E086: NGX DLAA compiled and available on this GPU
+    int dlssPreset{1};       // E086: 0 Low (Preset F), 1 High (Preset K)
+    int dlssJitter{1};       // E086: 0 Off, 1 On
     int triggers{1};         // E064: adaptive triggers 0 off / 1 on
     int haptics{1};          // E064: 0 off / 1 light / 2 medium / 3 strong
     int framegen{0};         // E066: 0 repeat / 1 synthesized (Quality mode); E068: 2 extrapolated
@@ -87,7 +92,7 @@ struct Model {
     {
         return expanded == o.expanded && hover == o.hover && aimMode == o.aimMode && active == o.active &&
                foveaMode == o.foveaMode && foveaAvailable == o.foveaAvailable && foveaStatus == o.foveaStatus &&
-               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg && sharpen == o.sharpen && vignette == o.vignette && colour == o.colour && seated == o.seated && canted == o.canted && cantedActive == o.cantedActive && controls == o.controls && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && framegenAvailable == o.framegenAvailable && upscale == o.upscale && upscaleActive == o.upscaleActive &&
+               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg && sharpen == o.sharpen && vignette == o.vignette && colour == o.colour && seated == o.seated && canted == o.canted && cantedActive == o.cantedActive && controls == o.controls && tilt == o.tilt && scale == o.scale && aa == o.aa && dlaaAvailable == o.dlaaAvailable && dlssPreset == o.dlssPreset && dlssJitter == o.dlssJitter && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && framegenAvailable == o.framegenAvailable && upscale == o.upscale && upscaleActive == o.upscaleActive &&
                recentred == o.recentred && saveStatus == o.saveStatus;
     }
 };
@@ -96,9 +101,9 @@ inline int Height(const Model& m) { return m.expanded ? ExpandedHeight : HeaderH
 int HitElement(const Model& m, float u, float v);
 // Applies a click; returns what to set (-1 each when unchanged) and the one-shot actions.
 struct ClickResult {
-    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1}; int sharpen{-1}; int vignette{-1}; int tilt{-1}; int scale{-1}; int aa{-1}; int triggers{-1}; int haptics{-1}; int framegen{-1}; int upscale{-1}; int colour{-1}; int seated{-1}; int canted{-1};
+    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1}; int sharpen{-1}; int vignette{-1}; int tilt{-1}; int scale{-1}; int aa{-1}; int triggers{-1}; int haptics{-1}; int framegen{-1}; int upscale{-1}; int colour{-1}; int seated{-1}; int canted{-1}; int dlssPreset{-1}; int dlssJitter{-1};
     bool recentre{}; bool reset{};
-    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0 || sharpen >= 0 || vignette >= 0 || tilt >= 0 || scale >= 0 || aa >= 0 || triggers >= 0 || haptics >= 0 || framegen >= 0 || upscale >= 0 || colour >= 0 || seated >= 0 || canted >= 0; }
+    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0 || sharpen >= 0 || vignette >= 0 || tilt >= 0 || scale >= 0 || aa >= 0 || triggers >= 0 || haptics >= 0 || framegen >= 0 || upscale >= 0 || colour >= 0 || seated >= 0 || canted >= 0 || dlssPreset >= 0 || dlssJitter >= 0; }
 };
 ClickResult Click(Model& m, int element);
 int AimModeOf(int element);   // -1 for non-option elements

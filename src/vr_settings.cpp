@@ -32,6 +32,8 @@ std::atomic<int> cantedMode{0}, cantedStart{-1};   // E085
 std::atomic<int> tiltMode{0};
 std::atomic<int> renderScale{100};
 std::atomic<int> antiAliasing{0};
+std::atomic<int> dlssPreset{1};    // E086: 0 Low (F), 1 High (K)
+std::atomic<int> dlssJitter{1};    // E086: 0 Off, 1 On
 std::atomic<int> adaptiveTriggers{1};   // E064
 std::atomic<int> hapticsStrength{1};
 std::atomic<int> frameGen{0};   // E066
@@ -70,10 +72,12 @@ void Apply(const Values& v)
     cantedMode.store(v.canted ? 1 : 0);
     tiltMode.store(v.tilt == 1 ? 1 : 0);
     renderScale.store(ClampScale(v.scale));
-    antiAliasing.store(v.aa >= 0 && v.aa <= 2 ? v.aa : 0);
+    antiAliasing.store(v.aa >= 0 && v.aa <= 3 ? v.aa : 0);
+    dlssPreset.store(v.dlssPreset ? 1 : 0);
+    dlssJitter.store(v.dlssJitter ? 1 : 0);
     adaptiveTriggers.store(v.triggers ? 1 : 0);
     hapticsStrength.store(ClampHaptics(v.haptics));
-    frameGen.store(v.framegen >= 0 && v.framegen <= 2 ? v.framegen : 0);   // E068: 2 = extrapolation
+    frameGen.store(v.framegen >= 0 && v.framegen <= 3 ? v.framegen : 0);   // E068: 2 = extrap, 3 = native-first Auto
     upscaleChoice.store(ValidUpscale(v.upscale));
 }
 
@@ -104,7 +108,7 @@ bool ReadText(const std::filesystem::path& path, std::string& text)
 
 struct Key { const char* name; int Values::*field; };
 const Key kKeys[] = {{"VrAimMode", &Values::aim}, {"FoveatedRendering", &Values::fovea}, {"VrWalkSpeed", &Values::walk},
-                     {"VrSnapTurnDeg", &Values::snap}, {"VrTurnSpeed", &Values::turn}, {"XrScreenFovDegrees", &Values::screen}, {"VrSharpening", &Values::sharpen}, {"VrVignette", &Values::vignette}, {"VrTiltMode", &Values::tilt}, {"VrRenderScale", &Values::scale}, {"VrAntiAliasing", &Values::aa}, {"VrAdaptiveTriggers", &Values::triggers}, {"VrHaptics", &Values::haptics}, {"XrFrameGen", &Values::framegen}, {"XrUpscale", &Values::upscale}, {"VrColourBoost", &Values::colour}, {"VrSeated", &Values::seated}, {"VrCameraCanted", &Values::canted}, {"VrSettingsProfile", &Values::profile}};
+                     {"VrSnapTurnDeg", &Values::snap}, {"VrTurnSpeed", &Values::turn}, {"XrScreenFovDegrees", &Values::screen}, {"VrSharpening", &Values::sharpen}, {"VrVignette", &Values::vignette}, {"VrTiltMode", &Values::tilt}, {"VrRenderScale", &Values::scale}, {"VrAntiAliasing", &Values::aa}, {"VrAdaptiveTriggers", &Values::triggers}, {"VrHaptics", &Values::haptics}, {"XrFrameGen", &Values::framegen}, {"XrUpscale", &Values::upscale}, {"VrColourBoost", &Values::colour}, {"VrSeated", &Values::seated}, {"VrCameraCanted", &Values::canted}, {"VrDlssPreset", &Values::dlssPreset}, {"XrDlssJitter", &Values::dlssJitter}, {"VrSettingsProfile", &Values::profile}};
 
 std::string Trim(const std::string& s)
 {
@@ -141,12 +145,14 @@ bool Valid(const char* key, int v)
     if (!std::strcmp(key, "VrColourBoost")) return v >= 0 && v <= 2;
     if (!std::strcmp(key, "VrSeated")) return v >= 0 && v <= 1;
     if (!std::strcmp(key, "VrCameraCanted")) return v >= 0 && v <= 1;
+    if (!std::strcmp(key, "VrDlssPreset")) return v == 0 || v == 1;
+    if (!std::strcmp(key, "XrDlssJitter")) return v == 0 || v == 1;
     if (!std::strcmp(key, "VrTiltMode")) return v == 0 || v == 1;
     if (!std::strcmp(key, "VrRenderScale")) return v == 0 || v == RenderScaleQuality || (v >= 25 && v <= 200);
-    if (!std::strcmp(key, "VrAntiAliasing")) return v >= 0 && v <= 2;
+    if (!std::strcmp(key, "VrAntiAliasing")) return v >= 0 && v <= 3;
     if (!std::strcmp(key, "VrAdaptiveTriggers")) return v == 0 || v == 1;
     if (!std::strcmp(key, "VrHaptics")) return v >= 0 && v <= 3;
-    if (!std::strcmp(key, "XrFrameGen")) return v >= 0 && v <= 2;
+    if (!std::strcmp(key, "XrFrameGen")) return v >= 0 && v <= 3;
     if (!std::strcmp(key, "XrUpscale")) return v == 0 || v == 50 || v == 67;
     if (!std::strcmp(key, "VrSettingsProfile")) return v >= 0 && v <= 1000;
     return false;
@@ -184,8 +190,8 @@ std::string Serialize(const Values& v)
               "; RaptureVR settings chosen in the in-headset VR panel. Loaded at start over RaptureVR.ini.\r\n"
               "; Delete this file (or use \"Reset to defaults\" in the panel) to go back to the INI values.\r\n"
               "[RaptureVR]\r\nVrAimMode=%d\r\nFoveatedRendering=%d\r\nVrWalkSpeed=%d\r\nVrSnapTurnDeg=%d\r\nVrTurnSpeed=%d\r\n"
-              "XrScreenFovDegrees=%d\r\nVrVignette=%d\r\nVrTiltMode=%d\r\nVrRenderScale=%d\r\nVrAntiAliasing=%d\r\nVrAdaptiveTriggers=%d\r\nVrHaptics=%d\r\nXrFrameGen=%d\r\nXrUpscale=%d\r\nVrColourBoost=%d\r\nVrSeated=%d\r\nVrCameraCanted=%d\r\nVrSettingsProfile=%d\r\n%s",
-              v.aim, v.fovea, v.walk, v.snap, v.turn, v.screen, v.vignette, v.tilt, v.scale, v.aa, v.triggers, v.haptics, v.framegen, v.upscale, v.colour, v.seated, v.canted, v.profile,
+              "XrScreenFovDegrees=%d\r\nVrVignette=%d\r\nVrTiltMode=%d\r\nVrRenderScale=%d\r\nVrAntiAliasing=%d\r\nVrAdaptiveTriggers=%d\r\nVrHaptics=%d\r\nXrFrameGen=%d\r\nXrUpscale=%d\r\nVrColourBoost=%d\r\nVrSeated=%d\r\nVrCameraCanted=%d\r\nVrDlssPreset=%d\r\nXrDlssJitter=%d\r\nVrSettingsProfile=%d\r\n%s",
+              v.aim, v.fovea, v.walk, v.snap, v.turn, v.screen, v.vignette, v.tilt, v.scale, v.aa, v.triggers, v.haptics, v.framegen, v.upscale, v.colour, v.seated, v.canted, v.dlssPreset, v.dlssJitter, v.profile,
               v.sharpen >= 0 ? ("VrSharpening=" + std::to_string(v.sharpen) + "\r\n").c_str() : "");
     return text;
 }
@@ -210,7 +216,14 @@ void Load(const std::filesystem::path& ini, std::string* log)
     }
     {
         const int a = static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"VrAntiAliasing", 0, ini.c_str()));
-        d.aa = a >= 0 && a <= 2 ? a : 0;   // E063: 2 = FXAA + temporal accumulation (TAA)
+        d.aa = a >= 0 && a <= 3 ? a : 0;
+        {   // E086: VrDlssPreset (0 Low/F, 1 High/K); falls back to XrDlssPreset letter
+            wchar_t ps[16]{};
+            GetPrivateProfileStringW(L"RaptureVR", L"XrDlssPreset", L"K", ps, 16, ini.c_str());
+            const int fromLetter = (ps[0] == L'F' || ps[0] == L'f' || ps[0] == L'0') ? 0 : 1;
+            d.dlssPreset = GetPrivateProfileIntW(L"RaptureVR", L"VrDlssPreset", fromLetter, ini.c_str()) ? 1 : 0;
+            d.dlssJitter = GetPrivateProfileIntW(L"RaptureVR", L"XrDlssJitter", 1, ini.c_str()) ? 1 : 0;
+        }   // E063: 2 = FXAA + temporal accumulation (TAA)
     }
     d.tilt = GetPrivateProfileIntW(L"RaptureVR", L"VrTiltMode", 0, ini.c_str()) == 1 ? 1 : 0;
     d.triggers = GetPrivateProfileIntW(L"RaptureVR", L"VrAdaptiveTriggers", 1, ini.c_str()) ? 1 : 0;   // E064
@@ -219,7 +232,7 @@ void Load(const std::filesystem::path& ini, std::string* log)
         const UINT f = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGen", 0, ini.c_str());
         wchar_t mode[16]{};
         GetPrivateProfileStringW(L"RaptureVR", L"XrFrameGenMode", L"interp", mode, 16, ini.c_str());
-        d.framegen = f == 2 ? 2 : f == 1 ? (_wcsicmp(mode, L"extrap") == 0 ? 2 : 1) : 0;
+        d.framegen = f == 3 ? 3 : f == 2 ? 2 : f == 1 ? (_wcsicmp(mode, L"extrap") == 0 ? 2 : 1) : 0;
     }
     d.upscale = ValidUpscale(static_cast<int>(GetPrivateProfileIntW(L"RaptureVR", L"XrUpscale", 0, ini.c_str())));   // E073
     d.seated = GetPrivateProfileIntW(L"RaptureVR", L"VrSeated", 0, ini.c_str()) ? 1 : 0;   // E079
@@ -295,7 +308,11 @@ void SetSnapTurnDeg(int degrees) { snapTurn.store(ClampSnapTurn(degrees)); }
 int TurnSpeedPercent() { return turnSpeed.load(); }
 void SetTurnSpeedPercent(int percent) { turnSpeed.store(ClampStep(percent, TurnSpeedMin, TurnSpeedMax, TurnSpeedStep)); }
 int AntiAliasing() { return antiAliasing.load(); }
-void SetAntiAliasing(int mode) { antiAliasing.store(mode >= 0 && mode <= 2 ? mode : 0); }
+void SetAntiAliasing(int mode) { antiAliasing.store(mode >= 0 && mode <= 3 ? mode : 0); }
+int DlssPreset() { return dlssPreset.load(); }
+void SetDlssPreset(int mode) { dlssPreset.store(mode ? 1 : 0); }
+int DlssJitter() { return dlssJitter.load(); }
+void SetDlssJitter(int on) { dlssJitter.store(on ? 1 : 0); }
 int RenderScalePercent() { return renderScale.load(); }
 double Overscan(int choice)
 {
@@ -334,7 +351,7 @@ int StartUpscalePercent(const std::filesystem::path& ini)
     if (f == 0 || f == 50 || f == 67) v = f;
     return v;
 }
-void SetFrameGen(int mode) { frameGen.store(mode >= 0 && mode <= 2 ? mode : 0); }
+void SetFrameGen(int mode) { frameGen.store(mode >= 0 && mode <= 3 ? mode : 0); }
 int TiltMode() { return tiltMode.load(); }
 void SetTiltMode(int mode) { tiltMode.store(mode == 1 ? 1 : 0); }
 int VignetteMode() { return vignette.load(); }
@@ -365,6 +382,8 @@ Values Choices()
     v.colour = colourBoost.load();
     v.seated = seatedMode.load();
     v.canted = cantedMode.load();
+    v.dlssPreset = dlssPreset.load();
+    v.dlssJitter = dlssJitter.load();
     v.profile = profileCurrent.load();
     return v;
 }

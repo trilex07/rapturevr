@@ -46,6 +46,7 @@ struct Input {
     XrPosef pose[2]{};           // poses / FOVs N was rendered with (LOCAL space)
     XrFovf fov[2]{};
     XrTime displayTime{};
+    XrTime engineTime{};         // QPC -> XrTime of the engine Present (for decoupled cadence smoothing)
     XrDuration period{};         // E070: predicted display period (extrapolation timing guard)
     bool reset{};                // discontinuity before N (previous frame not on this path, recentre, scene cut ...)
     const char* resetWhy{""};
@@ -60,6 +61,9 @@ struct Input {
     float camRot[2][9]{};        //   columns, rot[3*c + r]) and position (m), and the eye camera's far plane (the engine's
     float camPos[2][3]{};        //   linear depth = view depth / far): per-eye depth -> game motion vectors (XrFrameGenMotion)
     float camFar{};
+    bool preBuiltTried{};        // E086: xr_screen already ran eyedepth::TakeFrame+Build (shared with DLAA)
+    ID3D11Texture2D* preBuiltMotion[2]{};
+    ID3D11Texture2D* preBuiltDepth[2]{};
 };
 struct Output {
     bool synthesized{};          // eye[] holds S: submit with pose[]/fov[]; false: eye[] holds N (submit N, repeat next)
@@ -87,6 +91,7 @@ bool CopyNative(ID3D11DeviceContext* context, ID3D11Texture2D* const eye[2]);
 // E070: displayTime = the period k+1 display time; t = 1 + (displayTime - N's display) / (N's display - N-1's display)
 // (1.5 for an even 2-period cadence); an irregular cadence (N-1 -> N not 2 periods +- 25 %, or t > 1.6) shows N again.
 bool SynthesizeNext(ID3D11DeviceContext* context, ID3D11Texture2D* const eye[2], Output& out, XrTime displayTime = 0);
+bool AutoGapReady(XrTime displayTime, XrDuration period);
 // E070: txfg GPU ms of the frames since the last call (any thread); false without data.
 bool TakeGpu(double& sumMs, unsigned& frames);
 // The repeat path ran in Quality (setting off, not a projection frame ...): history restarts at the next push.

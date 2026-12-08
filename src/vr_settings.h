@@ -117,10 +117,17 @@ float SharpenOvershoot(bool quality);
 // E071 contrast knee (VrSharpenKneeQuality %, 0..100 of the UNORM range, 0 = off): the amount fades to 0 where the
 // 4-neighbour range reaches the knee, so aliased high-contrast edges are not sharpened (motion flicker), textures are.
 float SharpenKnee(bool quality);
-// E052 own anti-aliasing on the eye images (src/eye_aa.cpp): 0 off, 1 FXAA, 2 FXAA + temporal accumulation (E063 TAA).
+// E052 own anti-aliasing on the eye images (src/eye_aa.cpp, src/xr_dlss.cpp):
+// 0 off, 1 FXAA, 2 FXAA + temporal accumulation (E063 TAA), 3 NVIDIA NGX DLAA (E086).
 // INI/file `VrAntiAliasing`.
 int AntiAliasing();
 void SetAntiAliasing(int mode);
+// E086 DLAA options (live in VR panel): VrDlssPreset 0 = Low (Preset F, fast CNN) / 1 = High (Preset K, Transformer);
+// XrDlssJitter 0 = Off / 1 = On (Halton sub-pixel projection jitter).
+int DlssPreset();
+void SetDlssPreset(int mode);            // 0/1
+int DlssJitter();
+void SetDlssJitter(int on);              // 0/1
 void SetRenderScalePercent(int percent); // 0 (Performance), 1 (Quality) or clamped to 25..200
 // E064 controller feedback (src/haptics_policy.h, Controls page): PSVR2 adaptive triggers 0 off / 1 on (INI/file
 // `VrAdaptiveTriggers`, default 1) and haptics strength 0 off / 1 light / 2 medium / 3 strong (`VrHaptics`, default 1).
@@ -132,7 +139,7 @@ void SetHapticsStrength(int strength);   // clamped to 0..3
 // (trilex-xr-framegen) between the last two engine frames; E068: 2 = extrapolated past the newest engine frame (no added
 // latency, experimental). INI/file `XrFrameGen`, default 0 (INI `XrFrameGenMode=extrap` turns 1 into 2); live (no restart).
 int FrameGen();
-void SetFrameGen(int mode);              // 0/1/2
+void SetFrameGen(int mode);              // 0 repeat, 1 interpolation, 2 extrapolation, 3 native-first Auto
 // E073 upscaler (trilex-xr-framegen API v7): the engine renders each eye at XrUpscale % of the eye size per axis (0 = off,
 // 67 = Quality, 50 = Performance) and txfg upscales to the eye size (EASU + RCAS). INI/file `XrUpscale`, default 0. The
 // engine eye size is fixed at the start (E059), so a change applies at the next start; res-adapt keeps choosing the eye
@@ -152,13 +159,15 @@ struct Values {
     int colour{0};                 // E078 (0 / 1 / 2)
     int seated{0};                 // E079 (0 / 1)
     int canted{0};                 // E085 (0 / 1)
+    int dlssPreset{1};             // E086 (0 = Low/F, 1 = High/K)
+    int dlssJitter{1};             // E086 (0 = Off, 1 = On)
     // E056: settings profile of the file (INI VrSettingsProfile). A file from an older profile keeps every choice except
     // VrRenderScale, which falls back to the INI default (a new performance default reaches users with a saved file).
     // Not part of operator==.
     int profile{0};
     bool operator==(const Values& o) const
     {
-        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && upscale == o.upscale && colour == o.colour && seated == o.seated && canted == o.canted;
+        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && upscale == o.upscale && colour == o.colour && seated == o.seated && canted == o.canted && dlssPreset == o.dlssPreset && dlssJitter == o.dlssJitter;
     }
 };
 // Pure helpers (no files, no globals; tests/laser_smoke.cpp covers them at L1).

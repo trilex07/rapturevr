@@ -54,3 +54,9 @@ picked 60 + 30, later half rate (52.3 fps in two-thirds). Headset: Steam Frame (
 | Id | Report | Finding | Status |
 |---|---|---|---|
 | B001 | Double image / eye strain in the whole game. Tester A/B: `VrCameraCanted=0` fixes it (the second step, after `XrFrameGen=0`). | Canted eyes (E055) are consistent in code (rendered rotation = submitted pose), yet on PSVR2 via Steam the turned poses produce a binocular mismatch. Exact place (stream path, runtime reprojection of rotated views) unknown; the symmetric cover frustum avoids it. | **fixed, confirmed L4 (tester, PSVR2 via Steam)**. E085: `VrCameraCanted` default 0, VR panel toggle on the Controls page (applies at the next start). |
+
+## Tester report 2026-12-07 (phylum_sinter, Quest 3 via Virtual Desktop, E086 build)
+
+| Id | Report | Finding | Status |
+|---|---|---|---|
+| B009 | Lizzie chapter (past the windmill, end of the road by the pool, where the music and the "Lizzie" title start): "one eye had all the weather, the other a different season". With or without DLSS. | Owner L4 2026-12-08 at the spot: left eye = G-buffer normals picture (grey sky, no lighting, no guiding light), right eye normal; desktop mirror too; AA mode irrelevant. Log/trace (E087): in that snow area the engine binds the left stereo texture as a render target during the right eye (snow pass scratch use, inferred), after the left eye's image was finished; xr_screen took the eyes at Present. | **fixed, confirmed L4 (owner)** with E087 `XrSaveLeftEye=1`: copy of the left eye at the right-eye start, submitted instead. Left open: the chapter title is drawn into the engine texture later, so it shows in the right eye only there; desktop mirror stays blue there. Mode 2 (copy back into the engine texture) fixes both at L2 but gave a black/flickering left eye at L4 (decoupled presenter suspected). Tester package 20261208. |

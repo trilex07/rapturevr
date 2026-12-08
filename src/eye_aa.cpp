@@ -550,4 +550,70 @@ bool ApplyTemporal(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Tex
     }
     return true;
 }
+
+bool ApplyPostGrade(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Texture2D* dst)
+{
+    const int colour = vrsettings::ColourBoost();
+    const float sharp = !vrsettings::EngineSharpen() && vrsettings::SharpenPercent() > 0
+                            ? static_cast<float>(vrsettings::SharpenPercent()) * 0.004f   // gentle sharpening for DLAA (100 % = 0.4)
+                            : 0.0f;
+    if (colour <= 0 && sharp <= 0.0f) return false;
+    if (failed || !context || !src || !dst) return false;
+    if (!ready) { if (!Init(context)) { failed = true; return false; } ready = true; }
+    D3D11_TEXTURE2D_DESC sdsc{}, ddsc{};
+    src->GetDesc(&sdsc); dst->GetDesc(&ddsc);
+    if (sdsc.Width != ddsc.Width || sdsc.Height != ddsc.Height || sdsc.SampleDesc.Count != 1) return false;
+    if (refused.count(dst)) return false;
+    auto& rtv = rtvs[dst];
+    if (!rtv) {
+        if (!(ddsc.BindFlags & D3D11_BIND_RENDER_TARGET) || (!Typeless(ddsc.Format) && Unorm(ddsc.Format) != ddsc.Format)) {
+            refused[dst] = true; rtvs.erase(dst); return false;
+        }
+        D3D11_RENDER_TARGET_VIEW_DESC rv{};
+        rv.Format = Unorm(ddsc.Format); rv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        if (FAILED(device->CreateRenderTargetView(dst, &rv, &rtv))) { refused[dst] = true; rtvs.erase(dst); return false; }
+        if (rtvs.size() > 64) { rtvs.clear(); srvs.clear(); }
+    }
+    auto& srv = srvs[src];
+    if (!srv) {
+        if (!(sdsc.BindFlags & D3D11_BIND_SHADER_RESOURCE)) { srvs.erase(src); return false; }
+        D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+        sv.Format = Unorm(sdsc.Format); sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; sv.Texture2D.MipLevels = 1;
+        if (FAILED(device->CreateShaderResourceView(src, &sv, &srv))) { srvs.erase(src); return false; }
+    }
+    ComPtr<ID3D11DeviceContext1> context1;
+    if (FAILED(context->QueryInterface(IID_PPV_ARGS(&context1)))) return false;
+    ComPtr<ID3DDeviceContextState> previous;
+    context1->SwapDeviceContextState(ownState.Get(), &previous);
+    TaaConstants k{};
+    k.opt[0] = 0.0f;   // no overshoot halos over DLAA
+    k.opt[1] = sharp;
+    k.opt[2] = static_cast<float>(sdsc.Width);
+    k.opt[3] = static_cast<float>(sdsc.Height);
+    k.m[1][3] = 0.30f; // contrast knee: protect high-contrast edges
+    context->UpdateSubresource(taaConstants.Get(), 0, nullptr, &k, 0, 0);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->IASetInputLayout(nullptr);
+    context->VSSetShader(vs.Get(), nullptr, 0);
+    context->PSSetShader(psSharp.Get(), nullptr, 0);
+    ID3D11Buffer* cbs[2] = {constants.Get(), taaConstants.Get()};
+    context->PSSetConstantBuffers(0, 2, cbs);
+    BindGrade(context);
+    ID3D11ShaderResourceView* hin[2] = {nullptr, srv.Get()};
+    context->PSSetShaderResources(0, 2, hin);
+    context->PSSetSamplers(0, 1, sampler.GetAddressOf());
+    context->RSSetState(raster.Get());
+    D3D11_VIEWPORT vp{0, 0, static_cast<float>(sdsc.Width), static_cast<float>(sdsc.Height), 0, 1};
+    context->RSSetViewports(1, &vp);
+    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    context->OMSetDepthStencilState(nullptr, 0);
+    context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+    context->Draw(3, 0);
+    ID3D11ShaderResourceView* none[2]{};
+    context->PSSetShaderResources(0, 2, none);
+    ID3D11RenderTargetView* noRt{};
+    context->OMSetRenderTargets(1, &noRt, nullptr);
+    context1->SwapDeviceContextState(previous.Get(), nullptr);
+    return true;
+}
 }

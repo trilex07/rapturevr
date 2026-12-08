@@ -775,6 +775,7 @@ void Diagnose()
                     client.targets = [](ID3D11DeviceContext* c, unsigned n, ID3D11RenderTargetView* const* v, ID3D11DepthStencilView* d) {
                         eyedepth::OnTargets(c, n, v, d);
                         fovea::OnTargets(c, n, v, d);
+                        xrdiag::OnTargets(c, n, v);   // E087b
                     };
                     client.viewports = &fovea::OnViewports;
                     client.present = &fovea::OnPresent;

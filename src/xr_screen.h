@@ -55,5 +55,12 @@ void EnablePad(bool on);
 // Diagnostic: save one same-frame eye pair at the next scene Present (at most 24 per run; needs
 // XrCaptureEverySeconds > 0, i.e. the runner's -CaptureEyes). Thread-safe.
 void RequestCapture();
+// E087 (owner L4 2026-12-08, Lizzie chapter snow): the engine's left stereo texture is reused as a scratch target by a
+// later pass (snow) during the right eye, so at Present it held a G-buffer normals copy. Called by vr_camera when an eye
+// camera starts (render thread): at the first right-eye start the left eye's finished image is copied to a private
+// texture that Present submits instead (XrSaveLeftEye=1, default).
+void OnEyeStart(int eye);
+// E087b: render-target binds (light hook): restores the saved left eye before the UI draws into it.
+void OnTargets(struct ID3D11DeviceContext* context, unsigned count, struct ID3D11RenderTargetView* const* views);
 }
 #endif
