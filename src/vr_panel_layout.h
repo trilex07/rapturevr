@@ -52,7 +52,10 @@ inline const RECT kDlssLabel{28, 1090, 296, 1164};
 inline const Box kDlss[2] = {{DlssLow, {300, 1094, 434, 1160}}, {DlssHigh, {442, 1094, 576, 1160}}};
 inline const RECT kJitLabel{596, 1090, 726, 1164};
 inline const Box kJit[2] = {{JitterOff, {734, 1094, 930, 1160}}, {JitterOn, {940, 1094, 1136, 1160}}};
-inline const RECT kControlsBox{16, 1176, 1136, 1250};
+inline const RECT kAreaLabel{28,1172,540,1246};
+inline const Box kArea[3] = {{DlaaToggle,{544,1176,720,1242}}, {DlaaLess,{740,1176,846,1242}}, {DlaaMore,{1028,1176,1136,1242}}};
+inline const RECT kPercent{846,1176,1028,1242};
+inline const RECT kControlsBox{16, 1258, 1136, 1332};
 // E049 Controls page: tilt input row. E073: rows moved up 30 px (binding list packed tighter) for the upscaler row.
 inline const RECT kTiltLabel{40, 712, 560, 760};
 inline const Box kTilt[2] = {{TiltStick, {584, 704, 852, 770}}, {TiltHand, {868, 704, 1136, 770}}};

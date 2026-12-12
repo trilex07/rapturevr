@@ -73,6 +73,7 @@ void SetEye(int eye, float renderedL, float renderedR, float renderedU, float re
             float lensL, float lensR, float lensU, float lensD);
 
 // xr_screen frame loop: gaze direction in VIEW space (-Z forward), valid or not this frame.
+void DlaaCentre(int e, float& u, float& v);
 void SetGaze(const float direction[3], bool valid);
 // E073 lab: FoveationSimGaze=1 -> true and a synthetic gaze for this frame (direction in VIEW space, valid flag).
 bool SimGaze(float direction[3], bool& valid);

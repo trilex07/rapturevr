@@ -1361,6 +1361,10 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
                                                    : (frame.predictedDisplayPeriod > 0 ? static_cast<float>(frame.predictedDisplayPeriod) * 1e-6f : 11.111f);
                             di.deltaMs = dtMs;
                             di.reset = dlssReset;
+                            if (vrsettings::DlaaWindow() && !xrlaser::EditingSettings()) {
+                                di.area = vrsettings::DlaaArea();
+                                for (int e = 0; e < 2; ++e) fovea::DlaaCentre(e, di.u[e], di.v[e]);
+                            }
                             const xrdlss::EvalOutput dout = xrdlss::Evaluate(context, di);
                             if (dout.ok && dout.color[0] && dout.color[1]) {
                                 for (unsigned eye = 0; eye < 2; ++eye) {

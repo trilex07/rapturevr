@@ -22,6 +22,7 @@
 namespace xrlaser {
 // From xrdiag::Enable (reads the INI next to the log). `anchored`/`pad` are the screen's own settings.
 void Configure(const std::filesystem::path& log, bool anchored, bool pad);
+bool EditingSettings();
 bool Enabled();
 // After the session exists (render thread). Creates the small layer images; false disables the laser.
 bool Create(PFN_xrGetInstanceProcAddr get, XrInstance instance, XrSession session, ID3D11Device* device, int64_t format);

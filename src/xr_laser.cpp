@@ -190,6 +190,7 @@ void RefreshModel()
     s.model.scale = vrsettings::RenderScalePercent();
     s.model.aa = vrsettings::AntiAliasing();
     s.model.dlaaAvailable = xrdlss::Available();
+    s.model.dlaaWindow = vrsettings::DlaaWindow(); s.model.dlaaArea = vrsettings::DlaaArea();
     s.model.dlssPreset = vrsettings::DlssPreset();
     s.model.dlssJitter = vrsettings::DlssJitter();
     s.model.triggers = vrsettings::AdaptiveTriggers();
@@ -243,6 +244,7 @@ void PanelClick(int element)
         vrsettings::SetAntiAliasing(result.aa);
         Log("vr-settings: VrAntiAliasing -> %d from the VR panel\n", vrsettings::AntiAliasing());
     }
+    if (result.dlaaWindow >= 0) vrsettings::SetDlaaWindow(result.dlaaWindow, result.dlaaArea);
     if (result.dlssPreset >= 0) {
         vrsettings::SetDlssPreset(result.dlssPreset);
         Log("vr-settings: VrDlssPreset -> %d (%s) from the VR panel (E086)\n", vrsettings::DlssPreset(), vrsettings::DlssPreset() ? "High/K" : "Low/F");
@@ -395,6 +397,7 @@ void Configure(const std::filesystem::path& log, bool anchored, bool pad)
     if (s.steps) if (HANDLE thread = CreateThread(nullptr, 0, Steps, nullptr, 0, nullptr)) CloseHandle(thread);
 }
 
+bool EditingSettings() { return s.model.expanded; }
 bool Enabled() { return s.enabled; }
 
 bool Create(PFN_xrGetInstanceProcAddr get, XrInstance instance, XrSession session, ID3D11Device* device, int64_t format)

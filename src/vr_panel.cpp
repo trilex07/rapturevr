@@ -150,6 +150,7 @@ bool RectOf(int element, RECT& r)
     for (const Box& b : kCol) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kPos) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kDlss) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kArea) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kJit) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kRes) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kAa) if (b.element == element) { r = b.r; return true; }
@@ -204,6 +205,11 @@ int HitElement(const Model& m, float u, float v)
     for (const Box& b : kPos) if (Inside(b.r, x, y)) return b.element;
     if (m.dlaaAvailable) {
         for (const Box& b : kDlss) if (Inside(b.r, x, y)) return b.element;
+        if (m.aa == 3 && m.dlaaAvailable) {
+            if (Inside(kArea[0].r,x,y)) return DlaaToggle;
+            if (m.dlaaWindow && m.dlaaArea > 20 && Inside(kArea[1].r,x,y)) return DlaaLess;
+            if (m.dlaaWindow && m.dlaaArea < 60 && Inside(kArea[2].r,x,y)) return DlaaMore;
+        }
         for (const Box& b : kJit) if (Inside(b.r, x, y)) return b.element;
     }
     for (const Box& b : kRes) if (Inside(b.r, x, y)) return b.element;
@@ -267,6 +273,12 @@ ClickResult Click(Model& m, int element)
     if (col >= 0 && col != m.colour) { m.colour = col; r.colour = col; }
     const int pos = element == PosStand ? 0 : element == PosSeat ? 1 : -1;   // E079: a change also recentres (xr_laser)
     if (pos >= 0 && pos != m.seated) { m.seated = pos; r.seated = pos; }
+    if (m.aa == 3 && m.dlaaAvailable && (element == DlaaToggle ||
+        (m.dlaaWindow && ((element == DlaaLess && m.dlaaArea > 20) || (element == DlaaMore && m.dlaaArea < 60))))) {
+        if (element == DlaaToggle) m.dlaaWindow = !m.dlaaWindow;
+        else m.dlaaArea += element == DlaaMore ? 1 : -1;
+        r.dlaaWindow = m.dlaaWindow; r.dlaaArea = m.dlaaArea;
+    }
     if ((element == DlssLow || element == DlssHigh) && m.dlaaAvailable) {
         const int p = element == DlssHigh ? 1 : 0;
         if (p != m.dlssPreset) { m.dlssPreset = p; r.dlssPreset = p; }
@@ -413,6 +425,16 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         Text(dc, L"Jitter:", kJitLabel, 30, false, m.dlaaAvailable ? kText : kDim, kLeft);
         Button(dc, kJit[0].r, L"Off", m.dlssJitter == 0 && m.dlaaAvailable, m.hover == JitterOff, 28);
         Button(dc, kJit[1].r, L"On", m.dlssJitter == 1 && m.dlaaAvailable, m.hover == JitterOn, 28);
+        if (m.aa == 3 && m.dlaaAvailable) {
+            Text(dc, L"DLAA Foveation", kAreaLabel, 30, false, kText, kLeft);
+            Button(dc, kArea[0].r, m.dlaaWindow ? L"On" : L"Off", m.dlaaWindow != 0, m.hover == DlaaToggle, 28);
+            if (m.dlaaWindow) {
+                wchar_t pct[12]{}; swprintf_s(pct, L"%d%%", m.dlaaArea);
+                Text(dc, pct, kPercent, 28, false, kText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                if (m.dlaaArea > 20) Button(dc, kArea[1].r, L"-", false, m.hover == DlaaLess, 28);
+                if (m.dlaaArea < 60) Button(dc, kArea[2].r, L"+", false, m.hover == DlaaMore, 28);
+            }
+        }
         AccentButton(dc, kControlsBox, L"Controls", m.hover == Controls);
     }
     GdiFlush();

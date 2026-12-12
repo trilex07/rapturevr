@@ -1,5 +1,6 @@
 // See xr_dlss.h (E086): NVIDIA NGX D3D11 DLAA for RaptureVR.
 #include "xr_dlss.h"
+#include "gaze_dlaa_d3d11.h"
 #include "vr_settings.h"
 #include <Windows.h>
 #include <d3d11_1.h>
@@ -95,6 +96,8 @@ struct State {
     bool ready{};
     bool pendingReset{true};
     ComPtr<ID3DDeviceContextState> ctxState;
+    gaze_dlaa::Pipeline11 window;
+    bool cropFailed{};
     ComPtr<ID3D11Texture2D> outTex[2];
     uint32_t outW{}, outH{};
     DXGI_FORMAT outFmt{DXGI_FORMAT_UNKNOWN};
@@ -371,6 +374,7 @@ bool EnsureOutputsLocked(ID3D11Device* device, uint32_t w, uint32_t h, DXGI_FORM
 {
     const DXGI_FORMAT fmt = UnormFormatOf(srcFmt);
     if (s.outTex[0] && s.outTex[1] && s.outW == w && s.outH == h && s.outFmt == fmt) return true;
+    s.window = {};
     s.outTex[0].Reset();
     s.outTex[1].Reset();
     s.outW = s.outH = 0;
@@ -501,6 +505,24 @@ EvalOutput Evaluate(ID3D11DeviceContext* context, const EvalInput& in)
     }
 
     ContextStateGuard guard(context, s.ctxState.Get());
+    auto& pipe = s.window;
+    bool crop = in.area > 0 && !s.cropFailed && guard.swapped;
+    gaze_dlaa::Window rect[2]{};
+    if (crop) {
+        for (int e = 0; e < 2; ++e)
+            rect[e] = gaze_dlaa::Place(cd.Width, cd.Height, {in.u[e], in.v[e]}, pipe.previous[e],
+                                      in.reset || s.pendingReset, in.area);
+        if (pipe.width && (pipe.focus_w != rect[0].w || pipe.focus_h != rect[0].h ||
+            pipe.width != cd.Width || pipe.height != cd.Height)) pipe = {};
+        if ((!pipe.width && !pipe.Init(device.Get(), cd.Width, cd.Height, rect[0], s.outTex)) ||
+            !pipe.Inputs(device.Get(), 0, in.color[0], in.motion[0]) ||
+            !pipe.Inputs(device.Get(), 1, in.color[1], in.motion[1])) {
+            s.cropFailed = s.pendingReset = true;
+            pipe = {};
+            crop = false;
+            Log("xr-dlss: area resources unavailable, using full DLAA\n");
+        }
+    }
     const int timerIdx = BeginTimer(context, device.Get());
 
     const bool doReset = in.reset || s.pendingReset;
@@ -508,10 +530,17 @@ EvalOutput Evaluate(ID3D11DeviceContext* context, const EvalInput& in)
 
     for (int e = 0; e < 2; ++e) {
         auto& eye = s.eyes[e];
-        if (!EnsureEyeLocked(context, eye, e, cd.Width, cd.Height)) {
+        const auto& a = rect[e];
+        if (!EnsureEyeLocked(context, eye, e, crop ? a.w : cd.Width, crop ? a.h : cd.Height)) {
             EndTimer(context, timerIdx);
             ++s.w.errors;
             ++s.totErrors;
+            if (crop) {
+                s.cropFailed = s.pendingReset = true;
+                eye.failed = false;
+                ReleaseEyeLocked(eye);
+                return {};
+            }
             s.failed.store(true, std::memory_order_release);
             s.available.store(false, std::memory_order_release);
             return out;
@@ -525,6 +554,14 @@ EvalOutput Evaluate(ID3D11DeviceContext* context, const EvalInput& in)
         ep.InJitterOffsetY = in.jitterY[e];
         ep.InRenderSubrectDimensions = {cd.Width, cd.Height};
         ep.InReset = (doReset || eye.frames == 0) ? 1 : 0;
+        if (crop) {
+            pipe.Dispatch(context, e, a, false);
+            ep.Feature.pInOutput = pipe.focus[e].Get();
+            ep.pInMotionVectors = pipe.local_mv[e].Get();
+            ep.InColorSubrectBase = ep.InDepthSubrectBase = {a.x,a.y};
+            ep.InRenderSubrectDimensions = {a.w,a.h};
+            ep.InReset = (a.reset || !eye.frames) ? 1 : 0;
+        }
         // eye_depth computes motion = prev_px - cur_px in pixels (+x right, +y down),
         // matching NGX DLSS MVLowRes pixel-space convention directly (scale = 1.0).
         ep.InMVScaleX = 1.0f;
@@ -537,6 +574,11 @@ EvalOutput Evaluate(ID3D11DeviceContext* context, const EvalInput& in)
         s.lastNgxResult = static_cast<uint32_t>(res);
         if (NVSDK_NGX_FAILED(res)) {
             EndTimer(context, timerIdx);
+            if (crop) {
+                ++s.w.errors; ++s.totErrors;
+                s.cropFailed = s.pendingReset = true;
+                return {};
+            }
             eye.failed = true;
             ++s.w.errors;
             ++s.totErrors;
@@ -546,6 +588,11 @@ EvalOutput Evaluate(ID3D11DeviceContext* context, const EvalInput& in)
                 e, static_cast<unsigned>(res));
             return out;
         }
+        if (crop) {
+            pipe.Dispatch(context, e, a, true, in.jitterX[e], in.jitterY[e]);
+            out.windowWidth = a.w; out.windowHeight = a.h;
+        }
+        pipe.previous[e] = crop ? a : gaze_dlaa::Window{};
         ++eye.frames;
         out.color[e] = s.outTex[e].Get();
     }
@@ -575,6 +622,7 @@ void ReleaseFeatures()
     std::lock_guard<std::mutex> lock(s.mutex);
     s.pendingReset = true;
 #ifdef RAPTURE_NGX
+    s.window = {}; s.cropFailed = false;
     for (auto& e : s.eyes) ReleaseEyeLocked(e);
 #endif
     s.outTex[0].Reset();

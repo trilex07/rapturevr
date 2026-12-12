@@ -348,6 +348,16 @@ bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
                 Txt(g, L"Jitter:", RF(kJitLabel), 28, false, m.dlaaAvailable ? kTextC : kDimC, StringAlignmentNear, true);
                 Btn(g, kJit[0].r, L"Off", m.dlssJitter == 0 && m.dlaaAvailable, m.hover == JitterOff, 28);
                 Btn(g, kJit[1].r, L"On", m.dlssJitter == 1 && m.dlaaAvailable, m.hover == JitterOn, 28);
+                if (m.aa == 3 && m.dlaaAvailable) {
+                    Label(g, kAreaLabel, L"DLAA Foveation", ISharpen, kTextC);
+                    Btn(g, kArea[0].r, m.dlaaWindow ? L"On" : L"Off", m.dlaaWindow != 0, m.hover == DlaaToggle, 28);
+                    if (m.dlaaWindow) {
+                        wchar_t pct[12]{}; swprintf_s(pct, L"%d%%", m.dlaaArea);
+                        Txt(g, pct, RF(kPercent), 28, false, kTextC, StringAlignmentCenter, true);
+                        if (m.dlaaArea > 20) Btn(g, kArea[1].r, L"-", false, m.hover == DlaaLess, 28);
+                        if (m.dlaaArea < 60) Btn(g, kArea[2].r, L"+", false, m.hover == DlaaMore, 28);
+                    }
+                }
                 Accent(g, kControlsBox, L"Controls", m.hover == Controls);
                 if (skin.icon[IControls]) IconAt(g, IControls, kControlsBox.left + 360.f, kControlsBox.top + 13.f, 48);
             }

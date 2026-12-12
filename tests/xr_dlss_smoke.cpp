@@ -104,6 +104,8 @@ int main(int argc, char** argv)
                     cd.Width = kW; cd.Height = kH; cd.MipLevels = 1; cd.ArraySize = 1;
                     cd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; cd.SampleDesc.Count = 1;
                     cd.Usage = D3D11_USAGE_DEFAULT; cd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                    if (!bench) for (UINT y=0;y<kH;++y) for (UINT x=0;x<kW;++x)
+                        colorPixels[y*kW+x]=0xff000000u | ((x*220u/kW)<<8) | (e ? 0x00e00000u : 0xe0u);
                     D3D11_SUBRESOURCE_DATA csd{colorPixels.data(), kW * 4, 0};
                     fails += Check(SUCCEEDED(device->CreateTexture2D(&cd, &csd, &color[e])), "create color tex");
 
@@ -129,8 +131,33 @@ int main(int argc, char** argv)
                     in.jitterY[0] = in.jitterY[1] = jy;
                     in.deltaMs = 11.111f;
                     in.reset = (frame == 0);
+                    if (!bench) {
+                        constexpr int areas[]{20,60,42,0};
+                        in.area = areas[frame]; in.u[0] = .05f; in.u[1] = .95f;
+                    }
                     const xrdlss::EvalOutput out = xrdlss::Evaluate(ctx.Get(), in);
                     fails += Check(out.ok && out.color[0] != nullptr && out.color[1] != nullptr, "NGX DLAA Evaluate ok");
+                    const double area = 100. * out.windowWidth * out.windowHeight / kW / kH;
+                    fails += Check(std::abs(area - in.area) < 1.4, "window size per eye");
+                    if (!bench) std::printf("request %d actual %.2f%% (0 = full)\n",in.area,area);
+                    if (!bench && out.ok) for (int e=0;e<2;++e) {
+                        D3D11_TEXTURE2D_DESC desc{};
+                        out.color[e]->GetDesc(&desc);
+                        desc.BindFlags=desc.MiscFlags=0; desc.Usage=D3D11_USAGE_STAGING;
+                        desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+                        ComPtr<ID3D11Texture2D> staging;
+                        if (FAILED(device->CreateTexture2D(&desc,nullptr,&staging))) { ++fails; continue; }
+                        ctx->CopyResource(staging.Get(),out.color[e]);
+                        D3D11_MAPPED_SUBRESOURCE mapped{};
+                        if (FAILED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped))) { ++fails; continue; }
+                        unsigned bad=0;
+                        for (UINT y=1;y<kH;y+=11) for (UINT x=1;x<kW;x+=11) {
+                            const auto* px=static_cast<const unsigned char*>(mapped.pData)+mapped.RowPitch*y+4*x;
+                            if (px[e*2]<180 || px[2-e*2]>20 || std::abs(int(px[1])-int(x*220/kW))>20) ++bad;
+                        }
+                        ctx->Unmap(staging.Get(),0);
+                        fails+=Check(!bad,"correct stereo tag and gradient inside and outside");
+                    }
                     if (bench) {
                         // Drain GPU so each iteration reflects steady-state timestamp timing
                         ComPtr<ID3D11Query> ev;

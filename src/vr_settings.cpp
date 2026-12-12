@@ -4,6 +4,7 @@
 #include <KnownFolders.h>
 #include <ShlObj.h>
 #include <atomic>
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +33,7 @@ std::atomic<int> cantedMode{0}, cantedStart{-1};   // E085
 std::atomic<int> tiltMode{0};
 std::atomic<int> renderScale{100};
 std::atomic<int> antiAliasing{0};
+std::atomic<int> dlaaWindow{0}, dlaaArea{42};
 std::atomic<int> dlssPreset{1};    // E086: 0 Low (F), 1 High (K)
 std::atomic<int> dlssJitter{1};    // E086: 0 Off, 1 On
 std::atomic<int> adaptiveTriggers{1};   // E064
@@ -73,6 +75,7 @@ void Apply(const Values& v)
     tiltMode.store(v.tilt == 1 ? 1 : 0);
     renderScale.store(ClampScale(v.scale));
     antiAliasing.store(v.aa >= 0 && v.aa <= 3 ? v.aa : 0);
+    SetDlaaWindow(v.dlaaWindow, v.dlaaArea);
     dlssPreset.store(v.dlssPreset ? 1 : 0);
     dlssJitter.store(v.dlssJitter ? 1 : 0);
     adaptiveTriggers.store(v.triggers ? 1 : 0);
@@ -108,7 +111,7 @@ bool ReadText(const std::filesystem::path& path, std::string& text)
 
 struct Key { const char* name; int Values::*field; };
 const Key kKeys[] = {{"VrAimMode", &Values::aim}, {"FoveatedRendering", &Values::fovea}, {"VrWalkSpeed", &Values::walk},
-                     {"VrSnapTurnDeg", &Values::snap}, {"VrTurnSpeed", &Values::turn}, {"XrScreenFovDegrees", &Values::screen}, {"VrSharpening", &Values::sharpen}, {"VrVignette", &Values::vignette}, {"VrTiltMode", &Values::tilt}, {"VrRenderScale", &Values::scale}, {"VrAntiAliasing", &Values::aa}, {"VrAdaptiveTriggers", &Values::triggers}, {"VrHaptics", &Values::haptics}, {"XrFrameGen", &Values::framegen}, {"XrUpscale", &Values::upscale}, {"VrColourBoost", &Values::colour}, {"VrSeated", &Values::seated}, {"VrCameraCanted", &Values::canted}, {"VrDlssPreset", &Values::dlssPreset}, {"XrDlssJitter", &Values::dlssJitter}, {"VrSettingsProfile", &Values::profile}};
+                     {"VrSnapTurnDeg", &Values::snap}, {"VrTurnSpeed", &Values::turn}, {"XrScreenFovDegrees", &Values::screen}, {"VrSharpening", &Values::sharpen}, {"VrVignette", &Values::vignette}, {"VrTiltMode", &Values::tilt}, {"VrRenderScale", &Values::scale}, {"VrAntiAliasing", &Values::aa}, {"VrAdaptiveTriggers", &Values::triggers}, {"VrHaptics", &Values::haptics}, {"XrFrameGen", &Values::framegen}, {"XrUpscale", &Values::upscale}, {"VrColourBoost", &Values::colour}, {"VrSeated", &Values::seated}, {"VrCameraCanted", &Values::canted}, {"XrFoveatedDLAA", &Values::dlaaWindow}, {"XrFoveatedDLAAArea", &Values::dlaaArea}, {"VrDlssPreset", &Values::dlssPreset}, {"XrDlssJitter", &Values::dlssJitter}, {"VrSettingsProfile", &Values::profile}};
 
 std::string Trim(const std::string& s)
 {
@@ -145,6 +148,8 @@ bool Valid(const char* key, int v)
     if (!std::strcmp(key, "VrColourBoost")) return v >= 0 && v <= 2;
     if (!std::strcmp(key, "VrSeated")) return v >= 0 && v <= 1;
     if (!std::strcmp(key, "VrCameraCanted")) return v >= 0 && v <= 1;
+    if (!std::strcmp(key, "XrFoveatedDLAA")) return v == 0 || v == 1;
+    if (!std::strcmp(key, "XrFoveatedDLAAArea")) return v >= 20 && v <= 60;
     if (!std::strcmp(key, "VrDlssPreset")) return v == 0 || v == 1;
     if (!std::strcmp(key, "XrDlssJitter")) return v == 0 || v == 1;
     if (!std::strcmp(key, "VrTiltMode")) return v == 0 || v == 1;
@@ -190,8 +195,8 @@ std::string Serialize(const Values& v)
               "; RaptureVR settings chosen in the in-headset VR panel. Loaded at start over RaptureVR.ini.\r\n"
               "; Delete this file (or use \"Reset to defaults\" in the panel) to go back to the INI values.\r\n"
               "[RaptureVR]\r\nVrAimMode=%d\r\nFoveatedRendering=%d\r\nVrWalkSpeed=%d\r\nVrSnapTurnDeg=%d\r\nVrTurnSpeed=%d\r\n"
-              "XrScreenFovDegrees=%d\r\nVrVignette=%d\r\nVrTiltMode=%d\r\nVrRenderScale=%d\r\nVrAntiAliasing=%d\r\nVrAdaptiveTriggers=%d\r\nVrHaptics=%d\r\nXrFrameGen=%d\r\nXrUpscale=%d\r\nVrColourBoost=%d\r\nVrSeated=%d\r\nVrCameraCanted=%d\r\nVrDlssPreset=%d\r\nXrDlssJitter=%d\r\nVrSettingsProfile=%d\r\n%s",
-              v.aim, v.fovea, v.walk, v.snap, v.turn, v.screen, v.vignette, v.tilt, v.scale, v.aa, v.triggers, v.haptics, v.framegen, v.upscale, v.colour, v.seated, v.canted, v.dlssPreset, v.dlssJitter, v.profile,
+              "XrScreenFovDegrees=%d\r\nVrVignette=%d\r\nVrTiltMode=%d\r\nVrRenderScale=%d\r\nVrAntiAliasing=%d\r\nVrAdaptiveTriggers=%d\r\nVrHaptics=%d\r\nXrFrameGen=%d\r\nXrUpscale=%d\r\nVrColourBoost=%d\r\nVrSeated=%d\r\nVrCameraCanted=%d\r\nXrFoveatedDLAA=%d\r\nXrFoveatedDLAAArea=%d\r\nVrDlssPreset=%d\r\nXrDlssJitter=%d\r\nVrSettingsProfile=%d\r\n%s",
+              v.aim, v.fovea, v.walk, v.snap, v.turn, v.screen, v.vignette, v.tilt, v.scale, v.aa, v.triggers, v.haptics, v.framegen, v.upscale, v.colour, v.seated, v.canted, v.dlaaWindow, v.dlaaArea, v.dlssPreset, v.dlssJitter, v.profile,
               v.sharpen >= 0 ? ("VrSharpening=" + std::to_string(v.sharpen) + "\r\n").c_str() : "");
     return text;
 }
@@ -221,6 +226,8 @@ void Load(const std::filesystem::path& ini, std::string* log)
             wchar_t ps[16]{};
             GetPrivateProfileStringW(L"RaptureVR", L"XrDlssPreset", L"K", ps, 16, ini.c_str());
             const int fromLetter = (ps[0] == L'F' || ps[0] == L'f' || ps[0] == L'0') ? 0 : 1;
+            d.dlaaWindow = GetPrivateProfileIntW(L"RaptureVR", L"XrFoveatedDLAA", 0, ini.c_str()) == 1;
+            d.dlaaArea = std::clamp(int(GetPrivateProfileIntW(L"RaptureVR", L"XrFoveatedDLAAArea", 42, ini.c_str())),20,60);
             d.dlssPreset = GetPrivateProfileIntW(L"RaptureVR", L"VrDlssPreset", fromLetter, ini.c_str()) ? 1 : 0;
             d.dlssJitter = GetPrivateProfileIntW(L"RaptureVR", L"XrDlssJitter", 1, ini.c_str()) ? 1 : 0;
         }   // E063: 2 = FXAA + temporal accumulation (TAA)
@@ -309,6 +316,9 @@ int TurnSpeedPercent() { return turnSpeed.load(); }
 void SetTurnSpeedPercent(int percent) { turnSpeed.store(ClampStep(percent, TurnSpeedMin, TurnSpeedMax, TurnSpeedStep)); }
 int AntiAliasing() { return antiAliasing.load(); }
 void SetAntiAliasing(int mode) { antiAliasing.store(mode >= 0 && mode <= 3 ? mode : 0); }
+int DlaaWindow() { return dlaaWindow.load(); }
+int DlaaArea() { return dlaaArea.load(); }
+void SetDlaaWindow(int on, int area) { dlaaArea.store(std::clamp(area,20,60)); dlaaWindow.store(on == 1); }
 int DlssPreset() { return dlssPreset.load(); }
 void SetDlssPreset(int mode) { dlssPreset.store(mode ? 1 : 0); }
 int DlssJitter() { return dlssJitter.load(); }
@@ -382,6 +392,7 @@ Values Choices()
     v.colour = colourBoost.load();
     v.seated = seatedMode.load();
     v.canted = cantedMode.load();
+    v.dlaaWindow = DlaaWindow(); v.dlaaArea = DlaaArea();
     v.dlssPreset = dlssPreset.load();
     v.dlssJitter = dlssJitter.load();
     v.profile = profileCurrent.load();

@@ -4,6 +4,8 @@
 Explore Everybody's Gone to the Rapture in genuine same-frame stereo VR with natural head movement, tracked controllers, comfortable movement, readable Polish subtitles, and usable world interactions and menus. Quality should match the interaction and configuration standards of the existing Tiny Tina and Borderlands projects, adapted to a narrative exploration game.
 
 ## Status — 2026-11-23 (latest entries at the end of this list; stereo gate E058 closed by L4 pairs, E069)
+- 2026-12-12 E086 L1 only. Optional DLAA Foveation controls and NGX stereo readback passed. See HANDOFF.md. Physical gate unchanged.
+
 Mode: agentic | Gate: hard for camera/stereo acceptance | Stage 0 passed for keyboard/mouse; Stage 1 in progress, gate open
 
 - Built and tested offline: read-only binary census; x64 diagnostic DirectInput proxy; native input forwarding smoke test.

@@ -29,6 +29,8 @@ struct ID3D11Texture2D;
 namespace xrdlss {
 
 struct EvalInput {
+    int area{};
+    float u[2]{.5f,.5f}, v[2]{.5f,.5f};
     ID3D11Texture2D* color[2]{};    // per-eye post-tonemap LDR eye textures (render == output size)
     ID3D11Texture2D* depth[2]{};    // per-eye reversed-Z nearness (R32_FLOAT, 1 near .. 0 sky)
     ID3D11Texture2D* motion[2]{};   // per-eye pixel motion prev - curr (R16G16_FLOAT, +x right +y down)
@@ -39,6 +41,7 @@ struct EvalInput {
 };
 
 struct EvalOutput {
+    unsigned windowWidth{}, windowHeight{};
     bool ok{};
     ID3D11Texture2D* color[2]{};    // owned by xrdlss (UAV-capable RGBA8_UNORM), valid until next Evaluate/Reset
 };

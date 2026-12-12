@@ -671,6 +671,16 @@ ID3D11RenderTargetView* MarkerView(int eye, ID3D11Texture2D* texture)
 }
 }
 
+void DlaaCentre(int e, float& u, float& v)
+{
+    const auto& eye = s.eyes[e];
+    const auto& f = eye.rendered;
+    if (!eye.haveFov || f.r <= f.l || f.u <= f.d) return;
+    const bool live = s.effective.load() == 2 && GazeFresh() && eye.builtMode == 2;
+    u = ((live ? eye.cx : 0.f) - f.l) / (f.r - f.l);
+    v = (f.u - (live ? eye.cy : 0.f)) / (f.u - f.d);
+}
+
 void DrawGazeMarker(ID3D11DeviceContext* context, ID3D11Texture2D* left, ID3D11Texture2D* right)
 {
     if (!s.installed || !s.options.gazeMarker || context != s.context || s.effective.load() != 2 || !s.stereoFrame || !GazeFresh()) return;

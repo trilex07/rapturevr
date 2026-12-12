@@ -124,6 +124,9 @@ int AntiAliasing();
 void SetAntiAliasing(int mode);
 // E086 DLAA options (live in VR panel): VrDlssPreset 0 = Low (Preset F, fast CNN) / 1 = High (Preset K, Transformer);
 // XrDlssJitter 0 = Off / 1 = On (Halton sub-pixel projection jitter).
+int DlaaArea();
+int DlaaWindow();
+void SetDlaaWindow(int on, int area);
 int DlssPreset();
 void SetDlssPreset(int mode);            // 0/1
 int DlssJitter();
@@ -159,6 +162,7 @@ struct Values {
     int colour{0};                 // E078 (0 / 1 / 2)
     int seated{0};                 // E079 (0 / 1)
     int canted{0};                 // E085 (0 / 1)
+    int dlaaWindow{}, dlaaArea{42};
     int dlssPreset{1};             // E086 (0 = Low/F, 1 = High/K)
     int dlssJitter{1};             // E086 (0 = Off, 1 = On)
     // E056: settings profile of the file (INI VrSettingsProfile). A file from an older profile keeps every choice except
@@ -167,7 +171,7 @@ struct Values {
     int profile{0};
     bool operator==(const Values& o) const
     {
-        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && upscale == o.upscale && colour == o.colour && seated == o.seated && canted == o.canted && dlssPreset == o.dlssPreset && dlssJitter == o.dlssJitter;
+        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && upscale == o.upscale && colour == o.colour && seated == o.seated && canted == o.canted && dlaaWindow == o.dlaaWindow && dlaaArea == o.dlaaArea && dlssPreset == o.dlssPreset && dlssJitter == o.dlssJitter;
     }
 };
 // Pure helpers (no files, no globals; tests/laser_smoke.cpp covers them at L1).

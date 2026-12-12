@@ -296,6 +296,18 @@ int main(int argc, char** argv)
             float pu{}, pv{};
             CHECK(vrpanel::CentreOf(pm, vrpanel::AaDlaa, pu, pv) && vrpanel::HitElement(pm, pu, pv) == vrpanel::AaDlaa);
             CHECK(vrpanel::Click(pm, vrpanel::AaDlaa).aa == 3 && pm.aa == 3);
+            CHECK(vrpanel::CentreOf(pm,vrpanel::DlaaToggle,pu,pv) && vrpanel::HitElement(pm,pu,pv)==vrpanel::DlaaToggle);
+            CHECK(!pm.dlaaWindow && pm.dlaaArea==42 && !vrpanel::Click(pm,vrpanel::DlaaMore).Changed());
+            CHECK(vrpanel::Click(pm,vrpanel::DlaaToggle).Changed() && pm.dlaaWindow);
+            CHECK(vrpanel::CentreOf(pm,vrpanel::DlaaLess,pu,pv) && vrpanel::HitElement(pm,pu,pv)==vrpanel::DlaaLess);
+            for (int i=0;i<30;++i) vrpanel::Click(pm,vrpanel::DlaaLess);
+            CHECK(pm.dlaaArea==20 && !vrpanel::Click(pm,vrpanel::DlaaLess).Changed());
+            for (int i=0;i<50;++i) vrpanel::Click(pm,vrpanel::DlaaMore);
+            CHECK(pm.dlaaArea==60 && !vrpanel::Click(pm,vrpanel::DlaaMore).Changed());
+            vrsettings::Values testArea=base;
+            testArea.dlaaWindow=1; testArea.dlaaArea=60;
+            CHECK(vrsettings::ParseOver(base,vrsettings::Serialize(testArea))==testArea);
+            CHECK(vrpanel::Click(pm,vrpanel::DlaaToggle).Changed() && !pm.dlaaWindow && pm.dlaaArea==60);
             CHECK(vrpanel::CentreOf(pm, vrpanel::FgAuto, pu, pv) && vrpanel::HitElement(pm, pu, pv) == vrpanel::FgAuto);
             CHECK(vrpanel::Click(pm, vrpanel::FgAuto).framegen == 3 && pm.framegen == 3);
             CHECK(vrpanel::CentreOf(pm, vrpanel::DlssLow, pu, pv) && vrpanel::HitElement(pm, pu, pv) == vrpanel::DlssLow);

@@ -1,5 +1,17 @@
 # RaptureVR handoff — 2026-11-20 05:55 Europe/Warsaw
 
+## 2026-12-12 E086 L1 DLAA Foveation
+
+Opt in under DLAA using the new row above Controls. XrFoveatedDLAA defaults to zero.
+XrFoveatedDLAAArea defaults to 42 percent of one eye, adjustable from 20 to 60 in unit steps.
+The expanded settings panel uses full DLAA. Collapsing it applies the selected area.
+The window uses the existing per-eye map centre in Eye mode, otherwise straight ahead.
+The scene, frame generation inputs and output dimensions stay intact.
+Release laser_smoke and xr_dlss_smoke passed on RTX 5070. Both eyes passed gradient
+and colour-tag readback for 20, 60, 42 and full at 512 square. This small changing-size
+test includes initial feature creation and must not be used to estimate frame rate.
+No game or headset run. Check rapid gaze, preset toggles, canted views and edge transitions.
+
 ## CURRENT CHECKPOINT — read this first; older updates below are historical
 
 ### Update 17:20 (2026-12-08) - E087: B009 (Lizzie snow, left eye = normals) fixed L4 by owner with XrSaveLeftEye=1; tester package 20261208; uncommitted (on top of uncommitted E086 DLAA)
