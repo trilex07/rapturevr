@@ -86,12 +86,15 @@ if(RAPTURE_XR_TOOLS)
   # Licence: THIRD_PARTY_NOTICES.md.
   # E068: the source is PINNED to a separate checkout (git worktree of the library at a fixed commit), never the
   # library's working directory where another session edits: RAPTURE_TXFG_DIR (cache), else %TXFG_DIR%, else
-  # <repo>/../txfg-pin (D:/projekty/txfg-pin). Moving the pin: HANDOFF.md E068 (git -C D:/projekty/txfg-pin checkout <commit>).
+  # the pinned submodule, then the legacy sibling for non-recursive checkouts.
   option(RAPTURE_TXFG "Link trilex-xr-framegen (Quality-mode frame generation, E066)" ON)
-  set(RAPTURE_TXFG_DIR "" CACHE PATH "trilex-xr-framegen source root (default: the pinned worktree ../txfg-pin)")
+  set(RAPTURE_TXFG_DIR "" CACHE PATH "trilex-xr-framegen source root (default: third_party/txrfg)")
   set(_txfg_dir "${RAPTURE_TXFG_DIR}")
   if(NOT _txfg_dir AND DEFINED ENV{TXFG_DIR})
     file(TO_CMAKE_PATH "$ENV{TXFG_DIR}" _txfg_dir)
+  endif()
+  if(NOT _txfg_dir AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/txrfg/include/txfg/txfg.h")
+    set(_txfg_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/txrfg")
   endif()
   if(NOT _txfg_dir)
     get_filename_component(_txfg_dir "${CMAKE_CURRENT_SOURCE_DIR}/../txfg-pin" ABSOLUTE)

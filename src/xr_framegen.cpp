@@ -9,6 +9,9 @@
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 #include <txfg/txfg.h>
+#if __has_include(<txfg/stereo_delivery.hpp>)
+#include <txfg/stereo_delivery.hpp>
+#endif
 #include "foveation.h"
 #include "game_cfg.h"
 #include "gfx_probe.h"
@@ -105,7 +108,7 @@ struct State {
         XrPosef nPose{}, prior{};  // left-eye pose of N and of N-1 (pose check)
         bool hadPrev{}, havePrior{};
         XrTime nDisplay{}, prevEngineTime{};
-        XrDuration step{}, stepAvg{}, period{};   // E070: N's display time, smoothed N-1 -> N interval, display period
+        XrDuration step{}, stepAvg{}, flowSpan{}, period{};   // E070: N's display time, smoothed N-1 -> N interval, display period
     } ext;
     // capture in progress
     Cap cap{Cap::Idle}; ULONGLONG capStamp{}; bool capExtrap{}; bool capPrev{};
@@ -592,6 +595,12 @@ Next Synthesize(ID3D11DeviceContext* context, const Input& in, Output& out, int 
         s.ext.armed = true; s.ext.sd = sd; s.ext.nPose = in.pose[0]; s.ext.prior = prior; s.ext.hadPrev = hadPrev; s.ext.havePrior = havePrior;
         s.ext.nDisplay = in.displayTime; s.ext.period = in.period;
         s.ext.step = s.ext.stepAvg > 0 ? s.ext.stepAvg : rawEngineStep;
+        s.ext.flowSpan = s.ext.step;
+#ifdef TXFG_HAS_FLOW_SPAN
+        // Smooth admission but never magnify a long pair's displacement.
+        if (in.period > 0 && rawEngineStep >= in.period / 2 && rawEngineStep <= 4 * in.period)
+            s.ext.flowSpan = txfg::delivery::FlowSpan(rawEngineStep, s.ext.step);
+#endif
         if (in.src[0]) out.eyeWritten = NewestInto(context, in.eye);   // E073: period k shows the upscaled N
         QueryPerformanceCounter(&t1);
         const double cpu = (t1.QuadPart - t0.QuadPart) * 1000.0 / freq.QuadPart;
@@ -659,7 +668,9 @@ bool SynthesizeNext(ID3D11DeviceContext* context, ID3D11Texture2D* const eye[2],
     if (!autoMode) s.ext.armed = false;
     txfg_synth_desc sd = s.ext.sd;
     if (autoMode) {
-        const float rawT = xrauto::GapBlend(displayTime, s.ext.nDisplay, s.ext.step, s.ext.period);
+        if (xrauto::GapBlend(displayTime, s.ext.nDisplay, s.ext.step, s.ext.period) <= 1.f)
+            return NewestInto(context, eye);
+        const float rawT = xrauto::GapBlend(displayTime, s.ext.nDisplay, s.ext.flowSpan, s.ext.period);
         if (rawT <= 1.f) return NewestInto(context, eye);
         const float scale = std::clamp((s.extrapT - 1.0f) / 0.5f, 0.2f, 1.0f);
         sd.t = (std::min)(1.60f, 1.0f + (rawT - 1.0f) * scale);
