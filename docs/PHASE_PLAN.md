@@ -8,6 +8,19 @@ Explore Everybody's Gone to the Rapture in genuine same-frame stereo VR with nat
 
 Mode: agentic | Gate: hard for camera/stereo acceptance | Stage 0 passed for keyboard/mouse; Stage 1 in progress, gate open
 
+## 2026-12-12 TXRFG stereo delivery
+
+Stage 1, Auto extrapolation only. Preserve the fixed E070 guard.
+Run `git submodule update --init third_party/txrfg` for the pinned
+5aab7a2 checkout. For an existing build check the cached external path
+or configure a new build tree. No player defaults or installed files changed.
+For an unusually long native pair, using the smoothed interval alone
+overstates velocity. Divide by the larger of measured and filtered times.
+Preserve existing admission limits, resets and damping on short frames.
+L1 Release build with RAPTURE_XR_TOOLS=ON. xr_auto_wait and
+xr_decoupled passed (300 test frames). No game or headset run.
+SHA-256 4da8b47caf7384a29b8d0d03691f05a09c4a5c3aa42c21fe2c0cfb53737d7a5a
+
 - Built and tested offline: read-only binary census; x64 diagnostic DirectInput proxy; native input forwarding smoke test.
 - Tested in game (2026-11-19, `docs/playtests/PLAYTEST-0.md`): proxy loads in `Rapture_Release.exe`, diagnostic log written, game starts and exits cleanly, install restored with matching hashes.
 - Also tested in game: with the proxy present, keyboard menu navigation, scene load, W movement, mouse look, pause menu and normal exit all work.
