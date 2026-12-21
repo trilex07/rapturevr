@@ -24,6 +24,7 @@
 #include "xr_framegen.h"
 #include "xr_auto_wait.h"
 #include "xr_decoupled_device.h"
+#include "xr_slot_pacer.h"
 #include "xr_dlss.h"
 #include "eye_depth.h"
 #include "game_cfg.h"
@@ -195,6 +196,9 @@ struct AutoPresentation {
     std::uint64_t lastNativeSerial{0};
     XrTime lastNativeDisplay{0};
     unsigned consecutiveGaps{0};
+    int pacerMode{xrpace::Off};   // XrSlotScheduler
+    xrpace::SlotPacer pacer;
+    std::string pacerReport;      // under timingLock
 };
 AutoPresentation& automatic=*new AutoPresentation;
 
@@ -209,6 +213,7 @@ void StopAutoPresentation()
             CloseHandle(automatic.thread);
             automatic.thread = nullptr;
         }
+        automatic.pacer.Stop();
         automatic.decoupledMode=false;
         automatic.active=false;
         automatic.layers={};
@@ -326,6 +331,7 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
         state.livePace=GetPrivateProfileIntW(L"RaptureVR",L"XrPaceLive",1,ini.c_str())!=0;
         state.paceGuard=GetPrivateProfileIntW(L"RaptureVR",L"XrPaceGuard",1,ini.c_str())!=0;   // E080
         state.pace3=GetPrivateProfileIntW(L"RaptureVR",L"XrPaceTwoThirds",1,ini.c_str())!=0;   // E081
+        automatic.pacerMode=static_cast<int>(GetPrivateProfileIntW(L"RaptureVR",L"XrSlotScheduler",0,ini.c_str()));
         state.forceCad3=GetPrivateProfileIntW(L"RaptureVR",L"XrPaceForce",0,ini.c_str())==3;   // E081 lab: two-thirds cadence from the start
     }
     // App-local loader deployed by receipt, never a path from the working dir.
@@ -653,6 +659,9 @@ DWORD WINAPI DecoupledPresenterThread(void*)
         return static_cast<double>(b.QuadPart - a.QuadPart) * 1000.0 / freq.QuadPart;
     };
     ID3D11DeviceContext* xrCtx = state.decoupled.xrContext.Get();
+    xrpace::SlotPacer& pacer = automatic.pacer;
+    const auto toNs = [&](LARGE_INTEGER t) { return t.QuadPart / freq.QuadPart * 1000000000LL + t.QuadPart % freq.QuadPart * 1000000000LL / freq.QuadPart; };
+    std::int64_t reportedNs = txfg::pacing::NowNs();
     while (!automatic.stop.load(std::memory_order_acquire)) {
         LARGE_INTEGER t0{}, t1{}, t2{}, t3{}, t4{};
         QueryPerformanceCounter(&t0);
@@ -694,11 +703,27 @@ DWORD WINAPI DecoupledPresenterThread(void*)
             continue;
         }
 
+        if (pacer.Active()) {
+            XrTime wokeAt{};
+            const std::int64_t woke = toNs(t1);
+            const bool known = state.qpcToTime && XR_SUCCEEDED(state.qpcToTime(state.instance, &t1, &wokeAt));
+            pacer.Begin(woke, known ? woke + (frame.predictedDisplayTime - wokeAt) : 0, frame.predictedDisplayTime, frame.predictedDisplayPeriod, true);
+            if (woke - reportedNs > 10000000000LL) {
+                auto text = pacer.Report(static_cast<double>(woke - reportedNs) / 1e9);
+                reportedNs = woke;
+                AcquireSRWLockExclusive(&automatic.timingLock);
+                automatic.pacerReport = std::move(text);
+                ReleaseSRWLockExclusive(&automatic.timingLock);
+            }
+        }
         const XrDuration dueThresh = (std::max)(frame.predictedDisplayPeriod * 3 / 2, static_cast<XrDuration>(16000000LL));
         const bool nativeDue = automatic.lastNativeSerial != 0 && automatic.lastNativeDisplay > 0 &&
             (frame.predictedDisplayTime - automatic.lastNativeDisplay) >= dueThresh;
         const DWORD waitMs = (automatic.lastNativeSerial == 0 || nativeDue) ? 4u : 0u;
-        const int slotIdx = state.decoupled.PromoteReadySlot(automatic.lastNativeSerial, waitMs);
+        const bool gapPossible = automatic.layers.valid && automatic.layers.projection &&
+            xrfg::AutoGapReady(frame.predictedDisplayTime, frame.predictedDisplayPeriod);
+        const int slotIdx = pacer.Enabled() ? pacer.Choose(automatic.lastNativeSerial, gapPossible, automatic.stop)
+            : state.decoupled.PromoteReadySlot(automatic.lastNativeSerial, waitMs);
         if (slotIdx < 0) {
             static bool faultLogged{};
             if (!faultLogged) {
@@ -876,7 +901,8 @@ DWORD WINAPI DecoupledPresenterThread(void*)
                 all[end.layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&iconLayer);
             }
 
-            if (copied) xrCtx->Flush();
+            if (copied) { pacer.Submitted(0, false); xrCtx->Flush(); pacer.Flushed(); }
+            if (!copied || !projectionHeader) pacer.Forget();
             QueryPerformanceCounter(&t3);
             const XrResult ended = state.EndFrame(state.session, &end);
             QueryPerformanceCounter(&t4);
@@ -931,8 +957,8 @@ DWORD WINAPI DecoupledPresenterThread(void*)
             auto layers = automatic.layers;
             bool generated = false;
             bool flushedGpu = false;
-            if (layers.valid && layers.projection && automatic.consecutiveGaps < 2 &&
-                xrfg::AutoGapReady(frame.predictedDisplayTime, frame.predictedDisplayPeriod)) {
+            const std::int64_t gapStarted = txfg::pacing::NowNs();
+            if (pacer.Enabled() ? pacer.Generate() && gapPossible : gapPossible && automatic.consecutiveGaps < 2) {
                 std::array<uint32_t, 2> index{};
                 std::array<bool, 2> waited{};
                 bool ok = true;
@@ -978,7 +1004,12 @@ DWORD WINAPI DecoupledPresenterThread(void*)
                 for (unsigned i = 0; i < layers.quadCount; ++i)
                     headers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layers.quads[i]);
             }
-            if (flushedGpu) xrCtx->Flush();
+            if (!generated) pacer.GenerateFailed();
+            if (flushedGpu) {
+                if (generated) pacer.Submitted(gapStarted, true);
+                xrCtx->Flush();
+                pacer.Flushed();
+            }
             XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
             end.displayTime = frame.predictedDisplayTime;
             end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
@@ -1018,6 +1049,8 @@ bool StartAutoPresentation(ID3D11DeviceContext* context)
         automatic.lastNativeSerial = 0;
         automatic.lastNativeDisplay = 0;
         automatic.consecutiveGaps = 0;
+        const bool paced = automatic.pacer.Start(automatic.pacerMode, state.decoupled);
+        if (automatic.pacerMode != xrpace::Off) Log("xr-slots: XrSlotScheduler=%d %s\n", automatic.pacerMode, !paced ? "not available" : automatic.pacer.Enabled() ? "on" : "measuring only");
         automatic.thread = CreateThread(nullptr, 0, &DecoupledPresenterThread, nullptr, 0, nullptr);
         if (automatic.thread) {
             SetThreadPriority(automatic.thread, THREAD_PRIORITY_HIGHEST);
@@ -1156,6 +1189,13 @@ void ReportPeriodic(bool autoActive, bool autoMode)
             curNative, curGenerated, curRepeated, curErrors,
             automatic.decoupledMode ? 1 : 0, state.decoupled.active ? state.decoupled.gpuPriority : 0,
             wMs, bMs, wkMs, eMs);
+    }
+    {
+        std::string slots;
+        AcquireSRWLockExclusive(&automatic.timingLock);
+        slots.swap(automatic.pacerReport);
+        ReleaseSRWLockExclusive(&automatic.timingLock);
+        if (!slots.empty()) Log("xr-slots: %s\n", slots.c_str());
     }
     xrfg::Report();
     xrdlss::Report();
@@ -1501,6 +1541,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
             const std::uint64_t fval = copied ? state.decoupled.SignalGameAndFlush() : 0;
             if (copied && !fval) sl.copyOk = false;
             state.decoupled.PublishSlot(slotIdx, fval);
+            automatic.pacer.game.Watch(fval);
             if (sl.copyOk) ++state.submitted; else ++state.skipped;
         } else {
             ++state.skipped;

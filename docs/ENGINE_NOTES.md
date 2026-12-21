@@ -1106,3 +1106,18 @@ Starting point: L4 `e35-hmd2`, 23:42:16. The user switched AA on and `sys_spec_t
 - Mode 1 (default): `CopyResource` of the left texture into a private texture at the first right-eye start after the left eye; Present submits it. Owner L4: correct picture. Limits: title only in the right eye in that area; desktop mirror (reads `eyes[0]`) stays blue there.
 - Mode 2: copy back into the engine texture at the first left bind after a right bind (before the UI) or at Present. L2 `e87d-lizzie`: 18/18 pairs match, title in both. Owner L4: blue -> flicker -> black left eye. Difference to the lab: the decoupled high-priority presenter (separate device) is active at L4. Not analysed further; mode 2 is lab-only.
 - Diagnostic log: `xr-screen: E087 frame N binds[...]` for the first 200 presents and every 450th; summary every 5400 presents.
+
+### E088 - 2026-12-22, decoupled presenter: frames overwritten at GPU frames over ~28 ms; `XrSlotScheduler` (Phase 7; L1 ctest 28/28; no game run yet)
+- **Ring bug (fixed, always active):** `AcquireWriteSlot` waited at most 30 ms for the previous frame. With slower GPU frames it gave up, the queue grew to three frames, and each slot was overwritten before its frame had finished. Bench at 28 ms GPU frames, uncapped: 22-64 % of the display slots got a new image. The wait is 250 ms now: 98-99 %.
+- **`XrSlotScheduler` (default 0; 1 = on, 2 = old decisions + timing log), Auto frame generation only:** TXRFG `slot_scheduler.hpp` decides per display slot (`src/xr_slot_pacer.h`). It waits for the game's frame while a generated one can still be finished in time. If generation no longer fits into the slot it starts at once, as before. After a gap finished frames are shown one by one instead of skipping one, which would reset the motion history. The extrapolation step (t, max 1.6) is unchanged.
+- **Bench** (`xr_slot_pacer_smoke --hz 90 --synth 1.5 --width 2632 --height 2640 --fps 9999 --game-ms N`, RTX 5070, 4 s = 360 slots, "late" = finished under 12 ms before the simulated display time, which was two periods after the slot start; "before" already has the ring fix):
+
+  | GPU frame | before: new images / late | scheduler: new images / late |
+  |---|---|---|
+  | 13 ms | 99.7 % / 10 | 100 % / 7 |
+  | 18 ms | 99.2 % / 20 | 100 % / 3 |
+  | 22 ms | 99.2 % / 66-74 | 100 % / 6-13 |
+  | 28 ms | 98-99 %, 35-38 slots lost / 120-125 | 100 %, none lost / 8-9 |
+
+  With capped games below the GPU limit (45 and 60 fps) both are the same.
+- **Log:** `xr-slots:` every 10 s: when the images were finished on the GPU after the slot began, how many were later than 12 ms before display (what SteamVR needs), and the scheduler's counters.

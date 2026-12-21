@@ -290,7 +290,9 @@ struct Device {
             if (done != UINT64_MAX && done < target) {
                 ResetEvent(gameWaitEvent);
                 if (SUCCEEDED(gameFence->SetEventOnCompletion(target, gameWaitEvent))) {
-                    (void)WaitForSingleObject(gameWaitEvent, 30);
+                    // Long enough for a slow GPU frame. Giving up here lets the queue grow until every slot is overwritten
+                    // before its frame has finished, and the headset gets no new image at all (GPU frames over ~28 ms).
+                    (void)WaitForSingleObject(gameWaitEvent, 250);
                 }
             }
         }
@@ -347,7 +349,8 @@ struct Device {
 
     // Crisol-aligned PromoteReadyCaptures: promotes newest GPU-completed slot.
     // Only waits up to waitMs when no completed slot exists and an in-flight slot is pending.
-    int PromoteReadySlot(std::uint64_t waitAfterSerial, DWORD waitMs) noexcept {
+    // `oldest`: the oldest completed slot instead, later ones stay pending (xr_slot_pacer.h).
+    int PromoteReadySlot(std::uint64_t waitAfterSerial, DWORD waitMs, bool oldest = false) noexcept {
         if (!active || !xrFence) return -1;
         auto scan = [&](int& bestReady, std::uint64_t& waitFenceVal) {
             bestReady = -1;
@@ -360,7 +363,7 @@ struct Device {
                 const auto& s = ring[i];
                 if (!s.pending || s.reading) continue;
                 if (completed != UINT64_MAX && completed >= s.fenceValue) {
-                    if (s.serial >= bestSerial) {
+                    if (bestReady < 0 || (oldest ? s.serial < bestSerial : s.serial >= bestSerial)) {
                         bestSerial = s.serial;
                         bestReady = i;
                     }
