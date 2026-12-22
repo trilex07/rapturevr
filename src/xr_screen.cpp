@@ -1366,7 +1366,7 @@ void Submit(ID3D11DeviceContext* context,const std::array<ID3D11Texture2D*,2>& s
                 if (vrcam::RenderedClip(clipNear, clipFar)) {
                     D3D11_TEXTURE2D_DESC sd{}; sources[0]->GetDesc(&sd);
                     sharedMotionTried = true;
-                    if (eyedepth::TakeFrame(context, sd.Width, sd.Height)) {
+                    if (eyedepth::TakeFrame(context, sd.Width, sd.Height, vrsettings::FrameGen() == 0)) {
                         eyedepth::Camera curCam[2]{};
                         for (int e = 0; e < 2; ++e) {
                             std::memcpy(curCam[e].rot, rot[e], sizeof curCam[e].rot);

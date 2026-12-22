@@ -39,7 +39,9 @@ struct Camera { float rot[9]; float pos[3]; float tan[4]; };
 
 // Submit (render thread, before Present): finishes this frame. True when both eyes' depth of this frame is held at
 // width x height (Depth(eye) valid until the next TakeFrame). Always clears the frame state.
-bool TakeFrame(ID3D11DeviceContext* context, unsigned width, unsigned height);
+// With immediateBuild the caller must invoke Build on this same context before any other GPU work.
+// In that case the right eye may be borrowed and both Depth pointers expire on return from Build.
+bool TakeFrame(ID3D11DeviceContext* context, unsigned width, unsigned height, bool immediateBuild = false);
 ID3D11Texture2D* Depth(int eye);
 // The GPU timer TakeFrame started measures nothing this frame (lab truth path: depth copied, motion built later).
 void DiscardTiming(ID3D11DeviceContext* context);

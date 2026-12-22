@@ -1121,3 +1121,17 @@ Starting point: L4 `e35-hmd2`, 23:42:16. The user switched AA on and `sys_spec_t
 
   With capped games below the GPU limit (45 and 60 fps) both are the same.
 - **Log:** `xr-slots:` every 10 s: when the images were finished on the GPU after the slot began, how many were later than 12 ms before display (what SteamVR needs), and the scheduler's counters.
+
+## 2026-12-22 | Stage 1. Native right-eye depth
+- XrDirectRightDepth=1 in RaptureVR selects an immediate read of the last R32 right-eye
+  depth target when DLAA is consuming it and VR Frame Generation is off. Default 0.
+  Only a single-sample, shader-readable texture on the expected immediate context is eligible.
+  Writable bindings, incompatible usage, a held frame or SRV failure keep the snapshot path.
+  Keep the left snapshot because the scene target may be reused. Borrowed views retire at
+  the end of motion generation, including early exits. Check direct right in the periodic log.
+- Build native_depth and run native_depth --bench under a lease. D3D11 hardware at
+  2632 x 2640 per eye. All four output textures matched exactly across alternating copies
+  and direct reads. The bound RTV stayed bound and forced a snapshot. The final timing
+  run reported median 0.450 -> 0.333 ms for the synthetic capture and motion workload.
+  No quality changes, no game or physical headset validation. Confirm actual in-game
+  eligibility and the effect on native submissions before proposing a default change.

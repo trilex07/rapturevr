@@ -874,3 +874,9 @@ Added `-InProcessTiming`: Present-only QPC intervals, p95/p99, actual Present-ca
 L1 foundation `src/gpu_eye_copy.*`: two current native eyes copied directly on GPU after validating both destinations, device, format/layout and aliasing; no state change/readback/wait/resample, not yet linked into proxy/OpenXR. New WARP smoke test verifies pixels, no partial pair on invalid right target, unchanged bound RTV, foreign-device refusal. Native tests now4/4; Python4/4. Optional xr_inventory builds with local OpenXR1.1.63 headers/loader, still not run. Game's own config archive shows quality changes include shader quality, renderer quality, SSAO and AA; no single stereo-enabling option isolated. Original archives unchanged, no extracted game files committed.
 
 Current own background command: unified exec session90690 runs ignored `test-output/matrix/wait-perf.ps1` (15-minute lab wait), then launches `perf-timing-1080` with `-InProcessTiming -DescribeTargets` once both lease and game processes are free. Its already-loaded wrapper predates addition of `-InventoryXR`, so inventory may not be requested on this queued baseline. Monitor session90690 rather than launching a duplicate. At23:58:54 lease belongs to `presequel-main251-runtime-20261119`, acquired23:56:05. Do not touch their process/lease. Our install is clean while waiting. After baseline, analyse timing, then timer A/B and actual5K eye-size trial; query PSVR2 under our lease. No5K90/headset result exists yet.
+
+## 2026-12-22 | Stage 1. Native right-eye depth experiment
+The isolated branch on 6df2c48 adds XrDirectRightDepth, default 0. See docs/ENGINE_NOTES.md
+for the hardware comparison and fallback conditions. No shared TXFG edits or game deployment.
+Keep the panel on DLAA and frame generation off for the native comparison. Check the direct
+counter, depth writes, subtitles, reflections and both eyes on the same route. Headset gate open.

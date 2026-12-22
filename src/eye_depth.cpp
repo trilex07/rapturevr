@@ -71,7 +71,9 @@ struct State {
     Cand cand[2];
     ComPtr<ID3D11Texture2D> copy[2];
     bool copied[2]{};
-    bool held{};
+    bool held{}, directRight{};
+    unsigned borrowedCount{};
+    ComPtr<ID3D11Texture2D> borrowed;
     // shader
     bool shaderTried{};
     ComPtr<ID3D11Device> device;
@@ -285,6 +287,7 @@ void Configure(const std::filesystem::path& log)
     s.log = log;
     const auto ini = log.parent_path() / L"RaptureVR.ini";
     s.enabled = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenMotion", 0, ini.c_str()) != 0;
+    s.directRight = GetPrivateProfileIntW(L"RaptureVR", L"XrDirectRightDepth", 0, ini.c_str()) == 1;
     s.targetIndex = GetPrivateProfileIntW(L"RaptureVR", L"XrFrameGenMotionTarget", 0, ini.c_str());
     if (s.targetIndex > 8) s.targetIndex = 0;
     wchar_t v[16]{};
@@ -341,8 +344,53 @@ void OnTargets(ID3D11DeviceContext* context, unsigned count, ID3D11RenderTargetV
     }
 }
 
-bool TakeFrame(ID3D11DeviceContext* context, unsigned width, unsigned height)
+// The left Z target is reused by the game. Only the completed right eye can be read in place.
+// Never unbind a game output to make this work. Retain the snapshot path for every uncertain case.
+static bool BorrowRight(ID3D11DeviceContext* context, const D3D11_TEXTURE2D_DESC& d)
 {
+    if (context != s.context || context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE ||
+        d.SampleDesc.Count != 1 || d.MipLevels != 1 || d.ArraySize != 1 || !R32(d.Format) ||
+        !(d.BindFlags & D3D11_BIND_SHADER_RESOURCE) ||
+        (d.BindFlags & (D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_DEPTH_STENCIL))) return false;
+    auto* tex = s.cand[1].tex.Get();
+    ID3D11RenderTargetView* outputs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+    context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, outputs, nullptr);
+    bool writing = false;
+    for (auto* view : outputs) {
+        if (!view) continue;
+        ComPtr<ID3D11Resource> target;
+        view->GetResource(&target);
+        writing |= target.Get() == tex;
+        view->Release();
+    }
+    if (writing) return false;
+    ComPtr<ID3D11Device> device;
+    context->GetDevice(&device);
+    D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+    view.Format = DXGI_FORMAT_R32_FLOAT;
+    view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    view.Texture2D.MipLevels = 1;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    if (!device || FAILED(device->CreateShaderResourceView(tex, &view, &srv))) return false;
+    s.srv[1] = srv;
+    s.srvOf[1] = tex;
+    s.borrowed = tex;
+    ++s.borrowedCount;
+    return true;
+}
+
+static void EndBorrow()
+{
+    if (!s.borrowed) return;
+    s.srv[1].Reset();
+    s.srvOf[1] = nullptr;
+    s.borrowed.Reset();
+    s.held = false;
+}
+
+bool TakeFrame(ID3D11DeviceContext* context, unsigned width, unsigned height, bool immediateBuild)
+{
+    EndBorrow();
     if (!CheckOwnerDevice(context)) return false;
     s.held = false;
     if (!Enabled()) return false;
@@ -354,6 +402,7 @@ bool TakeFrame(ID3D11DeviceContext* context, unsigned width, unsigned height)
     else {
         D3D11_TEXTURE2D_DESC d{}; s.cand[1].tex->GetDesc(&d);
         if (d.Width != width || d.Height != height) ++s.sizeMismatch;
+        else if (immediateBuild && s.directRight && BorrowRight(context, d)) ok = true;
         else { CopyEye(1); ok = s.copied[1]; }
     }
     if (s.censusFrames < 3 && (s.cand[0].seen || s.cand[1].seen)) {
@@ -375,17 +424,29 @@ bool TakeFrame(ID3D11DeviceContext* context, unsigned width, unsigned height)
 
 void DiscardTiming(ID3D11DeviceContext* context)
 {
+    EndBorrow();
     if (s.open < 0 || !CheckOwnerDevice(context)) return;
     auto& t = s.timers[s.open];
     context->End(t.t1.Get()); context->End(t.dis.Get()); s.open = -1;
 }
 
-ID3D11Texture2D* Depth(int eye) { return s.held && eye >= 0 && eye < 2 ? s.copy[eye].Get() : nullptr; }
+ID3D11Texture2D* Depth(int eye)
+{
+    if (!s.held || eye < 0 || eye >= 2) return nullptr;
+    return eye == 1 && s.borrowed ? s.borrowed.Get() : s.copy[eye].Get();
+}
 
 bool Build(ID3D11DeviceContext* context, ID3D11Texture2D* const depth[2], float zFar, const Camera cur[2], const Camera prev[2],
            ID3D11Texture2D* motion[2], ID3D11Texture2D* nearness[2])
 {
-    if (!CheckOwnerDevice(context) || !depth[0] || !depth[1] || !(zFar > 0)) return false;
+    struct BorrowScope {
+        ID3D11DeviceContext* context;
+        ~BorrowScope() {
+            if (s.borrowed && s.open >= 0) DiscardTiming(context);
+            EndBorrow();
+        }
+    } borrowScope{context};
+    if (!CheckOwnerDevice(context) || !depth || !depth[0] || !depth[1] || !(zFar > 0)) return false;
     ComPtr<ID3D11Device> device; context->GetDevice(&device);
     if (!device || !EnsureShader(device.Get())) return false;
     D3D11_TEXTURE2D_DESC d{}; depth[0]->GetDesc(&d);
@@ -455,11 +516,11 @@ void Report()
     if (!s.configured || (!s.enabled && !s.dlssConsumer && !s.frames)) return;
     if (!s.frames && !s.disabled) return;
     Log("eye-depth: frames=%u depth held=%u (no left copy %u, no right target %u, size mismatch %u) builds=%u target %ux%u fmt %d; "
-        "GPU right-eye depth copy + 2 motion passes mean/max %.3f/%.3f ms (n=%u; the left-eye copy is one more such copy)%s\n", s.frames, s.takenOk,
-        s.noLeft, s.noRight, s.sizeMismatch, s.builds, s.lastW, s.lastH, static_cast<int>(s.lastFmt), s.gpuN ? s.gpuSum / s.gpuN : 0.0, s.gpuMax, s.gpuN,
+        "GPU right-eye depth + 2 motion passes mean/max %.3f/%.3f ms (n=%u; direct right=%u)%s\n", s.frames, s.takenOk,
+        s.noLeft, s.noRight, s.sizeMismatch, s.builds, s.lastW, s.lastH, static_cast<int>(s.lastFmt), s.gpuN ? s.gpuSum / s.gpuN : 0.0, s.gpuMax, s.gpuN, s.borrowedCount,
         s.disabled ? " DISABLED" : "");
     s.frames = s.takenOk = s.noLeft = s.noRight = s.sizeMismatch = s.builds = 0;
-    s.gpuSum = s.gpuMax = 0; s.gpuN = 0;
+    s.gpuSum = s.gpuMax = 0; s.gpuN = s.borrowedCount = 0;
 }
 
 void ReferenceMotion(float lin, float zFar, const Camera& cur, const Camera& prev, unsigned width, unsigned height, float x, float y,

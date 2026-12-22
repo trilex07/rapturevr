@@ -213,6 +213,13 @@ target_compile_definitions(eye_depth_smoke PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX 
 target_compile_options(eye_depth_smoke PRIVATE /W4 /WX /permissive- /utf-8)
 target_link_libraries(eye_depth_smoke PRIVATE d3d11)
 add_test(NAME eye_depth COMMAND eye_depth_smoke)
+
+# Explicit hardware test. Reserve the shared GPU lab before running.
+add_executable(native_depth EXCLUDE_FROM_ALL tests/native_depth.cpp src/eye_depth.cpp)
+target_include_directories(native_depth PRIVATE src)
+target_compile_definitions(native_depth PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX EYEDEPTH_NO_DUMP)
+target_compile_options(native_depth PRIVATE /W4 /WX /permissive- /utf-8)
+target_link_libraries(native_depth PRIVATE d3d11)
 # E086: DLAA Halton jitter, preset parsing, and live D3D11 NGX DLAA evaluation smoke test
 add_executable(xr_dlss_smoke tests/xr_dlss_smoke.cpp src/xr_dlss.cpp src/vr_settings.cpp)
 target_include_directories(xr_dlss_smoke PRIVATE src)
