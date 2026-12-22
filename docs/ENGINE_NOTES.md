@@ -1135,3 +1135,10 @@ Starting point: L4 `e35-hmd2`, 23:42:16. The user switched AA on and `sys_spec_t
   run reported median 0.450 -> 0.333 ms for the synthetic capture and motion workload.
   No quality changes, no game or physical headset validation. Confirm actual in-game
   eligibility and the effect on native submissions before proposing a default change.
+
+## 2026-12-22 | Stage 1. Integrated native comparison
+The Steam test build includes the scheduler and the right-eye depth path on TXFG 389261e.
+The local profile uses XrFrameGen=0 in RaptureVR.ini and the saved RaptureVR settings.ini,
+VrAntiAliasing=3 and XrDirectRightDepth=1. The existing saved DLAA preset and area are retained.
+The rebuilt DLL passed 28/28 Release tests. The 517 x 513 and 2632 x 2640 native depth cases
+matched on both depth and motion outputs. No physical headset test or new in-game FPS result.

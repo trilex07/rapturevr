@@ -880,3 +880,9 @@ The isolated branch on 6df2c48 adds XrDirectRightDepth, default 0. See docs/ENGI
 for the hardware comparison and fallback conditions. No shared TXFG edits or game deployment.
 Keep the panel on DLAA and frame generation off for the native comparison. Check the direct
 counter, depth writes, subtitles, reflections and both eyes on the same route. Headset gate open.
+
+## 2026-12-22 | Steam native integration, Stage 1
+The local integration branch pins TXFG 389261e. The runtime can override the main INI from
+Saved Games/Rapture/RaptureVR/settings.ini. Both profiles are backed up for this test.
+See D:/projekty/native-integrated-1222/REPORT.md for deployment state and rollback.
+The physical gate remains open. Check the direct right counter during gameplay.
