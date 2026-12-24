@@ -25,6 +25,7 @@
 #include "xr_auto_wait.h"
 #include "xr_decoupled_device.h"
 #include "xr_slot_pacer.h"
+#include "xr_eye_images.h"
 #include "xr_dlss.h"
 #include "eye_depth.h"
 #include "game_cfg.h"
@@ -662,6 +663,13 @@ DWORD WINAPI DecoupledPresenterThread(void*)
     xrpace::SlotPacer& pacer = automatic.pacer;
     const auto toNs = [&](LARGE_INTEGER t) { return t.QuadPart / freq.QuadPart * 1000000000LL + t.QuadPart % freq.QuadPart * 1000000000LL / freq.QuadPart; };
     std::int64_t reportedNs = txfg::pacing::NowNs();
+    xrdecoupled::EyeImages eyeImages;   // outlives a slot: a timed-out wait continues in the next one
+    auto eyesReady = [&] {
+        if (!eyeImages.Acquire(state, state.chains, 5000000)) return false;
+        if (eyeImages.Index(0) < state.images[0].size() && eyeImages.Index(1) < state.images[1].size()) return true;
+        (void)eyeImages.Release(state, state.chains);
+        return false;
+    };
     while (!automatic.stop.load(std::memory_order_acquire)) {
         LARGE_INTEGER t0{}, t1{}, t2{}, t3{}, t4{};
         QueryPerformanceCounter(&t0);
@@ -722,7 +730,7 @@ DWORD WINAPI DecoupledPresenterThread(void*)
         const DWORD waitMs = (automatic.lastNativeSerial == 0 || nativeDue) ? 4u : 0u;
         const bool gapPossible = automatic.layers.valid && automatic.layers.projection &&
             xrfg::AutoGapReady(frame.predictedDisplayTime, frame.predictedDisplayPeriod);
-        const int slotIdx = pacer.Enabled() ? pacer.Choose(automatic.lastNativeSerial, gapPossible, automatic.stop)
+        int slotIdx = pacer.Enabled() ? pacer.Choose(automatic.lastNativeSerial, gapPossible, automatic.stop)
             : state.decoupled.PromoteReadySlot(automatic.lastNativeSerial, waitMs);
         if (slotIdx < 0) {
             static bool faultLogged{};
@@ -740,28 +748,29 @@ DWORD WINAPI DecoupledPresenterThread(void*)
             }
         }
 
+        // No writable swapchain image in this slot: drop the engine frame and repeat the last layers below, not black.
+        bool imagesBusy = false;
+        if (slotIdx >= 0 && state.decoupled.ring[slotIdx].copyOk && !eyesReady()) {
+            if (state.decoupled.ring[slotIdx].recentredNow) state.anchored = false;
+            automatic.errors.fetch_add(1, std::memory_order_relaxed);
+            xrfg::NoteRepeat();
+            pacer.Forget();   // the scheduler counted this frame as shown
+            state.decoupled.FinishReadingSlot(slotIdx);
+            slotIdx = -1;
+            imagesBusy = true;
+        }
+
         if (slotIdx >= 0) {
             const xrdecoupled::Slot& sl = state.decoupled.ring[slotIdx];
             if (sl.recentredNow) state.anchored = false;
-            std::array<uint32_t, 2> index{};
-            std::array<bool, 2> acquired{}, waited{};
             bool copied = sl.copyOk;
-            for (unsigned eye = 0; eye < 2 && copied; ++eye) {
-                XrSwapchainImageAcquireInfo acq{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-                acquired[eye] = XR_SUCCEEDED(state.AcquireSwapchainImage(state.chains[eye], &acq, &index[eye]));
-                if (!acquired[eye]) { copied = false; break; }
-                XrSwapchainImageWaitInfo iw{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; iw.timeout = 5000000;
-                waited[eye] = state.WaitSwapchainImage(state.chains[eye], &iw) == XR_SUCCESS;
-                copied = waited[eye] && index[eye] < state.images[eye].size();
-            }
             if (copied) {
-                for (unsigned eye = 0; eye < 2; ++eye) {
-                    xrCtx->CopyResource(state.images[eye][index[eye]].texture, sl.xrTex[eye].Get());
-                }
+                ID3D11Texture2D* eyes[2]{state.images[0][eyeImages.Index(0)].texture, state.images[1][eyeImages.Index(1)].texture};
+                for (unsigned eye = 0; eye < 2; ++eye) xrCtx->CopyResource(eyes[eye], sl.xrTex[eye].Get());
                 if (sl.cls == 0 && sl.renderedOk[0] && sl.renderedOk[1] && xrfg::Wanted()) {
                     xrfg::Input in{};
-                    in.eye[0] = state.images[0][index[0]].texture;
-                    in.eye[1] = state.images[1][index[1]].texture;
+                    in.eye[0] = eyes[0];
+                    in.eye[1] = eyes[1];
                     in.format = state.format;
                     for (unsigned eye = 0; eye < 2; ++eye) { in.pose[eye] = sl.pose[eye]; in.fov[eye] = sl.fov[eye]; }
                     in.displayTime = frame.predictedDisplayTime;
@@ -797,12 +806,7 @@ DWORD WINAPI DecoupledPresenterThread(void*)
             } else {
                 xrfg::NoteRepeat();
             }
-            for (unsigned eye = 0; eye < 2; ++eye) {
-                if (acquired[eye] && waited[eye]) {
-                    XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-                    if (XR_FAILED(state.ReleaseSwapchainImage(state.chains[eye], &rel))) copied = false;
-                }
-            }
+            if (copied) copied = eyeImages.Release(state, state.chains);
 
             std::array<XrCompositionLayerQuad, 2> quadLayers{};
             std::array<const XrCompositionLayerBaseHeader*, 2> quadHeaders{};
@@ -958,28 +962,16 @@ DWORD WINAPI DecoupledPresenterThread(void*)
             bool generated = false;
             bool flushedGpu = false;
             const std::int64_t gapStarted = txfg::pacing::NowNs();
-            if (pacer.Enabled() ? pacer.Generate() && gapPossible : gapPossible && automatic.consecutiveGaps < 2) {
-                std::array<uint32_t, 2> index{};
-                std::array<bool, 2> waited{};
-                bool ok = true;
-                for (unsigned eye = 0; eye < 2 && ok; ++eye) {
-                    XrSwapchainImageAcquireInfo acq{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-                    if (XR_FAILED(state.AcquireSwapchainImage(state.chains[eye], &acq, &index[eye]))) { ok = false; break; }
-                    XrSwapchainImageWaitInfo iw{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; iw.timeout = 5000000;
-                    waited[eye] = state.WaitSwapchainImage(state.chains[eye], &iw) == XR_SUCCESS;
-                    ok = waited[eye] && index[eye] < state.images[eye].size();
-                }
+            if (!imagesBusy && gapPossible && (pacer.Enabled() ? pacer.Generate() : automatic.consecutiveGaps < 2)) {
+                bool ok = eyesReady();
                 xrfg::Output out{};
                 if (ok) {
-                    ID3D11Texture2D* eyes[2]{state.images[0][index[0]].texture, state.images[1][index[1]].texture};
+                    ID3D11Texture2D* eyes[2]{state.images[0][eyeImages.Index(0)].texture, state.images[1][eyeImages.Index(1)].texture};
                     ok = xrfg::SynthesizeNext(xrCtx, eyes, out, frame.predictedDisplayTime);
                     flushedGpu = ok;
                 }
-                for (unsigned eye = 0; eye < 2; ++eye) {
-                    if (!waited[eye]) continue;
-                    XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-                    if (XR_FAILED(state.ReleaseSwapchainImage(state.chains[eye], &rel))) ok = false;
-                }
+                // Without an image the pair stays held: releasing it would show its undefined contents.
+                if (ok) ok = eyeImages.Release(state, state.chains);
                 if (ok) {
                     if (out.synthesized) {
                         for (unsigned eye = 0; eye < 2; ++eye) {
@@ -1035,6 +1027,7 @@ DWORD WINAPI DecoupledPresenterThread(void*)
             ReleaseSRWLockExclusive(&automatic.timingLock);
         }
     }
+    eyeImages.Drain(state, state.chains, 100000000);
     return 0;
 }
 

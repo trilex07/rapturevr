@@ -1,5 +1,13 @@
 # RaptureVR handoff — 2026-11-20 05:55 Europe/Warsaw
 
+## 2026-12-24 Decoupled presenter: swapchain image timeout (Phase 4, L1)
+
+Auto mode only. A 5 ms xrWaitSwapchainImage timeout forgot the acquired image. After as many timeouts as the chain has
+images, every acquire failed and the headset stayed black until the chains were recreated. `src/xr_eye_images.h` keeps the
+image for the next slot; such a slot now repeats the last layers instead of submitting none.
+xr_eye_images_smoke passed with g++ on Linux; xr_screen.cpp passed a mingw-w64 syntax check only. No MSVC build, ctest,
+simulator, game or headset run. Next: ctest, then L2 with injected wait timeouts.
+
 ## 2026-12-12 E086 L1 DLAA Foveation
 
 Opt in under DLAA using the new row above Controls. XrFoveatedDLAA defaults to zero.
