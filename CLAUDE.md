@@ -1,5 +1,11 @@
 # RaptureVR
 
+## Open audit fixes: check before you edit or merge
+
+[docs/AUDIT-FIXES-20261224.md](docs/AUDIT-FIXES-20261224.md) lists audit fixes and open problems with their exact places in the code.
+Before you edit a listed file, merge a branch or prepare a release: read its row, carry the READY fixes along,
+and update the row in the same commit. Applies to every branch of this repository.
+
 ## Goal
 
 Build a **native VR mod for Everybody's Gone to the Rapture** (CryEngine, x64, DX11).
