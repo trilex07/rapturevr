@@ -4,7 +4,7 @@
 // the getter each time instead of caching the INI value.
 //
 // VrAimMode — which direction the left stick walks (user: "tam gdzie głowa / tam gdzie pad / jak gra"):
-//   0 = game (default, current behaviour: the game's own body yaw), 1 = head, 2 = right controller.
+//   0 = game (default, current behaviour: the game's own body yaw), 1 = head, 2 = the main hand's controller (right; left with VrLeftHanded).
 // The mechanism behind it lives in src/vr_aim.cpp, which writes back the mode actually in effect
 // (SetAimMode); the user's own choice is kept apart (AimChoice) so a mode that could not take effect yet
 // is still what gets saved.
@@ -87,6 +87,13 @@ int CantedStart();
 // E049 tilt (resonance) input: 0 = L2 + right stick (the game's own), 1 = L2 + tilting the left controller. INI/file `VrTiltMode`.
 int TiltMode();
 void SetTiltMode(int mode);              // clamped to 0..1
+// D034 left-handed mode and stick exchange (tracked controllers only; src/hand_roles.h, applied by src/xr_input.cpp on the
+// next frame): 0 off / 1 on each; INI/file `VrLeftHanded` and `VrSwapSticks`, default 0. LeftHanded: interact trigger,
+// face buttons, laser and adaptive trigger on the left hand, tilt on the right. SwapSticks: walk right, turn left.
+int LeftHanded();
+void SetLeftHanded(int on);              // 0/1
+int SwapSticks();
+void SetSwapSticks(int on);              // 0/1
 // E050 eye resolution in % of the SteamVR-recommended pixel count per axis (RenderScale x 100). INI start value from
 // `RenderScale`, file key `VrRenderScale`. The VR panel offers RenderScaleChoices; window_size applies it live.
 // E051: 0 = Auto (window_size keeps the headset refresh rate: lower by 10 below 90 % of it for 3 s, higher by 5 with
@@ -165,13 +172,14 @@ struct Values {
     int dlaaWindow{}, dlaaArea{42};
     int dlssPreset{1};             // E086 (0 = Low/F, 1 = High/K)
     int dlssJitter{1};             // E086 (0 = Off, 1 = On)
+    int leftHanded{0}, swapSticks{0};   // D034 (0 / 1)
     // E056: settings profile of the file (INI VrSettingsProfile). A file from an older profile keeps every choice except
     // VrRenderScale, which falls back to the INI default (a new performance default reaches users with a saved file).
     // Not part of operator==.
     int profile{0};
     bool operator==(const Values& o) const
     {
-        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && upscale == o.upscale && colour == o.colour && seated == o.seated && canted == o.canted && dlaaWindow == o.dlaaWindow && dlaaArea == o.dlaaArea && dlssPreset == o.dlssPreset && dlssJitter == o.dlssJitter;
+        return aim == o.aim && fovea == o.fovea && walk == o.walk && snap == o.snap && turn == o.turn && screen == o.screen && sharpen == o.sharpen && vignette == o.vignette && tilt == o.tilt && scale == o.scale && aa == o.aa && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && upscale == o.upscale && colour == o.colour && seated == o.seated && canted == o.canted && dlaaWindow == o.dlaaWindow && dlaaArea == o.dlaaArea && dlssPreset == o.dlssPreset && dlssJitter == o.dlssJitter && leftHanded == o.leftHanded && swapSticks == o.swapSticks;
     }
 };
 // Pure helpers (no files, no globals; tests/laser_smoke.cpp covers them at L1).

@@ -70,6 +70,11 @@ inline const Box kUps[3] = {{UpsOff, {584, 926, 760, 992}}, {UpsQuality, {772, 9
 // E085 Controls page: canted eye cameras Off / On, under the upscaler row; two-line label with the comfort hint.
 inline const RECT kCantLabel{40, 998, 572, 1088};
 inline const Box kCant[2] = {{CantOff, {584, 1006, 852, 1072}}, {CantOn, {868, 1006, 1136, 1072}}};
+// D034 Controls page: left-handed mode and swap sticks Off / On, under the canted row.
+inline const RECT kHandLabel{40, 1090, 572, 1144};
+inline const Box kHand[2] = {{HandOff, {584, 1084, 852, 1150}}, {HandOn, {868, 1084, 1136, 1150}}};
+inline const RECT kSwapLabel{40, 1168, 572, 1222};
+inline const Box kSwap[2] = {{SwapOff, {584, 1162, 852, 1228}}, {SwapOn, {868, 1162, 1136, 1228}}};
 inline constexpr int kSliderCells = SpeedLast - SpeedFirst + 1;   // 50..200 % in 10 % cells (walk and turn)
 static_assert(TurnLast - TurnFirst + 1 == kSliderCells, "turn slider cells");
 inline RECT Cell(const RECT& bar, int i)

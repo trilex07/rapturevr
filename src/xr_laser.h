@@ -1,10 +1,10 @@
-// Phase 6 (E031): menu laser from the right Sense controller and the mod's "Ustawienia VR" panel.
+// Phase 6 (E031): menu laser from the main hand's Sense controller (right; left with VrLeftHanded, D034) and the mod's "Ustawienia VR" panel.
 //
 // Opt-in `XrLaser=1` (needs XrStereoScreen, XrPad and XrScreenAnchored; refused and logged otherwise).
 // Only while the world-anchored cinema screen is shown (menus, pause, videos, loading — i.e. frames
-// without the projection layer): the right hand's aim pose (xr_input) is intersected with the screen
+// without the projection layer): the main hand's aim pose (xr_input) is intersected with the screen
 // quad and the panel quad; a thin ray and a dot are drawn as extra quad layers; on the screen the game's
-// menu mouse follows the dot (menu_pointer) and the right trigger clicks there instead of reaching the
+// menu mouse follows the dot (menu_pointer) and that hand's trigger clicks there instead of reaching the
 // game as A (interact). In tracked gameplay frames nothing is drawn and the trigger is A as before.
 // `XrVrPanel=1` adds the panel under the screen (vr_panel; setting vr_settings AimMode).
 // `LaserSteps=1` (runner "laser ..."/"panel ..." entries in -CvarSteps) drives the pointer and panel from

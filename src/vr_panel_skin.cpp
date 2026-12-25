@@ -177,7 +177,7 @@ Bitmap* BodyBackground()
     return cached.get();
 }
 
-void ControlsPage(Graphics& g)
+void ControlsPage(Graphics& g, const HandTexts& texts)
 {
     Txt(g, L"Controls", RectF(72, 116, 1008, 48), 40, true, kGold, StringAlignmentNear, true);   // inside the frame (user)
     if (Bitmap* c = skin.controllers.get()) {
@@ -193,23 +193,10 @@ void ControlsPage(Graphics& g)
         }
         g.DrawImage(scaled.get(), (Width - w) / 2, 150, w, h);
     }
-    struct Row { const wchar_t* input; const wchar_t* action; };
-    const Row rows[] = {
-        {L"Left stick", L"Walk (direction: Walk direction setting)"},
-        {L"Right stick", L"Turn (smooth, or steps when Snap turn is on)"},
-        {L"Cross / right trigger", L"Interact"},
-        {L"Left trigger (L2) + right stick", L"Tilt (resonance)"},
-        {L"L3 (press left stick)", L"Sprint on / off"},
-        {L"Circle  [B]", L"Back"},
-        {L"Triangle  [Y]", L"Pause menu (this panel sits under it)"},
-        {L"L3 + R3 (press both sticks)", L"Recentre the view"},
-        {L"Right controller in menus", L"Point the laser, right trigger clicks"},
-        {L"", L""},
-    };
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < 9; ++i) {
         const float x = i < 5 ? 48.f : 600.f, y = 384.f + (i % 5) * 62.f;   // E073: was 68 (room for the upscaler row)
-        Txt(g, rows[i].input, RectF(x, y, 520, 34), 26, true, kGold, StringAlignmentNear);
-        Txt(g, rows[i].action, RectF(x, y + 32, 520, 34), 24, false, kTextC, StringAlignmentNear);
+        Txt(g, texts.rows[i].input, RectF(x, y, 520, 34), 26, true, kGold, StringAlignmentNear);
+        Txt(g, texts.rows[i].action, RectF(x, y + 32, 520, 34), 24, false, kTextC, StringAlignmentNear);
     }
 }
 }
@@ -253,12 +240,13 @@ bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
             StringAlignmentCenter, true);
         if (m.expanded) {
             g.DrawImage(BodyBackground(), static_cast<INT>(kBody.left), static_cast<INT>(kBody.top), static_cast<INT>(kBody.right - kBody.left), static_cast<INT>(kBody.bottom - kBody.top));
+            const HandTexts texts = TextsFor(m.leftHanded != 0, m.swapSticks != 0);
             if (m.controls) {
-                ControlsPage(g);
+                ControlsPage(g, texts);
                 Accent(g, kControlsBox, L"Back to settings", m.hover == Controls);
-                Txt(g, L"Tilt (L2):", RF(kTiltLabel), 30, true, kGold, StringAlignmentNear, true);
-                Btn(g, kTilt[0].r, L"Right stick", m.tilt == 0, m.hover == TiltStick, 30);
-                Btn(g, kTilt[1].r, L"Left hand", m.tilt == 1, m.hover == TiltHand, 30);
+                Txt(g, texts.tiltLabel, RF(kTiltLabel), 30, true, kGold, StringAlignmentNear, true);
+                Btn(g, kTilt[0].r, texts.tiltStick, m.tilt == 0, m.hover == TiltStick, 30);
+                Btn(g, kTilt[1].r, texts.tiltHand, m.tilt == 1, m.hover == TiltHand, 30);
                 Txt(g, L"Adaptive triggers (PSVR2):", RF(kTrigLabel), 30, true, kGold, StringAlignmentNear, true);
                 Btn(g, kTrig[0].r, L"Off", m.triggers == 0, m.hover == TrigOff, 30);
                 Btn(g, kTrig[1].r, L"On", m.triggers == 1, m.hover == TrigOn, 30);
@@ -272,9 +260,15 @@ bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
                 Txt(g, CantLabel(m), RF(kCantLabel), 25, true, kGold, StringAlignmentNear, true);   // E085
                 Btn(g, kCant[0].r, L"Off", m.canted == 0, m.hover == CantOff, 28);
                 Btn(g, kCant[1].r, L"On", m.canted == 1, m.hover == CantOn, 28);
+                Txt(g, L"Left-handed mode:", RF(kHandLabel), 30, true, kGold, StringAlignmentNear, true);   // D034
+                Btn(g, kHand[0].r, L"Off", m.leftHanded == 0, m.hover == HandOff, 28);
+                Btn(g, kHand[1].r, L"On", m.leftHanded == 1, m.hover == HandOn, 28);
+                Txt(g, L"Swap sticks (walk right, turn left):", RF(kSwapLabel), 26, true, kGold, StringAlignmentNear, true);
+                Btn(g, kSwap[0].r, L"Off", m.swapSticks == 0, m.hover == SwapOff, 28);
+                Btn(g, kSwap[1].r, L"On", m.swapSticks == 1, m.hover == SwapOn, 28);
             } else {
                 wchar_t value[96];
-                Label(g, kAimLabel, L"Walk direction (left stick):", IWalk, kTextC);
+                Label(g, kAimLabel, texts.walkLabel, IWalk, kTextC);
                 const wchar_t* names[2] = {L"Game", L"Head"};
                 for (int i = 0; i < 2; ++i) Btn(g, kOptions[i].r, names[i], AimModeOf(kOptions[i].element) == m.aimMode, m.hover == kOptions[i].element, 34);
                 const wchar_t* footer = m.active == m.aimMode ? L"Active now." : m.active == 0 ? L"Not available yet \x2013 walking follows the game for now." : L"Switching\x2026";
@@ -284,7 +278,7 @@ bool RenderSkinned(const Model& m, std::vector<std::uint8_t>& rgba)
                 Label(g, kSpeedLabel, value, IWalk, kTextC);
                 Slide(g, kSpeedBar, m.walkSpeed, m.hover, SpeedFirst);
 
-                Label(g, kSnapLabel, L"Snap turn (right stick):", ISnap, kTextC);
+                Label(g, kSnapLabel, texts.snapLabel, ISnap, kTextC);
                 const wchar_t* snames[4] = {L"Off", L"30\x00B0", L"45\x00B0", L"60\x00B0"};
                 for (int i = 0; i < 4; ++i) Btn(g, kSnap[i].r, snames[i], SnapOf(kSnap[i].element) == m.snapDeg, m.hover == kSnap[i].element);
 

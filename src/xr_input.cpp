@@ -11,6 +11,8 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <vector>
+#include "hand_roles.h"
 #include "haptics_policy.h"
 #include "movie_watch.h"
 #include "pad_input.h"
@@ -25,8 +27,14 @@ XrInstance instance{XR_NULL_HANDLE};
 XrSession session{XR_NULL_HANDLE};
 XrActionSet set{XR_NULL_HANDLE};
 XrAction aMove{}, aTurn{}, aUse{}, aBack{}, aTilt{}, aFaster{}, aMenu{}, aX{}, aAim{}, aStickL{}, aStickR{};
+// D034 left-handed mode: a second action set with the same roles on the mirrored inputs, synced only while the mode is on.
+// The first set and its bindings stay as they were (also a player's own SteamVR bindings of it).
+XrActionSet leftSet{XR_NULL_HANDLE};
+XrAction aLeftUse{}, aLeftBack{}, aLeftTilt{}, aLeftMenu{}, aLeftX{}, aLeftAim{};
+XrSpace leftAimSpace{XR_NULL_HANDLE};
+std::atomic<bool> leftReady{false};
 std::atomic<bool> recentreEdge{false};   // E031 L3+R3 pressed together
-XrSpace aimSpace{XR_NULL_HANDLE};   // E031 right-hand aim pose (laser)
+XrSpace aimSpace{XR_NULL_HANDLE};   // E031 right-hand aim pose (laser; tilt by hand when left-handed)
 XrAction aAimL{};                   // E049 left-hand aim pose (tilt by hand)
 XrAction aHaptic{};                 // E064 controller vibration (both hands)
 bool hapticReady{};
@@ -78,7 +86,7 @@ void Log(const char* format, ...)
 
 XrPath P(const char* text) { XrPath p{}; StringToPath(instance, text, &p); return p; }
 
-bool MakeAction(XrAction& action, const char* name, const char* localized, XrActionType type, bool bothHands)
+bool MakeAction(XrAction& action, const char* name, const char* localized, XrActionType type, bool bothHands, XrActionSet owner = XR_NULL_HANDLE)
 {
     XrActionCreateInfo info{XR_TYPE_ACTION_CREATE_INFO};
     strcpy_s(info.actionName, name);
@@ -86,23 +94,60 @@ bool MakeAction(XrAction& action, const char* name, const char* localized, XrAct
     info.actionType = type;
     const XrPath hands[2] = {handLeft, handRight};
     if (bothHands) { info.countSubactionPaths = 2; info.subactionPaths = hands; }
-    const XrResult r = CreateAction(set, &info, &action);
+    const XrResult r = CreateAction(owner ? owner : set, &info, &action);
     if (XR_FAILED(r)) { Log("xr-input: create action %s failed %d\n", name, r); return false; }
     return true;
 }
 
-struct Binding { XrAction* action; const char* path; };
-bool SuggestFor(const char* profile, const Binding* bindings, int count)
+XrAction ActionOf(hands::Act act)
 {
-    XrActionSuggestedBinding list[24]{};
-    for (int i = 0; i < count; ++i) list[i] = {*bindings[i].action, P(bindings[i].path)};
+    switch (act) {
+    case hands::MoveStick: return aMove;
+    case hands::TurnStick: return aTurn;
+    case hands::Use: return aUse;
+    case hands::Back: return aBack;
+    case hands::Tilt: return aTilt;
+    case hands::Menu: return aMenu;
+    case hands::ButtonX: return aX;
+    case hands::Aim: return aAim;
+    case hands::AimLeft: return aAimL;
+    case hands::StickL: return aStickL;
+    case hands::StickR: return aStickR;
+    case hands::Haptic: return aHaptic;
+    case hands::LeftUse: return aLeftUse;
+    case hands::LeftBack: return aLeftBack;
+    case hands::LeftTilt: return aLeftTilt;
+    case hands::LeftMenu: return aLeftMenu;
+    case hands::LeftX: return aLeftX;
+    case hands::LeftAim: return aLeftAim;
+    default: return XR_NULL_HANDLE;
+    }
+}
+bool SuggestList(const char* profile, const std::vector<XrActionSuggestedBinding>& list)
+{
     XrInteractionProfileSuggestedBinding suggested{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
     suggested.interactionProfile = P(profile);
-    suggested.suggestedBindings = list;
-    suggested.countSuggestedBindings = static_cast<uint32_t>(count);
+    suggested.suggestedBindings = list.data();
+    suggested.countSuggestedBindings = static_cast<uint32_t>(list.size());
     const XrResult r = Suggest(instance, &suggested);
-    Log("xr-input: suggested %d bindings for %s result=%d\n", count, profile, r);
+    Log("xr-input: suggested %d bindings for %s result=%d\n", static_cast<int>(list.size()), profile, r);
     return XR_SUCCEEDED(r);
+}
+// `count` right-handed bindings, plus the left-handed ones while that set is wanted. A profile the runtime refuses with
+// both is suggested again with the right-handed ones alone (`leftOk` = false: no left-handed mode this session).
+bool SuggestFor(const char* profile, const hands::Bind* bindings, int count, const hands::Bind* left, int leftCount, bool& leftOk)
+{
+    std::vector<XrActionSuggestedBinding> list;
+    for (int i = 0; i < count; ++i) list.push_back({ActionOf(bindings[i].act), P(bindings[i].path)});
+    if (leftOk && leftCount > 0) {
+        std::vector<XrActionSuggestedBinding> both = list;
+        for (int i = 0; i < leftCount; ++i) both.push_back({ActionOf(left[i].act), P(left[i].path)});
+        if (SuggestList(profile, both)) return true;
+        if (!SuggestList(profile, list)) return false;   // the runtime does not know this profile: says nothing about the left-handed set
+        leftOk = false;
+        return true;
+    }
+    return SuggestList(profile, list);
 }
 
 void LogProfiles()
@@ -164,44 +209,40 @@ bool Create(PFN_xrGetInstanceProcAddr get, XrInstance inst, XrSession sess, cons
         !MakeAction(aStickR, "stick_right_click", "Recentre (R3, with L3)", XR_ACTION_TYPE_BOOLEAN_INPUT, false)) return false;
     // E064: vibration output on both hands (memory-scene pulse). A failure only loses the pulse.
     hapticReady = ApplyHaptic && MakeAction(aHaptic, "haptic", "Vibration", XR_ACTION_TYPE_VIBRATION_OUTPUT, true);
-    const Binding touch[] = {
-        {&aMove, "/user/hand/left/input/thumbstick"}, {&aTurn, "/user/hand/right/input/thumbstick"},
-        {&aUse, "/user/hand/right/input/trigger/value"}, {&aUse, "/user/hand/right/input/a/click"},   // E049: Cross = interact
-        {&aBack, "/user/hand/right/input/b/click"}, {&aTilt, "/user/hand/left/input/trigger/value"},
-        {&aMenu, "/user/hand/left/input/y/click"}, {&aMenu, "/user/hand/left/input/menu/click"},
-        {&aX, "/user/hand/left/input/x/click"}, {&aAim, "/user/hand/right/input/aim/pose"}, {&aAimL, "/user/hand/left/input/aim/pose"},
-        // E047 (user, play2): the left trigger is L2 only (tilt / resonance with the right stick); interacting through
-        // it as well (e31-hmd1) sent A together with L2. Interact = right trigger.
-        {&aStickL, "/user/hand/left/input/thumbstick/click"}, {&aStickR, "/user/hand/right/input/thumbstick/click"},
-        {&aHaptic, "/user/hand/left/output/haptic"}, {&aHaptic, "/user/hand/right/output/haptic"}};
-    const Binding index[] = {
-        {&aMove, "/user/hand/left/input/thumbstick"}, {&aTurn, "/user/hand/right/input/thumbstick"},
-        {&aUse, "/user/hand/right/input/trigger/value"}, {&aUse, "/user/hand/right/input/a/click"},   // E049: Cross = interact
-        {&aBack, "/user/hand/right/input/b/click"}, {&aTilt, "/user/hand/left/input/trigger/value"},
-        {&aMenu, "/user/hand/left/input/b/click"},
-        {&aX, "/user/hand/left/input/a/click"}, {&aAim, "/user/hand/right/input/aim/pose"}, {&aAimL, "/user/hand/left/input/aim/pose"},
-        {&aStickL, "/user/hand/left/input/thumbstick/click"}, {&aStickR, "/user/hand/right/input/thumbstick/click"},
-        {&aHaptic, "/user/hand/left/output/haptic"}, {&aHaptic, "/user/hand/right/output/haptic"}};
-    const Binding simple[] = {{&aUse, "/user/hand/right/input/select/click"}, {&aMenu, "/user/hand/left/input/menu/click"},
-                              {&aAim, "/user/hand/right/input/aim/pose"},
-                              {&aHaptic, "/user/hand/left/output/haptic"}, {&aHaptic, "/user/hand/right/output/haptic"}};
+    // D034: the left-handed set. A failure only loses the left-handed mode.
+    bool leftOk = false;
+    {
+        XrActionSetCreateInfo leftInfo{XR_TYPE_ACTION_SET_CREATE_INFO};
+        strcpy_s(leftInfo.actionSetName, "rapture_pad_left");
+        strcpy_s(leftInfo.localizedActionSetName, "Rapture gamepad (left-handed)");
+        if (XR_FAILED(CreateActionSet(instance, &leftInfo, &leftSet))) { Log("xr-input: create left-handed action set failed\n"); leftSet = XR_NULL_HANDLE; }
+        else leftOk = MakeAction(aLeftUse, "left_use", "Interact", XR_ACTION_TYPE_BOOLEAN_INPUT, false, leftSet) &&
+                      MakeAction(aLeftBack, "left_back", "Back", XR_ACTION_TYPE_BOOLEAN_INPUT, false, leftSet) &&
+                      MakeAction(aLeftTilt, "left_tilt", "Tilt enable", XR_ACTION_TYPE_FLOAT_INPUT, false, leftSet) &&
+                      MakeAction(aLeftMenu, "left_menu", "Menu", XR_ACTION_TYPE_BOOLEAN_INPUT, false, leftSet) &&
+                      MakeAction(aLeftX, "left_button_x", "Button X", XR_ACTION_TYPE_BOOLEAN_INPUT, false, leftSet) &&
+                      MakeAction(aLeftAim, "left_aim", "Menu laser (left hand aim)", XR_ACTION_TYPE_POSE_INPUT, false, leftSet);
+    }
     if (gazeEnabled) {
         // D027: eye gaze pose (XR_EXT_eye_gaze_interaction). A failure only loses eye-tracked foveation.
         if (MakeAction(aGaze, "eye_gaze", "Eye gaze (foveation)", XR_ACTION_TYPE_POSE_INPUT, false)) {
-            const Binding gaze[] = {{&aGaze, "/user/eyes_ext/input/gaze_ext/pose"}};
-            gazeSuggested = SuggestFor("/interaction_profiles/ext/eye_gaze_interaction", gaze, static_cast<int>(std::size(gaze)));
+            gazeSuggested = SuggestList("/interaction_profiles/ext/eye_gaze_interaction", {{aGaze, P("/user/eyes_ext/input/gaze_ext/pose")}});
         }
     }
     // E048: counts from the arrays (E047 removed one binding from each and the fixed 13/12 read past the end: crash at start).
     // E064: the two haptic bindings are the last entries of each list; left out when the vibration action does not exist.
     const int noHaptic = hapticReady ? 0 : 2;
-    const bool any = SuggestFor("/interaction_profiles/oculus/touch_controller", touch, static_cast<int>(std::size(touch)) - noHaptic) |
-                     SuggestFor("/interaction_profiles/valve/index_controller", index, static_cast<int>(std::size(index)) - noHaptic) |
-                     SuggestFor("/interaction_profiles/khr/simple_controller", simple, static_cast<int>(std::size(simple)) - noHaptic);
+    const auto suggest = [&](const char* profile, const auto& right, const auto& left) {
+        return SuggestFor(profile, right, static_cast<int>(std::size(right)) - noHaptic, left, static_cast<int>(std::size(left)), leftOk);
+    };
+    const bool any = suggest(hands::kTouchProfile, hands::kTouch, hands::kTouchLeft) |
+                     suggest(hands::kIndexProfile, hands::kIndex, hands::kIndexLeft) |
+                     suggest(hands::kSimpleProfile, hands::kSimple, hands::kSimpleLeft);
     if (!any) return false;
     XrSessionActionSetsAttachInfo attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
-    attach.countActionSets = 1;
-    attach.actionSets = &set;
+    const XrActionSet sets[2] = {set, leftSet};
+    attach.countActionSets = leftOk ? 2 : 1;
+    attach.actionSets = sets;
     const XrResult r = Attach(session, &attach);
     if (XR_FAILED(r)) { Log("xr-input: attach failed %d\n", r); return false; }
     XrActionSpaceCreateInfo spaceInfo{XR_TYPE_ACTION_SPACE_CREATE_INFO};
@@ -210,6 +251,13 @@ bool Create(PFN_xrGetInstanceProcAddr get, XrInstance inst, XrSession sess, cons
     if (XR_FAILED(CreateActionSpace(session, &spaceInfo, &aimSpace))) { Log("xr-input: aim space failed; no laser\n"); aimSpace = XR_NULL_HANDLE; }
     spaceInfo.action = aAimL;
     if (XR_FAILED(CreateActionSpace(session, &spaceInfo, &aimLSpace))) { Log("xr-input: left aim space failed; no tilt by hand\n"); aimLSpace = XR_NULL_HANDLE; }
+    if (leftOk) {
+        spaceInfo.action = aLeftAim;
+        if (XR_FAILED(CreateActionSpace(session, &spaceInfo, &leftAimSpace))) { leftAimSpace = XR_NULL_HANDLE; leftOk = false; }
+    }
+    leftReady.store(leftOk);
+    Log("xr-input: left-handed mode %s (VrLeftHanded=%d VrSwapSticks=%d)\n", leftOk ? "available" : "not available, right-handed only",
+        vrsettings::LeftHanded(), vrsettings::SwapSticks());
     if (gazeSuggested) {
         XrActionSpaceCreateInfo gazeInfo{XR_TYPE_ACTION_SPACE_CREATE_INFO};
         gazeInfo.action = aGaze;
@@ -232,34 +280,34 @@ void OnSessionState(XrSessionState state)
 }
 void OnProfileChanged() { profileDirty.store(true); }
 
-bool LocateLeftAim(XrSpace base, XrTime time, XrPosef& pose)
+hands::Roles CurrentRoles() { return hands::RolesFor(leftReady.load() && vrsettings::LeftHanded() != 0, vrsettings::SwapSticks() != 0); }
+
+namespace {
+bool LocateAim(XrAction action, XrSpace space, XrSpaceLocationFlags need, XrSpace base, XrTime time, XrPosef& pose)
 {
-    if (!ready || !aimLSpace || sessionState.load() != XR_SESSION_STATE_FOCUSED) return false;
+    if (!ready || !space || sessionState.load() != XR_SESSION_STATE_FOCUSED) return false;
     ActionLock lk;
     XrActionStatePose state{XR_TYPE_ACTION_STATE_POSE};
     XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
-    info.action = aAimL;
+    info.action = action;
     if (XR_FAILED(GetPose(session, &info, &state)) || !state.isActive) return false;
     XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
-    if (XR_FAILED(LocateSpace(aimLSpace, base, time, &location))) return false;
-    if (!(location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) return false;
-    pose = location.pose;
-    return true;
-}
-bool LocateRightAim(XrSpace base, XrTime time, XrPosef& pose)
-{
-    if (!ready || !aimSpace || sessionState.load() != XR_SESSION_STATE_FOCUSED) return false;
-    ActionLock lk;
-    XrActionStatePose state{XR_TYPE_ACTION_STATE_POSE};
-    XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
-    info.action = aAim;
-    if (XR_FAILED(GetPose(session, &info, &state)) || !state.isActive) return false;
-    XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
-    if (XR_FAILED(LocateSpace(aimSpace, base, time, &location))) return false;
-    const XrSpaceLocationFlags need = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+    if (XR_FAILED(LocateSpace(space, base, time, &location))) return false;
     if ((location.locationFlags & need) != need) return false;
     pose = location.pose;
     return true;
+}
+}
+bool LocateOffAim(XrSpace base, XrTime time, XrPosef& pose)
+{
+    const bool left = CurrentRoles().leftHanded();
+    return LocateAim(left ? aAim : aAimL, left ? aimSpace : aimLSpace, XR_SPACE_LOCATION_ORIENTATION_VALID_BIT, base, time, pose);
+}
+bool LocateMainAim(XrSpace base, XrTime time, XrPosef& pose)
+{
+    const bool left = CurrentRoles().leftHanded();
+    return LocateAim(left ? aLeftAim : aAim, left ? leftAimSpace : aimSpace,
+                     XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT, base, time, pose);
 }
 void EnableGaze(bool on) { gazeEnabled = on; }
 bool LocateGaze(XrSpace base, XrTime time, float direction[3])
@@ -302,7 +350,7 @@ void Pulse(XrPath hand, const haptics::Pulse& p, XrResult& r)
     v.frequency = XR_FREQUENCY_UNSPECIFIED;
     r = ApplyHaptic(session, &info, reinterpret_cast<const XrHapticBaseHeader*>(&v));
 }
-void Feedback(bool focused, bool pointer)
+void Feedback(bool focused, bool pointer, const hands::Roles& roles)
 {
     haptics::State hs;
     hs.triggersOn = vrsettings::AdaptiveTriggers() != 0;
@@ -312,15 +360,15 @@ void Feedback(bool focused, bool pointer)
     hs.cutscene = vrcam::CutsceneActive();
     hs.pointer = pointer;
     hs.prompt = xricon::PromptShown() && xricon::PromptKind() == 1;
-    const haptics::TriggerCommand right = haptics::InteractTrigger(hs);
-    const char* reason = right.mode ? "prompt" : haptics::OffReason(hs);
+    const haptics::TriggerCommand interact = haptics::InteractTrigger(hs);
+    const char* reason = interact.mode ? "prompt" : haptics::OffReason(hs);
     static const char* lastReason{};
     if (reason != lastReason) {
         lastReason = reason;
-        Log("haptics: interact trigger %s (%s) strength=%d triggers=%d tick=%llu\n", right.mode ? "feedback" : "off", reason, hs.strength, hs.triggersOn ? 1 : 0, GetTickCount64());
+        Log("haptics: interact trigger %s (%s) strength=%d triggers=%d tick=%llu\n", interact.mode ? "feedback" : "off", reason, hs.strength, hs.triggersOn ? 1 : 0, GetTickCount64());
     }
-    psvr2::Want(1, right, reason);
-    psvr2::Want(0, haptics::TriggerOff(), "L2 not used");
+    psvr2::Want(roles.main, interact, reason);
+    psvr2::Want(roles.off, haptics::TriggerOff(), roles.leftHanded() ? "R2 not used" : "L2 not used");
     // Memory scene start.
     static haptics::MemoryEdge edge;
     const bool allowed = focused && hs.strength > 0 && hs.gameplay && !hs.cutscene;
@@ -438,13 +486,15 @@ void Sync()
     if (!lastReport) lastReport = now;
     pad::External out{};
     bool active = false;
+    const hands::Roles roles = CurrentRoles();   // one choice for the whole frame
+    const bool leftHanded = roles.leftHanded();
     if (sessionState.load() == XR_SESSION_STATE_FOCUSED) {
         ActionLock lk;
         if (profileDirty.exchange(false)) LogProfiles();
-        XrActiveActionSet activeSet{set, XR_NULL_PATH};
+        const XrActiveActionSet activeSets[2] = {{set, XR_NULL_PATH}, {leftSet, XR_NULL_PATH}};
         XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
-        sync.countActiveActionSets = 1;
-        sync.activeActionSets = &activeSet;
+        sync.countActiveActionSets = leftHanded ? 2 : 1;
+        sync.activeActionSets = activeSets;
         const XrResult r = SyncActions(session, &sync);
         if (XR_FAILED(r)) { ++syncFails; lastFail = r; }
         else {
@@ -464,36 +514,54 @@ void Sync()
                 if (XR_SUCCEEDED(GetBool(session, &info, &s)) && s.isActive) { active = true; return s.currentState != 0; }
                 return false;
             };
-            vec(aMove, out.lx, out.ly);
-            vec(aTurn, out.rx, out.ry);
+            // D034: the inputs by role (hand_roles.h). Changing the roles clears every latch below and withholds all
+            // input until it is at rest once.
+            static hands::SwitchGuard guard;
+            static bool ltWas{}, sprint{}, l3Was{}, chord{}, tiltRef{}, pointerWas{}, bothWas{}, menuWas{}, holdSticks{};
+            static ULONGLONG restSince{};
+            if (guard.Changed(roles)) {
+                sprint = l3Was = chord = tiltRef = pointerWas = bothWas = menuWas = holdSticks = holdUse = false;
+                restSince = 0;
+                Log("xr-input: controller roles changed: %s-handed, walk on the %s stick; input held until released tick=%llu\n",
+                    leftHanded ? "left" : "right", roles.swapSticks() ? "right" : "left", GetTickCount64());
+            }
+            hands::Input in;
+            vec(aMove, in.stick[hands::Left].x, in.stick[hands::Left].y);
+            vec(aTurn, in.stick[hands::Right].x, in.stick[hands::Right].y);
+            in.stick[hands::Left].click = btn(aStickL);
+            in.stick[hands::Right].click = btn(aStickR);
             // E049: dead zone on L2 (play3: after the tilt tutorial the right stick no longer turned until snap was used;
             // a resting trigger that never reads exactly 0 keeps the game's tilt mode on). Below 0.12 = released.
-            float tilt = flt(aTilt);
-            tilt = tilt < 0.12f ? 0.f : tilt > 0.9f ? 1.f : (tilt - 0.12f) / 0.78f;
-            out.lt = static_cast<unsigned char>(std::lround(tilt * 255));
-            static bool ltWas{};
-            if ((out.lt > 0) != ltWas) { ltWas = out.lt > 0; Log("xr-input: L2 %s tick=%llu\n", ltWas ? "down" : "up", GetTickCount64()); }
-            // E049 sprint: L3 toggles the game's walk-faster (R2) on; it turns off after 1 s with the left stick at rest.
-            // Not when L3 is part of the L3+R3 recentre chord.
-            static bool sprint{}, l3Was{}, chord{};
-            static ULONGLONG restSince{};
-            const bool l3 = btn(aStickL), r3 = btn(aStickR);
+            const float tilt = flt(leftHanded ? aLeftTilt : aTilt);
+            in.tilt = tilt < 0.12f ? 0.f : tilt > 0.9f ? 1.f : (tilt - 0.12f) / 0.78f;
+            in.use = btn(leftHanded ? aLeftUse : aUse);
+            in.back = btn(leftHanded ? aLeftBack : aBack);
+            in.x = btn(leftHanded ? aLeftX : aX);
+            in.menu = btn(leftHanded ? aLeftMenu : aMenu);
+            hands::Pad ctl = hands::Map(roles, in);
+            guard.Filter(ctl);
+            // The game's own layout never changes: left stick walks, right stick turns.
+            out.lx = ctl.walk.x; out.ly = ctl.walk.y; out.rx = ctl.turn.x; out.ry = ctl.turn.y;
+            out.lt = static_cast<unsigned char>(std::lround(ctl.tilt * 255));
+            if ((out.lt > 0) != ltWas) { ltWas = out.lt > 0; Log("xr-input: %s %s tick=%llu\n", leftHanded ? "R2" : "L2", ltWas ? "down" : "up", GetTickCount64()); }
+            // E049 sprint: L3 (the walk stick's click) toggles the game's walk-faster (R2) on; it turns off after 1 s with
+            // the walk stick at rest. Not when it is part of the L3+R3 recentre chord.
+            const bool l3 = ctl.walk.click, r3 = ctl.turn.click;
             if (l3 && r3) chord = true;
-            if (!l3 && l3Was) { if (!chord) { sprint = !sprint; Log("xr-input: sprint %s (L3)\n", sprint ? "on" : "off"); } chord = false; }
+            if (!l3 && l3Was) { if (!chord) { sprint = !sprint; Log("xr-input: sprint %s (%s)\n", sprint ? "on" : "off", roles.swapSticks() ? "R3" : "L3"); } chord = false; }
             l3Was = l3;
             const bool moving = out.lx < -6000 || out.lx > 6000 || out.ly < -6000 || out.ly > 6000;
             const ULONGLONG nowMs = GetTickCount64();
             if (moving) restSince = 0; else if (!restSince) restSince = nowMs;
             if (sprint && restSince && nowMs - restSince > 1000) { sprint = false; Log("xr-input: sprint off (stopped)\n"); }
             out.rt = sprint ? 255 : 0;
-            // E049 tilt by hand: with VrTiltMode 1, while L2 is held the left controller's tilt relative to the moment
-            // L2 went down drives the right stick (30 deg = full). The game's tilt still needs L2 held.
-            static bool tiltRef{};
+            // E049 tilt by hand: with VrTiltMode 1, while L2 is held the off hand's (left) controller tilt relative to the
+            // moment L2 went down drives the right stick (30 deg = full). The game's tilt still needs L2 held.
             static XrQuaternionf ref{};
-            if (vrsettings::TiltMode() == 1 && out.lt > 0 && aimLSpace) {
+            if (vrsettings::TiltMode() == 1 && out.lt > 0 && (leftHanded ? aimSpace : aimLSpace)) {
                 XrSpace local{}; XrTime time{};
                 XrPosef pose{};
-                if (xrdiag::AheadTime(0, &local, &time) && LocateLeftAim(local, time, pose)) {
+                if (xrdiag::AheadTime(0, &local, &time) && LocateOffAim(local, time, pose)) {
                     if (!tiltRef) { ref = pose.orientation; tiltRef = true; }
                     // relative rotation q = inverse(ref) * now, then pitch (about X) and roll (about Z) in the controller frame
                     const XrQuaternionf a2{-ref.x, -ref.y, -ref.z, ref.w}, b2 = pose.orientation;
@@ -510,29 +578,26 @@ void Sync()
                     out.ry = axis(pitch);
                 }
             } else tiltRef = false;
-            const bool use = btn(aUse);
+            const bool use = ctl.use;
             pointerTrigger.store(use);
             // E031: while the laser points at the menu the trigger clicks there and never reaches the game as A
             // (A is also interact); after the laser lets go, A stays withheld until the trigger is released.
-            static bool pointerWas{};
             const bool pointer = pointerMode.load();
             if (pointerWas && !pointer && use) holdUse = true;
             pointerWas = pointer;
             if (use && !pointer) out.buttons |= 0x1000;    // XINPUT_GAMEPAD_A
             LabPilotStep(out);   // E078 lab tool: off unless LabAutopilot is set
-            if (btn(aBack)) out.buttons |= 0x2000;   // B
-            if (btn(aX)) out.buttons |= 0x4000;      // X
+            if (ctl.back) out.buttons |= 0x2000;   // B
+            if (ctl.x) out.buttons |= 0x4000;      // X
             // E031: L3+R3 together (rising edge of "both held") recentres the view and the cinema screen.
-            static bool bothWas{};
-            const bool both = btn(aStickL) && btn(aStickR);
+            const bool both = l3 && r3;
             if (both && !bothWas) { recentreEdge.store(true); Log("xr-input: recentre (L3+R3) tick=%llu\n", GetTickCount64()); }
             bothWas = both;
-            const bool menu = btn(aMenu);
+            const bool menu = ctl.menu;
             if (menu) out.buttons |= 0x0010;         // START
             // e30-hmd1: the game quit 2 s after the pause menu opened — a stick held while pausing moves the
             // menu selection (ui_up/down repeat every 0.15 s) and the trigger (A = ui_click) confirms it.
             // After a pause press, sticks and the trigger reach the game only once each is back at rest.
-            static bool menuWas{}, holdSticks{};
             if (menu && !menuWas) { holdSticks = true; holdUse = true; ++menuLatches; }
             menuWas = menu;
             const auto rest = [](short v) { return v > -6000 && v < 6000; };
@@ -548,7 +613,7 @@ void Sync()
         }
     }
     pad::SetExternal(active, out);
-    Feedback(sessionState.load() == XR_SESSION_STATE_FOCUSED, pointerMode.load());
+    Feedback(sessionState.load() == XR_SESSION_STATE_FOCUSED, pointerMode.load(), roles);
     if (now - lastReport >= 10000) {
         Log("xr-input: state=%d syncs=%ld fails=%ld (last %d) activeFrames=%ld pauseLatches=%ld\n", sessionState.load(), syncs, syncFails, lastFail, activeFrames, menuLatches);
         if (gazeSpace) { Log("xr-input: gaze locates=%ld tracked=%ld\n", gazeLocates, gazeTracked); gazeLocates = gazeTracked = 0; }

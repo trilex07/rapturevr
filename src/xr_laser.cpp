@@ -187,6 +187,8 @@ void RefreshModel()
     s.model.canted = vrsettings::Canted();
     s.model.cantedActive = vrsettings::CantedStart();
     s.model.tilt = vrsettings::TiltMode();
+    s.model.leftHanded = vrsettings::LeftHanded();
+    s.model.swapSticks = vrsettings::SwapSticks();
     s.model.scale = vrsettings::RenderScalePercent();
     s.model.aa = vrsettings::AntiAliasing();
     s.model.dlaaAvailable = xrdlss::Available();
@@ -260,6 +262,14 @@ void PanelClick(int element)
     if (result.tilt >= 0) {
         vrsettings::SetTiltMode(result.tilt);
         Log("vr-settings: VrTiltMode -> %d from the VR panel\n", vrsettings::TiltMode());
+    }
+    if (result.leftHanded >= 0) {   // D034: xr_input takes both over on the next frame
+        vrsettings::SetLeftHanded(result.leftHanded);
+        Log("vr-settings: VrLeftHanded -> %d from the VR panel\n", vrsettings::LeftHanded());
+    }
+    if (result.swapSticks >= 0) {
+        vrsettings::SetSwapSticks(result.swapSticks);
+        Log("vr-settings: VrSwapSticks -> %d from the VR panel\n", vrsettings::SwapSticks());
     }
     if (result.triggers >= 0) {
         vrsettings::SetAdaptiveTriggers(result.triggers);
@@ -477,7 +487,7 @@ int Frame(ID3D11DeviceContext* context, XrSpace local, XrTime time, bool screenS
     const laser::Pose pnl = laser::Offset(scr, 0.f, -h * 0.5f - kPanelGap - ph * 0.5f, 0.01f);
 
     XrPosef aim{};
-    const bool tracked = xrinput::LocateRightAim(local, time, aim);
+    const bool tracked = xrinput::LocateMainAim(local, time, aim);
     laser::Hit hs, hp;
     laser::Pose hitQuad = scr;
     laser::V3 origin{}, dir{};

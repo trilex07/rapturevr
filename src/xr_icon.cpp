@@ -25,6 +25,7 @@ int PromptKind() { return promptKind.load(); }
 #include <openxr/openxr_platform.h>
 #include "icon_data.h"
 #include "vr_panel.h"
+#include "xr_input.h"
 
 namespace xricon {
 namespace {
@@ -34,6 +35,8 @@ struct State {
     bool enabled{}, test{}, ready{};
     float sizeDeg{3.8f}, pitchDeg{12.f}, distance{2.f};   // E049: 12 deg below the gaze (user: "a bit lower")
     bool hintReady{}, hintFailed{};
+    int hintRoles{-1};                 // D034: hands/sticks the hint text was drawn for
+    bool mirrored{};                   // D034: the hand pictures show a left hand
     int hintW{}, hintH{};
     PFN_xrCreateSwapchain CreateSwapchain{};
     PFN_xrEnumerateSwapchainImages EnumerateImages{};
@@ -83,7 +86,10 @@ bool Upload(ID3D11DeviceContext* context, int img)
     wait.timeout = XR_INFINITE_DURATION;
     const bool waited = XR_SUCCEEDED(s.Wait(s.chains[img], &wait));
     if (waited) {
-        context->UpdateSubresource(s.sources[img].Get(), 0, nullptr, img ? icondata::Active : icondata::Idle, icondata::Size * 4, 0);
+        const unsigned char* picture = img ? icondata::Active : icondata::Idle;
+        std::vector<std::uint8_t> flipped;
+        if (s.mirrored) { flipped = hands::MirrorPicture(picture, icondata::Size, icondata::Size); picture = flipped.data(); }   // D034
+        context->UpdateSubresource(s.sources[img].Get(), 0, nullptr, picture, icondata::Size * 4, 0);
         context->CopyResource(s.images[img][index].texture, s.sources[img].Get());
     }
     XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
@@ -145,25 +151,32 @@ bool Create(PFN_xrGetInstanceProcAddr get, XrInstance instance, XrSession sessio
 }
 
 // E049: the hint image (720x180) is rendered and its swapchain created on first use (the panel skin must be loaded).
-bool EnsureHint(ID3D11DeviceContext* context)
+// D034: drawn again when the hands or the sticks change.
+bool EnsureHint(ID3D11DeviceContext* context, const hands::Roles& roles)
 {
-    if (s.hintReady) return true;
     if (s.hintFailed || !vrpanel::SkinLoaded()) return false;
+    const int key = (roles.leftHanded() ? 1 : 0) | (roles.swapSticks() ? 2 : 0);
+    if (s.hintReady && s.hintRoles == key) return true;
+    s.hintReady = false;
     std::vector<std::uint8_t> rgba;
-    if (!vrpanel::RenderHint(vrpanel::HintL2, L"L2 + right stick: tilt", rgba)) { s.hintFailed = true; Log("xr-icon: hint render failed\n"); return false; }
+    if (!vrpanel::RenderHint(roles.leftHanded() ? vrpanel::HintR2 : vrpanel::HintL2, vrpanel::TextsFor(roles.leftHanded(), roles.swapSticks()).tiltHint, rgba)) {
+        s.hintFailed = true; Log("xr-icon: hint render failed\n"); return false;
+    }
     s.hintW = vrpanel::HintWidth; s.hintH = vrpanel::HintHeight;
-    XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
-    info.usageFlags = XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
-    info.format = hintFormat; info.sampleCount = 1; info.width = s.hintW; info.height = s.hintH;
-    info.faceCount = info.arraySize = info.mipCount = 1;
     uint32_t count{};
-    if (XR_FAILED(s.CreateSwapchain(hintSession, &info, &s.chains[2])) || XR_FAILED(s.EnumerateImages(s.chains[2], 0, &count, nullptr))) { s.hintFailed = true; return false; }
-    s.images[2].resize(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
-    if (XR_FAILED(s.EnumerateImages(s.chains[2], count, &count, reinterpret_cast<XrSwapchainImageBaseHeader*>(s.images[2].data())))) { s.hintFailed = true; return false; }
-    D3D11_TEXTURE2D_DESC desc{};
-    desc.Width = s.hintW; desc.Height = s.hintH; desc.MipLevels = desc.ArraySize = 1; desc.Format = static_cast<DXGI_FORMAT>(hintFormat);
-    desc.SampleDesc.Count = 1; desc.Usage = D3D11_USAGE_DEFAULT;
-    if (FAILED(hintDevice->CreateTexture2D(&desc, nullptr, &s.sources[2]))) { s.hintFailed = true; return false; }
+    if (s.chains[2] == XR_NULL_HANDLE) {
+        XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        info.usageFlags = XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+        info.format = hintFormat; info.sampleCount = 1; info.width = s.hintW; info.height = s.hintH;
+        info.faceCount = info.arraySize = info.mipCount = 1;
+        if (XR_FAILED(s.CreateSwapchain(hintSession, &info, &s.chains[2])) || XR_FAILED(s.EnumerateImages(s.chains[2], 0, &count, nullptr))) { s.hintFailed = true; return false; }
+        s.images[2].resize(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
+        if (XR_FAILED(s.EnumerateImages(s.chains[2], count, &count, reinterpret_cast<XrSwapchainImageBaseHeader*>(s.images[2].data())))) { s.hintFailed = true; return false; }
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = s.hintW; desc.Height = s.hintH; desc.MipLevels = desc.ArraySize = 1; desc.Format = static_cast<DXGI_FORMAT>(hintFormat);
+        desc.SampleDesc.Count = 1; desc.Usage = D3D11_USAGE_DEFAULT;
+        if (FAILED(hintDevice->CreateTexture2D(&desc, nullptr, &s.sources[2]))) { s.hintFailed = true; return false; }
+    }
     uint32_t index{};
     XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
     if (XR_FAILED(s.Acquire(s.chains[2], &acquire, &index))) { s.hintFailed = true; return false; }
@@ -176,13 +189,17 @@ bool EnsureHint(ID3D11DeviceContext* context)
     XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
     s.Release(s.chains[2], &release);
     s.hintReady = waited;
-    Log("xr-icon: button hint ready (%dx%d) %s\n", s.hintW, s.hintH, waited ? "" : "(upload wait failed)");
+    s.hintRoles = key;
+    Log("xr-icon: button hint ready (%dx%d, %s-handed, tilt stick %s) %s\n", s.hintW, s.hintH, roles.leftHanded() ? "left" : "right",
+        roles.swapSticks() ? "left" : "right", waited ? "" : "(upload wait failed)");
     return s.hintReady;
 }
 
 int Frame(ID3D11DeviceContext* context, XrSpace view, bool tracked, XrCompositionLayerQuad* out)
 {
     if (!s.ready) return 0;
+    const hands::Roles roles = xrinput::CurrentRoles();
+    if (roles.leftHanded() != s.mirrored) { s.mirrored = roles.leftHanded(); s.uploaded[0] = s.uploaded[1] = false; }   // D034
     for (int img = 0; img < 2; ++img) if (!s.uploaded[img]) Upload(context, img);
     const bool shown = tracked && (s.test || promptShown.load()) && s.uploaded[0] && s.uploaded[1];
     if (tracked) ++s.trackedFrames;
@@ -198,7 +215,7 @@ int Frame(ID3D11DeviceContext* context, XrSpace view, bool tracked, XrCompositio
     }
     if (!shown) return 0;
     ++s.shownFrames;
-    const bool hint = promptKind.load() == 2 && !s.test && EnsureHint(context);
+    const bool hint = promptKind.load() == 2 && !s.test && EnsureHint(context, roles);
     const int img = hint ? 2 : actionHeld.load() ? 1 : 0;
     const float pitch = -s.pitchDeg * 3.14159265f / 180.f;   // below the gaze: rotate about +X by a negative angle
     *out = {XR_TYPE_COMPOSITION_LAYER_QUAD};

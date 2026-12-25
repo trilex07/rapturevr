@@ -56,23 +56,11 @@ void AccentButton(HDC dc, const RECT& r, const wchar_t* name, bool hovered)
 }
 
 // E044 controller layout page (bindings of src/xr_input.cpp; PSVR2 Sense names, Touch-style names in brackets).
-void ControlsPage(HDC dc)
+void ControlsPage(HDC dc, const HandTexts& texts)
 {
-    struct Row { const wchar_t* input; const wchar_t* action; };
-    const Row rows[] = {
-        {L"Left stick", L"Walk (direction: Walk direction setting)"},
-        {L"Right stick", L"Turn (smooth, or steps when Snap turn is on)"},
-        {L"Cross / right trigger", L"Interact"},
-        {L"Left trigger (L2) + right stick", L"Tilt (resonance)"},
-        {L"L3 (press left stick)", L"Sprint on / off"},
-        {L"Circle  [B]", L"Back"},
-        {L"Triangle  [Y]", L"Pause menu (this panel sits under it)"},
-        {L"L3 + R3 (press both sticks)", L"Recentre the view"},
-        {L"Right controller in menus", L"Point the laser, right trigger clicks"},
-    };
     Text(dc, L"Controls", RECT{40, 92, 1112, 140}, 38, true, kAccentEdge, kLeft);
     int y = 146;
-    for (const Row& row : rows) {
+    for (const ControlRow& row : texts.rows) {
         Text(dc, row.input, RECT{40, y, 470, y + 64}, 30, true, kText, kLeft | DT_END_ELLIPSIS);
         Text(dc, row.action, RECT{480, y, 1120, y + 64}, 30, false, kInfo, kLeft | DT_END_ELLIPSIS);
         y += 60;   // E073: was 64 (room for the upscaler row)
@@ -98,6 +86,30 @@ void Slider(HDC dc, const RECT& bar, int value, int hover, int first)
     FillRect(dc, &mark, markBrush);
     DeleteObject(markBrush);
 }
+}
+
+HandTexts TextsFor(bool left, bool swap)
+{
+    HandTexts t{{
+        {swap ? L"Right stick" : L"Left stick", L"Walk (direction: Walk direction setting)"},
+        {swap ? L"Left stick" : L"Right stick", L"Turn (smooth, or steps when Snap turn is on)"},
+        {left ? L"Square / left trigger" : L"Cross / right trigger", L"Interact"},
+        {left ? (swap ? L"Right trigger (R2) + left stick" : L"Right trigger (R2) + right stick")
+              : (swap ? L"Left trigger (L2) + left stick" : L"Left trigger (L2) + right stick"), L"Tilt (resonance)"},
+        {swap ? L"R3 (press right stick)" : L"L3 (press left stick)", L"Sprint on / off"},
+        {left ? L"Triangle  [Y]" : L"Circle  [B]", L"Back"},
+        {left ? L"Circle  [B]" : L"Triangle  [Y]", L"Pause menu (this panel sits under it)"},
+        {L"L3 + R3 (press both sticks)", L"Recentre the view"},
+        {left ? L"Left controller in menus" : L"Right controller in menus",
+         left ? L"Point the laser, left trigger clicks" : L"Point the laser, right trigger clicks"},
+    }};
+    t.walkLabel = swap ? L"Walk direction (right stick):" : L"Walk direction (left stick):";
+    t.snapLabel = swap ? L"Snap turn (left stick):" : L"Snap turn (right stick):";
+    t.tiltLabel = left ? L"Tilt (R2):" : L"Tilt (L2):";
+    t.tiltStick = swap ? L"Left stick" : L"Right stick";
+    t.tiltHand = left ? L"Right hand" : L"Left hand";
+    t.tiltHint = left ? (swap ? L"R2 + left stick: tilt" : L"R2 + right stick: tilt") : (swap ? L"L2 + left stick: tilt" : L"L2 + right stick: tilt");
+    return t;
 }
 
 int AimModeOf(int element)
@@ -160,6 +172,8 @@ bool RectOf(int element, RECT& r)
     for (const Box& b : kHap) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kUps) if (b.element == element) { r = b.r; return true; }
     for (const Box& b : kCant) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kHand) if (b.element == element) { r = b.r; return true; }
+    for (const Box& b : kSwap) if (b.element == element) { r = b.r; return true; }
     if (element == Controls) { r = kControlsBox; return true; }
     if (element == Recentre) { r = kRecentreBox; return true; }
     if (element == Reset) { r = kResetBox; return true; }
@@ -191,6 +205,8 @@ int HitElement(const Model& m, float u, float v)
         for (const Box& b : kHap) if (Inside(b.r, x, y)) return b.element;
         if (m.framegenAvailable) for (const Box& b : kUps) if (Inside(b.r, x, y)) return b.element;
         for (const Box& b : kCant) if (Inside(b.r, x, y)) return b.element;   // E085
+        for (const Box& b : kHand) if (Inside(b.r, x, y)) return b.element;   // D034
+        for (const Box& b : kSwap) if (Inside(b.r, x, y)) return b.element;
         return None;
     }
     for (const Box& b : kOptions) if (Inside(b.r, x, y)) return b.element;
@@ -239,6 +255,10 @@ ClickResult Click(Model& m, int element)
         }
         const int cant = element == CantOff ? 0 : element == CantOn ? 1 : -1;   // E085: applies at the next start
         if (cant >= 0 && cant != m.canted) { m.canted = cant; r.canted = cant; }
+        const int hand = element == HandOff ? 0 : element == HandOn ? 1 : -1;   // D034
+        if (hand >= 0 && hand != m.leftHanded) { m.leftHanded = hand; r.leftHanded = hand; }
+        const int swap = element == SwapOff ? 0 : element == SwapOn ? 1 : -1;
+        if (swap >= 0 && swap != m.swapSticks) { m.swapSticks = swap; r.swapSticks = swap; }
         return r;
     }
     const int aim = AimModeOf(element);
@@ -316,13 +336,14 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
 
     FillRound(dc, kHeader, m.hover == Header ? kHoverFill : kPanel, m.hover == Header ? kSelEdge : kEdge, 28);
     Text(dc, m.expanded ? L"VR Settings   ▲" : L"VR Settings   ▼", kHeader, 40, true, kText, kCentre);
+    const HandTexts texts = TextsFor(m.leftHanded != 0, m.swapSticks != 0);
     if (m.expanded && m.controls) {
         FillRound(dc, kBody, kPanel, kEdge, 28);
-        ControlsPage(dc);
+        ControlsPage(dc, texts);
         AccentButton(dc, kControlsBox, L"Back to settings", m.hover == Controls);
-        Text(dc, L"Tilt (L2):", kTiltLabel, 30, true, kText, kLeft);
-        Button(dc, kTilt[0].r, L"Right stick", m.tilt == 0, m.hover == TiltStick, 30);
-        Button(dc, kTilt[1].r, L"Left hand", m.tilt == 1, m.hover == TiltHand, 30);
+        Text(dc, texts.tiltLabel, kTiltLabel, 30, true, kText, kLeft);
+        Button(dc, kTilt[0].r, texts.tiltStick, m.tilt == 0, m.hover == TiltStick, 30);
+        Button(dc, kTilt[1].r, texts.tiltHand, m.tilt == 1, m.hover == TiltHand, 30);
         Text(dc, L"Adaptive triggers (PSVR2):", kTrigLabel, 30, true, kText, kLeft);
         Button(dc, kTrig[0].r, L"Off", m.triggers == 0, m.hover == TrigOff, 30);
         Button(dc, kTrig[1].r, L"On", m.triggers == 1, m.hover == TrigOn, 30);
@@ -336,10 +357,16 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         Text(dc, CantLabel(m), kCantLabel, 22, false, kText, kLeft);   // E085
         Button(dc, kCant[0].r, L"Off", m.canted == 0, m.hover == CantOff, 28);
         Button(dc, kCant[1].r, L"On", m.canted == 1, m.hover == CantOn, 28);
+        Text(dc, L"Left-handed mode:", kHandLabel, 30, true, kText, kLeft);   // D034
+        Button(dc, kHand[0].r, L"Off", m.leftHanded == 0, m.hover == HandOff, 28);
+        Button(dc, kHand[1].r, L"On", m.leftHanded == 1, m.hover == HandOn, 28);
+        Text(dc, L"Swap sticks (walk right, turn left):", kSwapLabel, 28, true, kText, kLeft);
+        Button(dc, kSwap[0].r, L"Off", m.swapSticks == 0, m.hover == SwapOff, 28);
+        Button(dc, kSwap[1].r, L"On", m.swapSticks == 1, m.hover == SwapOn, 28);
     } else if (m.expanded) {
         FillRound(dc, kBody, kPanel, kEdge, 28);
         // ---- left column: locomotion ----
-        Text(dc, L"Walk direction (left stick):", kAimLabel, 32, false, kText, kLeft);
+        Text(dc, texts.walkLabel, kAimLabel, 32, false, kText, kLeft);
         const wchar_t* names[2] = {L"Game", L"Head"};
         for (int i = 0; i < 2; ++i)
             Button(dc, kOptions[i].r, names[i], AimModeOf(kOptions[i].element) == m.aimMode, m.hover == kOptions[i].element, 36);
@@ -353,7 +380,7 @@ bool Render(const Model& m, std::vector<std::uint8_t>& rgba)
         Text(dc, value, kSpeedLabel, 32, false, kText, kLeft);
         Slider(dc, kSpeedBar, m.walkSpeed, m.hover, SpeedFirst);
 
-        Text(dc, L"Snap turn (right stick):", kSnapLabel, 32, false, kText, kLeft);
+        Text(dc, texts.snapLabel, kSnapLabel, 32, false, kText, kLeft);
         const wchar_t* snames[4] = {L"Off", L"30°", L"45°", L"60°"};
         for (int i = 0; i < 4; ++i) Button(dc, kSnap[i].r, snames[i], SnapOf(kSnap[i].element) == m.snapDeg, m.hover == kSnap[i].element);
 
