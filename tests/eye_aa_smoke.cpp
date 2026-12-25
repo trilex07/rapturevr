@@ -50,6 +50,20 @@ int main(int, char** argv)
     std::printf("eye_aa: %d of 56 edge pixels softened\n", softened);
     CHECK(softened > 20);
     context->Unmap(stage, 0);
+    // More destinations than the view caches hold: the one that empties them must still be written.
+    std::vector<ID3D11Texture2D*> many(150);
+    for (auto& t : many) CHECK(SUCCEEDED(device->CreateTexture2D(&dd, nullptr, &t)));
+    int missed = 0;
+    for (auto* t : many) {
+        const bool applied = eyeaa::Apply(context, src, t);
+        context->CopyResource(stage, t);
+        if (!applied || FAILED(context->Map(stage, 0, D3D11_MAP_READ, 0, &m))) { ++missed; continue; }
+        if (at(50, 10) != 255) ++missed;
+        context->Unmap(stage, 0);
+    }
+    std::printf("eye_aa: %d of %zu destinations not written\n", missed, many.size());
+    CHECK(missed == 0);
+    for (auto* t : many) t->Release();
     stage->Release(); dst->Release(); src->Release(); context->Release(); device->Release();
     std::printf(failures ? "eye_aa: %d failure(s)\n" : "eye_aa: ok\n", failures);
     (void)argv;

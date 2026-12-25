@@ -27,6 +27,8 @@ ComPtr<ID3D11RasterizerState> raster;
 std::unordered_map<ID3D11Texture2D*, ComPtr<ID3D11ShaderResourceView>> srvs;
 std::unordered_map<ID3D11Texture2D*, ComPtr<ID3D11RenderTargetView>> rtvs;
 std::unordered_map<ID3D11Texture2D*, bool> refused;
+// Views keep their textures alive, so the caches are bounded. Call before taking a reference into them.
+void TrimViews(ID3D11Texture2D* dst) { if (rtvs.size() >= 64 && !rtvs.count(dst)) { rtvs.clear(); srvs.clear(); } }
 long applied{};
 DWORD lastReport{};
 float fxaaRel = 0.125f, fxaaAbs = 0.0312f;   // E052 thresholds (E063: INI EyeFxaaThreshold / EyeFxaaThresholdMin)
@@ -305,6 +307,7 @@ bool Apply(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Texture2D* 
     static UINT lastW{}, lastH{};
     if (sdsc.Width != lastW || sdsc.Height != lastH) { srvs.clear(); rtvs.clear(); refused.clear(); lastW = sdsc.Width; lastH = sdsc.Height; }
     if (refused.count(dst)) return false;
+    TrimViews(dst);
     auto& rtv = rtvs[dst];
     if (!rtv) {
         // Keep the bytes: write through a UNORM view (needs a typeless or UNORM destination).
@@ -316,7 +319,6 @@ bool Apply(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Texture2D* 
         D3D11_RENDER_TARGET_VIEW_DESC rv{};
         rv.Format = Unorm(ddsc.Format); rv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
         if (FAILED(device->CreateRenderTargetView(dst, &rv, &rtv))) { refused[dst] = true; rtvs.erase(dst); return false; }
-        if (rtvs.size() > 64) { rtvs.clear(); srvs.clear(); }
     }
     auto& srv = srvs[src];
     if (!srv) {
@@ -435,6 +437,7 @@ bool ApplyTemporal(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Tex
     if (refused.count(dst)) return false;
     History& h = hist[eye];
     if (!EnsureHistory(h, sdsc.Width, sdsc.Height)) { Log("eye-aa: history textures failed; temporal off\n"); failed = true; return false; }
+    TrimViews(dst);
     auto& rtv = rtvs[dst];
     if (!rtv) {
         if (!(ddsc.BindFlags & D3D11_BIND_RENDER_TARGET) || (!Typeless(ddsc.Format) && Unorm(ddsc.Format) != ddsc.Format)) {
@@ -443,7 +446,6 @@ bool ApplyTemporal(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Tex
         D3D11_RENDER_TARGET_VIEW_DESC rv{};
         rv.Format = Unorm(ddsc.Format); rv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
         if (FAILED(device->CreateRenderTargetView(dst, &rv, &rtv))) { refused[dst] = true; rtvs.erase(dst); return false; }
-        if (rtvs.size() > 64) { rtvs.clear(); srvs.clear(); }
     }
     auto& srv = srvs[src];
     if (!srv) {
@@ -564,6 +566,7 @@ bool ApplyPostGrade(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Te
     src->GetDesc(&sdsc); dst->GetDesc(&ddsc);
     if (sdsc.Width != ddsc.Width || sdsc.Height != ddsc.Height || sdsc.SampleDesc.Count != 1) return false;
     if (refused.count(dst)) return false;
+    TrimViews(dst);
     auto& rtv = rtvs[dst];
     if (!rtv) {
         if (!(ddsc.BindFlags & D3D11_BIND_RENDER_TARGET) || (!Typeless(ddsc.Format) && Unorm(ddsc.Format) != ddsc.Format)) {
@@ -572,7 +575,6 @@ bool ApplyPostGrade(ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Te
         D3D11_RENDER_TARGET_VIEW_DESC rv{};
         rv.Format = Unorm(ddsc.Format); rv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
         if (FAILED(device->CreateRenderTargetView(dst, &rv, &rtv))) { refused[dst] = true; rtvs.erase(dst); return false; }
-        if (rtvs.size() > 64) { rtvs.clear(); srvs.clear(); }
     }
     auto& srv = srvs[src];
     if (!srv) {
