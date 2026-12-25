@@ -1,5 +1,24 @@
 # RaptureVR handoff — 2026-11-20 05:55 Europe/Warsaw
 
+## 2026-12-25 VR start is repeated (L1)
+
+The first OpenXR start used to be the only one. A sleeping headset (XR_ERROR_FORM_FACTOR_UNAVAILABLE), a runtime that was
+still starting or a refused session left the game flat until a restart, and the instance stayed open. Now the failed
+attempt destroys everything it made and is repeated every 3 s in the first minute, then every 10 s, for 3 minutes (a
+refused session: 6 attempts). The system's active runtime stays the choice; another registered runtime takes turns with
+it only while its own headset software already runs, so no second VR system is started. No new INI key.
+
+- `src/xr_start_retry.h` (policy, log line); `Start` in `src/xr_screen.cpp` runs from Present while there is no instance.
+- RaptureVR.log: `[XRStart] attempt N: <cause>. runtime=<file> ... step=<instance|headset|session...> result=<code> ... <what follows>`
+- ctest `xr_start_retry` runs the policy and the real loader with a fake runtime whose headset appears late. No simulator,
+  game or headset run.
+- L2 trial: set XrRuntimeJson to a manifest whose library_path does not exist yet, start, wait for two attempts with
+  step=instance, then put the simulated runtime there. Expect "VR session created" within 10 s and both eyes; then once
+  more without it: after 3 minutes the game stays flat and exits cleanly.
+- L4: Headset check: start with the headset off, put it on after 30 s; VR must start with both eyes, controllers and rumble. A
+normal start must be unchanged.
+- Session or instance loss after a successful start is still open (RV-02).
+
 ## 2026-12-24 Decoupled presenter: swapchain image timeout (Phase 4, L1)
 
 Auto mode only. A 5 ms xrWaitSwapchainImage timeout forgot the acquired image. After as many timeouts as the chain has

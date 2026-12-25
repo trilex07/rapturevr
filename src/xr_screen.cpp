@@ -27,6 +27,7 @@
 #include "xr_slot_pacer.h"
 #include "xr_eye_images.h"
 #include "xr_dlss.h"
+#include "xr_start_retry.h"
 #include "eye_depth.h"
 #include "game_cfg.h"
 #include <atomic>
@@ -235,6 +236,14 @@ void StopAutoPresentation()
     xrfg::NoteRepeat();
 }
 
+// One failed start is not final: the headset software may still be starting (src/xr_start_retry.h).
+struct StartState {
+    xr_start::Starter retry;
+    xr_start::Outcome outcome{xr_start::Outcome::NoRuntime};
+    const char* step{"instance"};
+    XrResult result{XR_SUCCESS};
+    bool possible{};   // false: a missing file, waiting does not help
+} startup;
 void Log(const char* format, ...)
 {
     FILE* file{};
@@ -244,7 +253,8 @@ void Log(const char* format, ...)
 bool Ok(XrResult result, const char* call)
 {
     if (XR_SUCCEEDED(result)) return true;
-    Log("xr-screen: %s failed result=%d; diagnostic disabled\n", call, result);
+    Log("xr-screen: %s failed result=%d%s\n", call, result, state.session ? "; VR stops" : "");
+    startup.result = result;
     state.failed = true;
     return false;
 }
@@ -324,6 +334,7 @@ void Cleanup()
 bool Initialise(ID3D11Device* device, UINT width, UINT height)
 {
     state.thread = GetCurrentThreadId();
+    startup.outcome=xr_start::Outcome::NoRuntime; startup.step="instance"; startup.result=XR_ERROR_RUNTIME_FAILURE; startup.possible=false;
     // E060: Quality = half the headset rate for this session (the panel choice applies at the next start, like the size).
     state.initialHalfRate = state.halfRate = vrsettings::RenderScalePercent()==vrsettings::RenderScaleQuality;
     if (state.halfRate) Log("xr-pace: Quality mode: each frame is shown for two display periods (half rate, E060)\n");
@@ -338,10 +349,12 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     // App-local loader deployed by receipt, never a path from the working dir.
     wchar_t executable[MAX_PATH]{}; GetModuleFileNameW(nullptr, executable, MAX_PATH);
     const auto loaderPath = std::filesystem::path(executable).parent_path() / L"openxr_loader.dll";
-    state.loader = LoadLibraryExW(loaderPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!state.loader) state.loader = LoadLibraryExW(loaderPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!state.loader) { Log("xr-screen: app-local loader missing/error=%lu\n", GetLastError()); state.failed = true; return false; }
     state.get = reinterpret_cast<PFN_xrGetInstanceProcAddr>(GetProcAddress(state.loader, "xrGetInstanceProcAddr"));
     if (!state.get) { state.failed = true; return false; }
+    startup.possible=true;
+    startup.retry.Before();
     if (!Load("xrEnumerateInstanceExtensionProperties", reinterpret_cast<PFN_xrVoidFunction*>(&state.EnumerateInstanceExtensionProperties), XR_NULL_HANDLE) ||
         !Load("xrCreateInstance", reinterpret_cast<PFN_xrVoidFunction*>(&state.CreateInstance), XR_NULL_HANDLE)) return false;
     uint32_t count{};
@@ -356,7 +369,7 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
         gaze = gaze || !std::strcmp(e.extensionName,XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
         qpc = qpc || !std::strcmp(e.extensionName,XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME);   // E066 latency
     }
-    if (!d3d) { state.failed = true; return false; }
+    if (!d3d) { startup.outcome=xr_start::Outcome::Refused; startup.result=XR_ERROR_EXTENSION_NOT_PRESENT; state.failed = true; return false; }
     // D027: eye-tracked foveation asks for XR_EXT_eye_gaze_interaction (only when foveation is armed).
     gaze = gaze && state.pad && fovea::GazeWanted();
     mask = mask && fovea::MaskWanted();   // E061: mask-shaped foveation cull
@@ -380,7 +393,9 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     if (qpc && XR_FAILED(state.get(state.instance,"xrConvertWin32PerformanceCounterToTimeKHR",reinterpret_cast<PFN_xrVoidFunction*>(&state.qpcToTime)))) state.qpcToTime=nullptr;
     XrSystemGetInfo get{XR_TYPE_SYSTEM_GET_INFO}; get.formFactor=XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
     XrSystemId system{};
+    startup.outcome=xr_start::Outcome::NoHeadset; startup.step="headset";
     if (!Ok(state.GetSystem(state.instance,&get,&system),"get HMD")) return false;
+    startup.outcome=xr_start::Outcome::Refused; startup.step="session"; startup.result=XR_ERROR_RUNTIME_FAILURE;
     XrSystemProperties props{XR_TYPE_SYSTEM_PROPERTIES};
     if (!Ok(state.GetSystemProperties(state.instance,system,&props),"system properties")) return false;
     if (props.graphicsProperties.maxLayerCount < 2) { state.failed=true; return false; }
@@ -404,7 +419,7 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter)) ||
         FAILED(adapter->GetDesc(&desc)) || std::memcmp(&desc.AdapterLuid,&requirements.adapterLuid,sizeof(LUID)) ||
         device->GetFeatureLevel()<requirements.minFeatureLevel) {
-        Log("xr-screen: game adapter/feature level does not match HMD; refused\n"); state.failed=true; return false;
+        Log("xr-screen: game adapter/feature level does not match HMD; refused\n"); startup.step="graphics device"; startup.result=XR_ERROR_GRAPHICS_DEVICE_INVALID; state.failed=true; return false;
     }
     state.device=device;
     const bool upscalePlanned=xrfg::UpscaleActive();
@@ -455,7 +470,7 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     int64_t format{};
     // Native game LDR bytes are display-encoded; preserve them in an sRGB XR image.
     for (auto value : formats) if (value==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) format=value;
-    if (!format) { Log("xr-screen: runtime has no RGBA8 sRGB image format; refused\n"); state.failed=true; return false; }
+    if (!format) { Log("xr-screen: runtime has no RGBA8 sRGB image format; refused\n"); startup.step="formats"; startup.result=XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED; state.failed=true; return false; }
     state.format=format;
     if (!Resize(width,height)) return false;
     const bool padReady=state.pad && xrinput::Create(state.get, state.instance, state.session, state.log);
@@ -476,6 +491,22 @@ bool Initialise(ID3D11Device* device, UINT width, UINT height)
     if (xrhud::Wanted()) xrhud::Create(state.get, state.instance, state.session, state.format);
     Log("xr-screen: ready %ux%u per eye; TWO NATIVE EYE SCREEN layers, head-locked, NO game camera tracking\n",width,height);
     return true;
+}
+// Starts VR, or waits for the next attempt. Called each Present while there is no instance.
+bool Start(ID3D11Device* device, UINT width, UINT height)
+{
+    const ULONGLONG now=GetTickCount64();
+    if (!startup.retry.Due(now)) return false;
+    if (Initialise(device,width,height)) { Log("%s\n",startup.retry.Succeeded().c_str()); return true; }
+    Cleanup();   // the loader allows one instance at a time
+    if (!startup.possible) {
+        startup.retry.Finish();
+        Log("[XRStart] openxr_loader.dll is missing or damaged; the game stays flat, reinstall the mod\n");
+        return false;
+    }
+    Log("%s\n",startup.retry.Failed(startup.outcome,startup.result,startup.step,now).c_str());
+    if (startup.retry.Pending()) { state.failed=false; state.thread=0; }
+    return false;
 }
 bool Events()
 {
@@ -2070,7 +2101,7 @@ void Present(IDXGISwapChain* chain)
             outW=static_cast<UINT>(ow); outH=static_cast<UINT>(oh); upscaleNow=true;
         }
     }
-    if (!state.instance && !Initialise(device.Get(),outW,outH)) { Cleanup(); return; }
+    if (!state.instance && !Start(device.Get(),outW,outH)) return;
     if (state.device.Get()!=device.Get()) {
         Log("xr-screen: device changed; diagnostic stopped, restart required\n"); state.failed=true; Cleanup(); return;
     }

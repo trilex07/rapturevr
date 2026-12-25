@@ -52,6 +52,8 @@ src/xr_screen.cpp:663  if (XR_FAILED(wr) || wr == XR_SESSION_LOSS_PENDING) {
 src/xr_screen.cpp:2041  Log("xr-screen: device changed; diagnostic stopped, restart required\n"); state.failed=true; Cleanup(); ret...
 ```
 
+- 2026-12-25: the first start is repeated when the headset or runtime is late (src/xr_start_retry.h, `Start` in
+  src/xr_screen.cpp). Loss after a successful start is still open.
 - Change: On EXITING, LOSS_PENDING or INSTANCE_LOSS_PENDING: stop the presenter, release swapchains, spaces, session and, for instance loss, the instance. Then retry creation with a growing delay. Clear the permanent-failure flag only after a successful restart. EXITING requested by the mod itself must not restart. The presenter loop must tell a transient xrWaitFrame error from session loss instead of sleeping and retrying forever.
 - Done when: Simulator: end the session from the runtime side, start it again, and stereo returns without restarting the game. Normal shutdown still exits cleanly.
 
