@@ -181,6 +181,30 @@ int main(int argc, char** argv)
     CHECK(vrpanel::Click(loco, vrpanel::CantOn).canted == 1 && loco.canted == 1 && vrpanel::Click(loco, vrpanel::CantOn).canted == -1);
     CHECK(std::wcsstr(vrpanel::CantLabel(loco), L"next start") != nullptr);
     CHECK(vrpanel::Click(loco, vrpanel::CantOff).canted == 0 && std::wcsstr(vrpanel::CantLabel(loco), L"next start") == nullptr);
+    {   // D034 left-handed mode and swap sticks rows: Controls page only, one report per change, texts follow the choice.
+        vrpanel::Model hm; hm.expanded = true;
+        for (int e = vrpanel::HandOff; e <= vrpanel::SwapOn; ++e) {
+            CHECK(vrpanel::CentreOf(hm, e, cu, cv));
+            const int under = vrpanel::HitElement(hm, cu, cv);
+            CHECK(under < vrpanel::HandOff && !vrpanel::Click(hm, e).Changed());
+        }
+        hm.controls = true;
+        for (int e = vrpanel::HandOff; e <= vrpanel::SwapOn; ++e) CHECK(centreHits(hm, e));
+        CHECK(centreHits(hm, vrpanel::Controls) && centreHits(hm, vrpanel::CantOn));
+        CHECK(!vrpanel::Click(hm, vrpanel::HandOff).Changed() && !vrpanel::Click(hm, vrpanel::SwapOff).Changed());
+        vrpanel::ClickResult hr = vrpanel::Click(hm, vrpanel::HandOn);
+        CHECK(hr.leftHanded == 1 && hr.swapSticks == -1 && hr.Changed() && hm.leftHanded == 1 && hm.swapSticks == 0);
+        CHECK(!vrpanel::Click(hm, vrpanel::HandOn).Changed());
+        hr = vrpanel::Click(hm, vrpanel::SwapOn);
+        CHECK(hr.swapSticks == 1 && hr.leftHanded == -1 && hm.swapSticks == 1);
+        CHECK(vrpanel::Render(hm, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-controls-left.bmp").c_str()));
+        CHECK(vrpanel::Click(hm, vrpanel::HandOff).leftHanded == 0 && vrpanel::Click(hm, vrpanel::SwapOff).swapSticks == 0);
+        const vrpanel::HandTexts r = vrpanel::TextsFor(false, false), l = vrpanel::TextsFor(true, true);
+        CHECK(!std::wcscmp(r.tiltHint, L"L2 + right stick: tilt") && !std::wcscmp(l.tiltHint, L"R2 + left stick: tilt"));
+        CHECK(!std::wcscmp(r.rows[2].input, L"Cross / right trigger") && !std::wcscmp(l.rows[2].input, L"Square / left trigger"));
+        CHECK(!std::wcscmp(r.rows[5].input, L"Circle  [B]") && !std::wcscmp(l.rows[6].input, L"Circle  [B]"));
+        CHECK(!std::wcscmp(r.walkLabel, L"Walk direction (left stick):") && !std::wcscmp(l.walkLabel, L"Walk direction (right stick):"));
+    }
     loco.canted = 1;   // drawn with the 'next start' label in panel-controls.bmp
     CHECK(loco.triggers == 1 && loco.haptics == 1);
     CHECK(vrpanel::Render(loco, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-controls.bmp").c_str()));
@@ -208,6 +232,9 @@ int main(int argc, char** argv)
         loco.controls = true;
         CHECK(vrpanel::Render(loco, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-skin-controls.bmp").c_str()));
         CHECK(rgba[(size_t(1039) * vrpanel::Width + 700) * 4 + 3] > 200 && rgba[(size_t(1039) * vrpanel::Width + 1000) * 4 + 3] > 200);   // E085 row drawn
+        loco.leftHanded = loco.swapSticks = 1;   // D034
+        CHECK(vrpanel::Render(loco, rgba) && vrpanel::SaveBmp(rgba, (scratch / L"panel-skin-controls-left.bmp").c_str()));
+        loco.leftHanded = loco.swapSticks = 0;
         loco.controls = false;
         std::vector<std::uint8_t> hint;
         CHECK(vrpanel::RenderHint(vrpanel::HintL2, L"L2 + right stick: tilt", hint) && hint.size() == size_t(vrpanel::HintWidth) * vrpanel::HintHeight * 4);
@@ -319,6 +346,11 @@ int main(int argc, char** argv)
             CHECK(vrpanel::CentreOf(pm, vrpanel::JitterOn, pu, pv) && vrpanel::HitElement(pm, pu, pv) == vrpanel::JitterOn);
             CHECK(vrpanel::Click(pm, vrpanel::JitterOn).dlssJitter == 1 && pm.dlssJitter == 1);
         }
+        all.leftHanded = 1;   // D034: off by default, round trip, 0 / 1 only
+        CHECK(!base.leftHanded && !base.swapSticks && vrsettings::ParseOver(base, vrsettings::Serialize(all)) == all && !(all == base));
+        all.leftHanded = 0; all.swapSticks = 1;
+        CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)) == all);
+        CHECK(vrsettings::ParseOver(base, "VrLeftHanded=2\nVrSwapSticks=-1") == base && vrsettings::ParseOver(base, "VrLeftHanded=1").leftHanded == 1);
         all.upscale = 67;   // E073 upscaler: 0 / 67 / 50 only
         CHECK(vrsettings::ParseOver(base, vrsettings::Serialize(all)) == all && vrsettings::ParseOver(base, "XrUpscale=50").upscale == 50 && vrsettings::ParseOver(base, "XrUpscale=60").upscale == 0);
         {   // E073 panel row: Controls page hit + click -> upscale choice

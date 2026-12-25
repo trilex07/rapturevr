@@ -48,7 +48,9 @@ enum Element : int { None = 0, Header = 1, OptHead = 2, OptController = 3, OptGa
                      // E085 Controls page: canted eye cameras Off / On (B001 comfort; next start).
                      CantOff = 119, CantOn = 120,
                      // E086 NVIDIA NGX DLAA (native resolution temporal AA) + native-first Auto Frame Gen + DLAA Low/High & Jitter.
-                     AaDlaa = 121, FgAuto = 122, DlssLow = 123, DlssHigh = 124, JitterOff = 125, JitterOn = 126, DlaaToggle, DlaaLess, DlaaMore };
+                     AaDlaa = 121, FgAuto = 122, DlssLow = 123, DlssHigh = 124, JitterOff = 125, JitterOn = 126, DlaaToggle, DlaaLess, DlaaMore,
+                     // D034 Controls page: left-handed mode Off / On, swap sticks Off / On (both live).
+                     HandOff, HandOn, SwapOff, SwapOn };
 
 struct Model {
     bool expanded{};
@@ -69,7 +71,8 @@ struct Model {
     int sharpen{-1};         // E043: percent (-1 = game value, no button selected)
     int vignette{0};         // E044: 0 off / 1 low / 2 high
     bool controls{};         // E044: the body shows the controller layout instead of the settings
-    int tilt{0};             // E049: 0 right stick, 1 left hand
+    int tilt{0};             // E049: 0 right (turn) stick, 1 left (off) hand
+    int leftHanded{0}, swapSticks{0};   // D034
     int scale{100};          // E050: resolution in % (RenderScale x 100)
     int aa{0};               // E052: 0 off, 1 FXAA, 2 TAA, 3 DLAA
     bool dlaaAvailable{};    // E086: NGX DLAA compiled and available on this GPU
@@ -93,7 +96,7 @@ struct Model {
     {
         return expanded == o.expanded && hover == o.hover && aimMode == o.aimMode && active == o.active &&
                foveaMode == o.foveaMode && foveaAvailable == o.foveaAvailable && foveaStatus == o.foveaStatus &&
-               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg && sharpen == o.sharpen && vignette == o.vignette && colour == o.colour && seated == o.seated && canted == o.canted && cantedActive == o.cantedActive && controls == o.controls && tilt == o.tilt && scale == o.scale && aa == o.aa && dlaaAvailable == o.dlaaAvailable && dlaaWindow == o.dlaaWindow && dlaaArea == o.dlaaArea && dlssPreset == o.dlssPreset && dlssJitter == o.dlssJitter && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && framegenAvailable == o.framegenAvailable && upscale == o.upscale && upscaleActive == o.upscaleActive &&
+               walkSpeed == o.walkSpeed && snapDeg == o.snapDeg && turnSpeed == o.turnSpeed && screenDeg == o.screenDeg && sharpen == o.sharpen && vignette == o.vignette && colour == o.colour && seated == o.seated && canted == o.canted && cantedActive == o.cantedActive && controls == o.controls && tilt == o.tilt && leftHanded == o.leftHanded && swapSticks == o.swapSticks && scale == o.scale && aa == o.aa && dlaaAvailable == o.dlaaAvailable && dlaaWindow == o.dlaaWindow && dlaaArea == o.dlaaArea && dlssPreset == o.dlssPreset && dlssJitter == o.dlssJitter && triggers == o.triggers && haptics == o.haptics && framegen == o.framegen && framegenAvailable == o.framegenAvailable && upscale == o.upscale && upscaleActive == o.upscaleActive &&
                recentred == o.recentred && saveStatus == o.saveStatus;
     }
 };
@@ -102,9 +105,9 @@ inline int Height(const Model& m) { return m.expanded ? ExpandedHeight : HeaderH
 int HitElement(const Model& m, float u, float v);
 // Applies a click; returns what to set (-1 each when unchanged) and the one-shot actions.
 struct ClickResult {
-    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1}; int sharpen{-1}; int vignette{-1}; int tilt{-1}; int scale{-1}; int aa{-1}; int triggers{-1}; int haptics{-1}; int framegen{-1}; int upscale{-1}; int colour{-1}; int seated{-1}; int canted{-1}; int dlaaWindow{-1}, dlaaArea{-1}; int dlssPreset{-1}; int dlssJitter{-1};
+    int aim{-1}; int fovea{-1}; int walkSpeed{-1}; int snap{-1}; int turnSpeed{-1}; int screen{-1}; int sharpen{-1}; int vignette{-1}; int tilt{-1}; int scale{-1}; int aa{-1}; int triggers{-1}; int haptics{-1}; int framegen{-1}; int upscale{-1}; int colour{-1}; int seated{-1}; int canted{-1}; int dlaaWindow{-1}, dlaaArea{-1}; int dlssPreset{-1}; int dlssJitter{-1}; int leftHanded{-1}, swapSticks{-1};
     bool recentre{}; bool reset{};
-    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0 || sharpen >= 0 || vignette >= 0 || tilt >= 0 || scale >= 0 || aa >= 0 || triggers >= 0 || haptics >= 0 || framegen >= 0 || upscale >= 0 || colour >= 0 || seated >= 0 || canted >= 0 || dlaaWindow >= 0 || dlssPreset >= 0 || dlssJitter >= 0; }
+    bool Changed() const { return aim >= 0 || fovea >= 0 || walkSpeed >= 0 || snap >= 0 || turnSpeed >= 0 || screen >= 0 || sharpen >= 0 || vignette >= 0 || tilt >= 0 || scale >= 0 || aa >= 0 || triggers >= 0 || haptics >= 0 || framegen >= 0 || upscale >= 0 || colour >= 0 || seated >= 0 || canted >= 0 || dlaaWindow >= 0 || dlssPreset >= 0 || dlssJitter >= 0 || leftHanded >= 0 || swapSticks >= 0; }
 };
 ClickResult Click(Model& m, int element);
 int AimModeOf(int element);   // -1 for non-option elements
@@ -114,6 +117,18 @@ inline const wchar_t* CantLabel(const Model& m)
     return m.canted != m.cantedActive ? L"Canted eye cameras (next start)\nOff if you see double / eyes strain"
                                       : L"Canted eye cameras\nOff if you see double / eyes strain";
 }
+// D034: the texts that name a hand, a stick or a button, for the hand and stick choice (both renderers and the hint).
+struct ControlRow { const wchar_t* input; const wchar_t* action; };
+struct HandTexts {
+    ControlRow rows[9];             // Controls page: input -> action
+    const wchar_t* walkLabel;       // settings page rows
+    const wchar_t* snapLabel;
+    const wchar_t* tiltLabel;       // Controls page tilt row and its two buttons
+    const wchar_t* tiltStick;
+    const wchar_t* tiltHand;
+    const wchar_t* tiltHint;        // in-game hint (xr_icon)
+};
+HandTexts TextsFor(bool leftHanded, bool swapSticks);
 int FoveaOf(int element);     // -1 for non-foveation elements
 int WalkSpeedOf(int element); // percent for a walk-speed slider cell, -1 otherwise
 int SnapOf(int element);      // 0/30/45/60 for the snap buttons, -1 otherwise

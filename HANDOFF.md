@@ -19,6 +19,26 @@ it only while its own headset software already runs, so no second VR system is s
 normal start must be unchanged.
 - Session or instance loss after a successful start is still open (RV-02).
 
+## 2026-12-25 Left-handed mode and swap sticks (D034, Phase 4, L1)
+
+- INI / settings file: `VrLeftHanded` and `VrSwapSticks`, 0/1, default 0. Panel: Controls page, last two rows. Both live; after
+  a change the controllers give no input until every trigger, button and stick is at rest once.
+- Left-handed: left trigger or Square = interact, Triangle = back, right trigger = tilt, Circle = pause, Cross = X. Laser, its
+  click, the adaptive-trigger resistance and `VrAimMode=2` follow the left controller, tilt by hand the right one.
+  Swap sticks: walk and sprint click right, turn, snap turn and tilt stick left. Left Touch menu button = pause in both modes.
+- Code: `src/hand_roles.h` (roles, bindings, hand-over), `src/xr_input.cpp` (second action set `rapture_pad_left`).
+- L1: `hand_roles_smoke`, `xr_input_smoke` (fake runtime: both hands, both stick layouts, live change; the right-handed output
+  equals the source of 1c3b206), `laser_smoke` (rows, settings file, texts). MSVC Release build, ctest 32/32.
+  No simulator, game or headset run.
+- Log: `xr-input: left-handed mode available`, `controller roles changed: ...`, `xr-icon: button hint ready (..., left-handed ...)`.
+- Next, L2: open the pause menu, Controls page, click Left-handed On with the right trigger, then use the left hand only.
+- Next, L4: the laser starts at the left controller; no ghost click or tilt after switching; tilt with right trigger + stick and
+  by hand (direction right for the right hand); trigger resistance at a prompt on the left; the mirrored hand icon; L3/R3
+  sprint with swapped sticks. SteamVR: a player with own bindings for the mod may have to choose the default binding
+  again, because their saved binding does not know the new action set.
+- RV-06 (infinite swapchain waits) stays open also in `src/xr_icon.cpp`: the hint and the hand are now uploaded again after a
+  change of hands, with the same wait as before. Not fixed here to keep one behavioural change per build.
+
 ## 2026-12-24 Decoupled presenter: swapchain image timeout (Phase 4, L1)
 
 Auto mode only. A 5 ms xrWaitSwapchainImage timeout forgot the acquired image. After as many timeouts as the chain has

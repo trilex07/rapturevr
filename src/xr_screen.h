@@ -45,7 +45,7 @@ void* DesktopCompositorToSkip();
 // Phase 3: views (LOCAL space) for a display time `frames` refresh periods after the last
 // predicted display time. Thread-safe; false before the session runs or when tracking is invalid.
 bool LocateAhead(int frames, XrView out[2]);
-// VrAimMode: the LOCAL space and the display time LocateAhead(frames) uses (for xrinput::LocateRightAim).
+// VrAimMode: the LOCAL space and the display time LocateAhead(frames) uses (for xrinput::LocateMainAim).
 bool AheadTime(int frames, XrSpace* local, XrTime* time);
 // Submit the eyes as a projection layer with the pose/FOV they were rendered with (vr_camera),
 // falling back to the head-locked screen for frames without a matched eye camera.

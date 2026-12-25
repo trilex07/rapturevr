@@ -444,7 +444,7 @@ void __fastcall HookSetCamera(void* renderer, void* camera)
             XrSpace local{};
             XrTime aimTime{};
             const bool haveAim = haveOrigin && xrdiag::AheadTime(options.predictFrames, &local, &aimTime) &&
-                                 xrinput::LocateRightAim(local, aimTime, aimPose);
+                                 xrinput::LocateMainAim(local, aimTime, aimPose);
             if (haveAim) aim = vrm::XrToCry(vrm::Normalize(vrm::Mul(originYawInv, ToQ(aimPose.orientation))));
             float body{};
             aimActive = vraim::OnFrame(own, haveHead ? &head : nullptr, haveAim ? &aim : nullptr, &body);

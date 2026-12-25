@@ -17,6 +17,8 @@
 // Suggested bindings: oculus/touch_controller (SteamVR maps the Sense controllers to it), valve/index_controller,
 // khr/simple_controller. When the session is not focused or no controller is active the pad state is neutral
 // (no stuck input).
+// D034: that is the right-handed layout with the sticks as above. VrLeftHanded=1 mirrors triggers, face buttons, laser and
+// tilt hand; VrSwapSticks=1 exchanges the two sticks (their clicks too). Both live; roles and bindings: src/hand_roles.h.
 #pragma once
 #ifdef RAPTURE_OPENXR
 #ifndef XR_NO_PROTOTYPES
@@ -24,6 +26,7 @@
 #endif
 #include <filesystem>
 #include <openxr/openxr.h>
+#include "hand_roles.h"
 
 namespace xrinput {
 // After xrCreateSession, before the session begins. False (and logged) on any failure: no pad then.
@@ -33,11 +36,13 @@ void OnSessionState(XrSessionState state);
 void OnProfileChanged();
 // Render thread, once per frame after xrWaitFrame.
 void Sync();
-// E031 menu laser (XrLaser=1): right-hand aim pose in `base` at `time` (focused session, tracked); false otherwise.
-bool LocateRightAim(XrSpace base, XrTime time, XrPosef& pose);
-// E049: left-hand aim pose (tilt by hand).
-bool LocateLeftAim(XrSpace base, XrTime time, XrPosef& pose);
-// While on, the right trigger is the laser's click and is not sent to the game as A (interact / ui_click).
+// D034: which hand has which role now (left-handed only when the runtime accepted that action set). Any thread.
+hands::Roles CurrentRoles();
+// E031 menu laser (XrLaser=1): main-hand aim pose in `base` at `time` (focused session, tracked); false otherwise.
+bool LocateMainAim(XrSpace base, XrTime time, XrPosef& pose);
+// E049: off-hand aim pose (tilt by hand).
+bool LocateOffAim(XrSpace base, XrTime time, XrPosef& pose);
+// While on, the main hand's trigger is the laser's click and is not sent to the game as A (interact / ui_click).
 void SetPointerMode(bool on);
 bool PointerTrigger();
 // E031: true once after both thumbsticks were clicked together (L3+R3 = recentre).

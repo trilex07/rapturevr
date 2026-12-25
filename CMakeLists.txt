@@ -185,6 +185,12 @@ target_include_directories(haptics_smoke PRIVATE src)
 target_compile_options(haptics_smoke PRIVATE /W4 /WX /permissive- /utf-8)
 add_test(NAME haptics COMMAND haptics_smoke)
 
+# D034: controller roles, binding tables and the hand-over between them (src/hand_roles.h).
+add_executable(hand_roles_smoke tests/hand_roles_smoke.cpp)
+target_include_directories(hand_roles_smoke PRIVATE src)
+target_compile_options(hand_roles_smoke PRIVATE /W4 /WX /permissive- /utf-8)
+add_test(NAME hand_roles COMMAND hand_roles_smoke)
+
 add_executable(eye_aa_smoke tests/eye_aa_smoke.cpp src/eye_aa.cpp src/vr_settings.cpp)
 target_include_directories(eye_aa_smoke PRIVATE src)
 target_compile_options(eye_aa_smoke PRIVATE /W4 /WX /permissive- /utf-8)
@@ -269,4 +275,12 @@ if(RAPTURE_XR_TOOLS)
   target_compile_options(xr_start_retry_smoke PRIVATE /W4 /WX /permissive- /utf-8)
   add_dependencies(xr_start_retry_smoke fake_xr_runtime)
   add_test(NAME xr_start_retry COMMAND xr_start_retry_smoke "${RAPTURE_OPENXR_DLL}")
+
+  # D034: src/xr_input.cpp against a fake OpenXR runtime, both hands (second run: the runtime refuses the left-handed set).
+  add_executable(xr_input_smoke tests/xr_input_smoke.cpp src/xr_input.cpp src/vr_settings.cpp)
+  target_include_directories(xr_input_smoke PRIVATE src "${RAPTURE_OPENXR_INCLUDE_DIR}")
+  target_compile_definitions(xr_input_smoke PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX RAPTURE_OPENXR)
+  target_compile_options(xr_input_smoke PRIVATE /W4 /WX /permissive- /utf-8)
+  add_test(NAME xr_input COMMAND xr_input_smoke ${CMAKE_BINARY_DIR}/xr_input_smoke_scratch touch)
+  add_test(NAME xr_input_left_refused COMMAND xr_input_smoke ${CMAKE_BINARY_DIR}/xr_input_smoke_scratch refused)
 endif()
