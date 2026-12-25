@@ -18,9 +18,9 @@ The rules in the project guide still apply: one behavioural change per build, de
 
 | ID | Priority | Status | Problem |
 |---|---|---|---|
-| RV-01 | P1 | READY | Presenter forgot a swapchain image after a 5 ms wait timeout; the headset stayed black |
+| RV-01 | P1 | DONE | Presenter forgot a swapchain image after a 5 ms wait timeout; the headset stayed black |
 | RV-02 | P1 | OPEN | VR does not return after session or instance loss, or a device change |
-| RV-03 | P2 | OPEN | Use after free: a map reference survives clear() |
+| RV-03 | P2 | DONE | Use after free: a map reference survives clear() |
 | RV-04 | P2 | OPEN | Frame generation and DLAA are disabled for the whole session after a few errors |
 | RV-05 | P2 | OPEN | Swapchain image released after a failed wait |
 | RV-06 | P2 | OPEN | Infinite swapchain waits can hang the game thread |
@@ -32,7 +32,7 @@ P1: the player loses VR or a feature until a restart. P2: stutter, possible cras
 
 ### RV-01: Presenter forgot a swapchain image after a 5 ms wait timeout; the headset stayed black
 
-P1, READY
+P1, DONE in d7931a1. MSVC build and ctest pass. The simulator run with injected wait timeouts is still open.
 
 ```text
 src/xr_screen.cpp:726  acquired[eye] = XR_SUCCEEDED(state.AcquireSwapchainImage(state.chains[eye], &acq, &index[eye]));
@@ -57,7 +57,7 @@ src/xr_screen.cpp:2041  Log("xr-screen: device changed; diagnostic stopped, rest
 
 ### RV-03: Use after free: a map reference survives clear()
 
-P2, OPEN
+P2, DONE in 7de4bf2. eye_aa_smoke writes 150 destinations: 2 missed before, 0 now.
 
 ```text
 src/eye_aa.cpp:308  auto& rtv = rtvs[dst];

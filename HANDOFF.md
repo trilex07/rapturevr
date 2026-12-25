@@ -5,8 +5,8 @@
 Auto mode only. A 5 ms xrWaitSwapchainImage timeout forgot the acquired image. After as many timeouts as the chain has
 images, every acquire failed and the headset stayed black until the chains were recreated. `src/xr_eye_images.h` keeps the
 image for the next slot; such a slot now repeats the last layers instead of submitting none.
-xr_eye_images_smoke passed with g++ on Linux; xr_screen.cpp passed a mingw-w64 syntax check only. No MSVC build, ctest,
-simulator, game or headset run. Next: ctest, then L2 with injected wait timeouts.
+With XrSlotScheduler the dropped frame also clears its history. 2026-12-25: MSVC Release build, ctest 29/29.
+No simulator, game or headset run. Next: L2 with injected wait timeouts.
 
 ## 2026-12-12 E086 L1 DLAA Foveation
 
