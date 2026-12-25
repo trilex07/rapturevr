@@ -29,10 +29,15 @@ normal start must be unchanged.
 - Code: `src/hand_roles.h` (roles, bindings, hand-over), `src/xr_input.cpp` (second action set `rapture_pad_left`).
 - L1: `hand_roles_smoke`, `xr_input_smoke` (fake runtime: both hands, both stick layouts, live change; the right-handed output
   equals the source of 1c3b206), `laser_smoke` (rows, settings file, texts). MSVC Release build, ctest 32/32.
-  No simulator, game or headset result.
-- L2 attempt, 2026-12-25: a separate copy of the game (own user folder, `steam_appid.txt`, Steam running) exits with code 53
-  before the first frame, and Steam then starts the installed game instead. Nothing was learned about D034. A simulator trial
-  needs the installed game, with its DLL, INI and user folder backed up and restored. Do not start a copy while Steam runs.
+- L2, 2026-12-25, PASS: simulated runtime, installed game with backup and restore, DLL 6abea784, one outdoor save, both eyes.
+  Off: left stick walks, right stick turns, laser on the right. On, clicked in the pause menu with the right laser: the laser
+  moves to the left hand at once, the panel texts and the tilt choice change, X clicks, A does not, R2 is the tilt trigger and
+  L2 is not. Swap sticks (left laser): right stick walks, left stick turns. Both back off live: as at the start. Saved in the
+  settings file. VR started on the first attempt.
+  Not covered: Y / Circle as pause and the click with the trigger (the simulator drives one binding per action: menu, A and X),
+  interaction with an object, tilt in use, adaptive triggers, rumble, the hand icon, a restart with the mode on.
+- Lab: a copied game exits with code 53 and Steam then starts the installed one, so do not start a copy. In the simulator
+  `hand r aimtrim 0 0` first; the aim pose is the grip pose with a trim. Wait for `ack.txt` before the next command.
 - Log: `xr-input: left-handed mode available`, `controller roles changed: ...`, `xr-icon: button hint ready (..., left-handed ...)`.
 - Next, L2: open the pause menu, Controls page, click Left-handed On with the right trigger, then use the left hand only.
 - Next, L4: the laser starts at the left controller; no ghost click or tilt after switching; tilt with right trigger + stick and
